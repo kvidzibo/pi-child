@@ -29,7 +29,8 @@ test("child session stats persist at settlement and survive reload, but not a fr
     const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
     const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-      extensionFactories: [piChild] });
+      // Another extension can write bookkeeping between the answer and our snapshot.
+      extensionFactories: [pi => { pi.on("agent_settled", () => { pi.appendEntry("fixture", {}); }); }, piChild] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
       sessionManager: SessionManager.create(dir, sessionDir), noTools: "builtin" });

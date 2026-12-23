@@ -125,9 +125,15 @@ export default function piChild(pi: ExtensionAPI) {
     for (const entry of ctx.sessionManager.getEntries()) {
       if (entry.type !== "custom" || entry.customType !== statsKey) continue;
       snapshots.set(entry.id, entry.data);
-      const parent = entry.parentId && ctx.sessionManager.getEntry(entry.parentId);
-      if (parent && parent.type === "message" && parent.message.role === "assistant") {
-        snapshots.set(parent.id, entry.data);
+      // Compaction, result messages and other extensions can append entries
+      // between the final answer and settlement. Never cross a user prompt.
+      let id = entry.parentId;
+      while (id && !snapshots.has(id)) {
+        const parent = ctx.sessionManager.getEntry(id);
+        if (!parent || (parent.type === "message" && parent.message.role === "user")) break;
+        snapshots.set(id, entry.data);
+        if (parent.type === "message" && parent.message.role === "assistant") break;
+        id = parent.parentId;
       }
     }
     const branch = ctx.sessionManager.getBranch();
