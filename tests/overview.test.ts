@@ -444,8 +444,8 @@ test("cost remains clickable and compacts around other footer statuses on resize
   await manager.collect(true);
   const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
   const full = line(120);
-  assert.match(full, /Σ 1 · ≈\$1\.284/);
-  const columns = visibleWidth(full) - 4;
+  assert.match(full, /Σ 1\u00a0{2}≈\$1\.284/);
+  const columns = visibleWidth(full) - 3;
   overview(columns);
   assert.match(line(columns), /Σ 1 ≈\$1\.284 0:00 ✔ 1/);
   assert.ok(line(columns).endsWith(after));
@@ -456,7 +456,7 @@ test("cost remains clickable and compacts around other footer statuses on resize
   assert.doesNotMatch(line(columns - 12), /\$/, "never display a truncated price");
   statuses.set("pi-context", before.repeat(3));
   assert.deepEqual(overview(120), []);
-  assert.match(line(120), /Σ 1 · ≈\$1\.284/);
+  assert.match(line(120), /Σ 1\u00a0{2}≈\$1\.284/);
 });
 
 test("inline stats align running and completed times without dangling separators", async t => {

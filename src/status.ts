@@ -125,7 +125,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
         const compact = tight || (previous === "indicator" && (id === "total" || id === "taskId" || id === "elapsed")) ||
           (previous === "taskId" && id === "elapsed");
         // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
-        const gap = !text ? "" : compact ? " " : previous === "total" && id === "cost" ? theme.fg("muted", " · ") : "\u00a0\u00a0";
+        const gap = !text ? "" : compact ? " " : "\u00a0\u00a0";
         // Don't show half a dollar amount or clip its partial-pricing qualifier.
         if (tight && id === "cost") {
           const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
