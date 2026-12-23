@@ -134,7 +134,19 @@ test("the widget is installed above the editor while closed; only the timer (inc
   assert.deepEqual(overview(), []);
 });
 
-test("a short terminal keeps task rows bounded and scrolls to later children", t => {
+test("full prompts wrap by default and preserve blank lines and indentation", t => {
+  const { submit, click, overview } = setup(t);
+  submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");
+  click("0:00");
+  const lines = overview().slice(3);
+  assert.match(lines[0], /#1  first\s+0:00/);
+  assert.equal(lines[1].trim(), "");
+  assert.equal(lines[2], "       indented");
+  assert.equal(lines.slice(3, -1).map(line => line.trim()).join(""), "界".repeat(100));
+  assert.equal(lines.at(-1)?.trim(), "last");
+});
+
+test("a short terminal scrolls by rendered line through all prompts", t => {
   const { tui, above, manager, submit, click, overview } = setup(t);
   tui.terminal.rows = 10;
   manager.configure({ ...manager.limits, concurrency: 3 });
@@ -144,12 +156,21 @@ test("a short terminal keeps task rows bounded and scrolls to later children", t
   click("#1 0:00");
   const lines = overview();
   assert.equal(lines.length, 5);
-  assert.match(lines[3], /first.*…\s+0:00/);
-  assert.ok(above.render(width).every(line => !/[\r\n]|\x1b\[2J/.test(line) && visibleWidth(line) <= width));
-  assert.match(lines[4], /second/);
-  above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 1, y: 3, screenX: 1, screenY: 3,
-    width, height: lines.length, shift: false, alt: false, ctrl: false });
+  assert.match(lines[3], /first\s+0:00/);
+  const wheel = (wheelDelta: number) => above.handleMouse({ type: "wheel", wheelDelta, button: "none",
+    x: 1, y: 3, screenX: 1, screenY: 3, width, height: lines.length, shift: false, alt: false, ctrl: false });
+  let wrapped = "";
+  for (let i = 0; i < 3; i++) {
+    assert.ok(above.render(width).every(line => !/[\r\n]|\x1b\[2J/.test(line) && visibleWidth(line) <= width));
+    wrapped += overview()[4].trim();
+    wheel(1);
+  }
+  assert.equal(wrapped, "界".repeat(100));
+  assert.match(overview()[4], /second/);
+  wheel(1);
   assert.match(overview()[4], /third/);
+  wheel(-1);
+  assert.match(overview()[4], /second/);
 });
 
 test("an open overview tracks running children as queued work starts", async t => {

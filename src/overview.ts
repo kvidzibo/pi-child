@@ -1,5 +1,5 @@
 import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { Container, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { Container, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
 
 // Zero-width delimiters identify our timer even beside identical status text.
@@ -68,22 +68,32 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         const running = manager.tasks.filter(t => t.state === "running");
         // Keep the editor and timer reachable even with a large concurrency limit.
         const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);
-        maxOffset = Math.max(0, running.length - size);
-        offset = Math.min(offset, maxOffset);
-        const page = running.slice(offset, offset + size);
-        const count = maxOffset ? `${offset + 1}–${offset + page.length}/${running.length}  ↕` : running.length;
         const now = performance.now();
         const row = (left: string, right: string) => {
           const space = width - visibleWidth(right) - 2;
           if (space < 1) return truncateToWidth(right, width);
           return truncateToWidth(left, space, "…", true) + " " + theme.fg("muted", right);
         };
+        const lines = running.flatMap(task => {
+          const label = ` #${task.taskId}  `;
+          const id = theme.fg("accent", label);
+          const elapsed = duration(now - task.startedAt!);
+          const available = width - label.length - elapsed.length - 2;
+          // Preserve line breaks for wrapping, but never render terminal controls.
+          const prompt = stripTerminalSequences(task.name).replace(/\t/g, "    ").replace(/(?![\r\n])\p{Cc}/gu, "");
+          if (available < 2) {
+            return [row(id, elapsed), ...wrapTextWithAnsi(prompt, Math.max(2, width)).map(line => truncateToWidth(line, width))];
+          }
+          const [first, ...rest] = wrapTextWithAnsi(prompt, available);
+          const indent = " ".repeat(label.length);
+          return [row(id + first, elapsed), ...rest.map(line => truncateToWidth(indent + line, width))];
+        });
+        maxOffset = Math.max(0, lines.length - size);
+        offset = Math.min(offset, maxOffset);
+        const count = running.length + (maxOffset ? "  ↕" : "");
         return [theme.fg("dim", "─".repeat(width)),
           row(theme.bold(" Running children") + theme.fg("accent", `  ${count}`), "Esc  close"), "",
-          ...page.map(task => {
-            const name = task.name.replace(/[\s\p{Cc}]+/gu, " ").trim();
-            return row(theme.fg("accent", ` #${task.taskId}  `) + name, duration(now - task.startedAt!));
-          })];
+          ...lines.slice(offset, offset + size)];
       },
     };
   });
