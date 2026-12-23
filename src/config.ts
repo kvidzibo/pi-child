@@ -2,18 +2,17 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
-import { BorderedLoader, getAgentDir, ModelSelectorComponent, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, ModelSelectorComponent, type ExtensionCommandContext, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readBar, type BarItem } from "./bar.ts";
 import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
 import { cleanPrompt } from "./overview.ts";
-import { launchOptions } from "./launch.ts";
+import { assignment, type Events } from "./context.ts";
 
 export interface Settings {
   bottomBar?: BarItem[];
   model?: string;
   thinking?: string;
-  launchArgsCommand?: string[];
   concurrency: number;
   launches: number;
   timeoutMinutes: number;
@@ -29,29 +28,18 @@ function validLimit(n: number, max = Number.MAX_SAFE_INTEGER) {
   return Number.isSafeInteger(n) && n > 0 && n <= max;
 }
 
-function launchCommand(value: unknown): string[] | undefined {
-  if (value === undefined) return;
-  if (!Array.isArray(value) || !value.length ||
-    !value.every(v => typeof v === "string" && !v.includes("\0")) || !value[0].trim()) {
-    throw new Error("launchArgsCommand must be an array with an executable and optional string arguments.");
-  }
-  return value;
-}
-
-export async function loadSettings(onInvalid?: () => void): Promise<Settings> {
+export async function loadSettings(onInvalid?: (reason: string) => void): Promise<Settings> {
   try {
     const raw = JSON.parse(await readFile(join(getAgentDir(), "pi-child.json"), "utf8"));
-    let launchArgsCommand;
-    try {
-      launchArgsCommand = launchCommand(raw?.launchArgsCommand);
-    } catch (error) {
-      if (!onInvalid) throw error;
-      onInvalid();
+    // Don't silently run unfiltered workers when upgrading from a custom launcher.
+    if (raw?.launchArgsCommand !== undefined) {
+      const reason = "Launch commands were removed. Check your preset in /pi-child before saving.";
+      if (!onInvalid) throw new Error(reason);
+      onInvalid(reason);
     }
     const bottomBar = readBar(raw?.bottomBar);
     return {
       ...(bottomBar && { bottomBar }),
-      launchArgsCommand,
       model: typeof raw?.model === "string" ? raw.model : undefined,
       thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
       concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
@@ -61,7 +49,7 @@ export async function loadSettings(onInvalid?: () => void): Promise<Settings> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...defaults };
     if (onInvalid && error instanceof SyntaxError) {
-      onInvalid();
+      onInvalid("Invalid pi-child.json.");
       return { ...defaults };
     }
     throw error;
@@ -125,49 +113,7 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
-async function testLaunchCommand(ctx: ExtensionContext, next: Configured, signal: AbortSignal) {
-  const test = async (signal: AbortSignal) => {
-    try {
-      await launchOptions(next, ctx.cwd, signal);
-      return !signal.aborted;
-    } catch (error) {
-      if (!signal.aborted) ctx.ui.notify("Not saved. " + (error as Error).message, "error");
-      return false;
-    }
-  };
-  if (ctx.mode !== "tui") return test(signal);
-  return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
-    const loader = new BorderedLoader(tui, theme, "Testing launch command…");
-    void test(AbortSignal.any([signal, loader.signal])).then(done);
-    return loader;
-  });
-}
-
-async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: AbortSignal) {
-  const { ui } = ctx;
-  if (!configured(ctx, next)) {
-    ui.notify("Select an available model and thinking level before testing a launch command.", "warning");
-    if (!next.launchArgsCommand || !await ui.confirm("Clear launch command?", "Restore normal Pi discovery?")) return false;
-    next.launchArgsCommand = undefined;
-    return true;
-  }
-  let draft = JSON.stringify(next.launchArgsCommand) ?? "";
-  while (!signal.aborted) {
-    const value = await ui.editor('Launch command · Enter to test · JSON ["executable", …] · blank clears', draft);
-    if (value === undefined) return false;
-    draft = value;
-    try {
-      next.launchArgsCommand = launchCommand(value.trim() ? JSON.parse(value) : undefined);
-    } catch (error) {
-      ui.notify(error instanceof SyntaxError ? "Enter a JSON array, not a shell command." : (error as Error).message, "warning");
-      continue;
-    }
-    if (!next.launchArgsCommand || await testLaunchCommand(ctx, next, signal)) return true;
-  }
-  return false;
-}
-
-export async function menu(ctx: ExtensionContext, settings: Settings,
+export async function menu(events: Events, ctx: ExtensionCommandContext, settings: Settings,
   change: (next: Settings) => void, activity: () => { state: string; name: string }[],
   signal = new AbortController().signal, repair = false,
   preview: (items?: BarItem[]) => void = () => {}) {
@@ -177,14 +123,22 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
     ["launches", "Max launches per request"],
     ["timeoutMinutes", "Child timeout (minutes)", maxTimeoutMinutes],
   ] as const;
-  const launchField = 2 + limits.length;
+  let preset: string | undefined;
+  async function contextPreset(edit: boolean) {
+    try {
+      preset = await assignment(events, ctx, edit);
+    } catch (error) {
+      ui.notify("Pi Context: " + (error as Error).message, "error");
+    }
+  }
+  await contextPreset(false);
   while (!signal.aborted) {
     const choices = [
       "Model                      " + (settings.model ?? "Not set"),
       "Thinking                   " + (settings.thinking ?? "Not set"),
       ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
-      "Launch command             " + (settings.launchArgsCommand ? "Configured" : "Not set"),
     ];
+    const contextField = preset === undefined ? -1 : choices.push("Pi Context                 " + preset) - 1;
     const barField = choices.length;
     if (ctx.mode === "tui") choices.push("Bottom bar                 " + (settings.bottomBar ? "Custom" : "Default"));
     const tasksField = choices.length;
@@ -203,6 +157,10 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
     }
     const field = choices.indexOf(choice);
     if (field === -1) return;
+    if (field === contextField) {
+      await contextPreset(true);
+      continue;
+    }
     if (field === tasksField) {
       const summaries = tasks.map(t => t.state + "  ·  " + cleanPrompt(t.name).replace(/\s+/g, " ").slice(0, 120));
       const selected = await ui.select("Tasks this request", summaries);
@@ -232,8 +190,6 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
       } finally {
         if (!signal.aborted) preview(settings.bottomBar);
       }
-    } else if (field === launchField) {
-      if (!await editLaunchCommand(ctx, next, signal)) continue;
     } else {
       const [key, label, max] = limits[field - 2];
       const value = await ui.input(label, String(settings[key]));
@@ -251,7 +207,6 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
     }
     await saveSettings(next);
     if (signal.aborted) return;
-    if (field === launchField && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");
     settings = next;
     change(next);
   }
