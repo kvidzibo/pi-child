@@ -123,8 +123,6 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     let offset = 0, maxOffset = 0;
     let hits: Hit[] = [];
     let editor: ViewEditor | undefined;
-    let editorX = 0, editorY = 0, pageSize = 1, priorOffset = 0;
-    let pressedChoice: string | undefined;
     let saving = false;
     const lifetime = new AbortController();
     const expanded = new Set<Task>();
@@ -146,7 +144,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       focus = pressed = undefined;
       hits = [];
       expanded.clear();
-      editor = pressedChoice = undefined;
+      editor = undefined;
       running = queued = [];
       announce("");
     }
@@ -162,12 +160,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       return !("isShowingAutocomplete" in prompt && typeof prompt.isShowingAutocomplete === "function"
         && prompt.isShowingAutocomplete());
     }
-    function runningTasks() {
-      return manager.tasks.filter(t => t.state === "running")
-        .sort((a, b) => Number(!!b.activity?.warning) - Number(!!a.activity?.warning));
-    }
     function choose(step = 0) {
-      const list = runningTasks().filter(actionable);
+      const list = runningTasks(manager.tasks).filter(actionable);
       if (!list.length) return;
       const visible = hits.find(hit => hit.task && list.includes(hit.task));
       const index = focus ? list.indexOf(focus.task) : -1;
@@ -206,10 +200,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     }
     function edit(result: ReturnType<ViewEditor["input"]>) {
       if (result === "save" && editor) void persist(editor.view);
-      if (result === "changed") offset = 0;
       if (result === "cancel") {
         editor = undefined;
-        offset = priorOffset;
         clearFocus();
       }
     }
@@ -217,8 +209,6 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       if (saving || editor) return;
       if (target.op === "view") {
         clearFocus();
-        priorOffset = offset;
-        offset = 0;
         editor = new ViewEditor(saved);
         return;
       }
@@ -293,12 +283,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       }
       if (saving || editor) {
         // Mouse reports and terminal replies must still reach Pi's input decoder.
-        const back = matchesKey(data, "pageUp"), forward = matchesKey(data, "pageDown");
         if (data.startsWith("\x1b") && !parseKey(data) && !data.startsWith("\x1b[200~")) return;
-        if (!saving && editor) {
-          if (back || forward) offset = Math.max(0, Math.min(maxOffset, offset + (back ? -pageSize : pageSize)));
-          else if (!isKeyRepeat(data) || matchesKey(data, "up") || matchesKey(data, "down")) edit(editor.input(data));
-        }
+        if (!saving && editor) edit(editor.input(data));
       } else if (matchesKey(data, "escape")) {
         if (!isKeyRepeat(data)) activate({ op: "close" });
       } else if (matchesKey(data, "f3") || matchesKey(data, "f4") || matchesKey(data, "f6")) {
@@ -335,7 +321,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
         if (dock.handleMouse === click) dock.handleMouse = previous;
       },
       handleMouse(event) {
-        if (!open || !available()) return;
+        if (!open || !available() || saving) return;
+        if (editor) return editor.mouse(event, edit);
         if (event.type === "wheel" && event.wheelDelta && maxOffset) {
           if (!deciding()) {
             focus = undefined;
@@ -344,16 +331,6 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
           return { handled: true };
         }
         if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
-        if (saving) return;
-        if (editor) {
-          const choice = editor.hit(event.x - editorX, event.y - editorY);
-          if (event.type === "press") pressedChoice = choice;
-          else {
-            if (choice && choice === pressedChoice && (event.clickCount ?? 1) === 1) edit(editor.activate(choice));
-            pressedChoice = undefined;
-          }
-          return choice ? { handled: true } : undefined;
-        }
         const hit = hits.find(h => h.y === event.y && event.x >= h.x && event.x < h.end);
         // Pi may redraw between press and click (including moving a different
         // child under the pointer). Require the same task object AND operation.
@@ -374,187 +351,15 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
           announce([`#${finished.taskId} ${finished.killed ? "killed" : "wrapped up"}`, calls(finished),
             ...(started ? [`#${started.taskId} started`] : [])].join(separator));
         }
-        running = runningTasks();
+        running = runningTasks(manager.tasks);
         queued = manager.tasks.filter(t => t.state === "queued");
         if (focus && (!running.includes(focus.task) || !actionable(focus.task) || !available())) focus = undefined;
-        const view = editor?.view ?? saved;
-        const counts = { completed: 0, failed: 0, queued: queued.length };
-        const tasks = [...running, ...(view.queued ? queued : [])];
-        for (let i = manager.allTasks.length - 1; i >= 0; i--) {
-          const task = manager.allTasks[i];
-          if (task.state !== "completed" && task.state !== "failed") continue;
-          counts[task.state]++;
-          if (view[task.state]) tasks.push(task);
-        }
-        const total = running.length + counts.queued + counts.completed + counts.failed;
-        const now = performance.now();
-        const inset = width >= 4 ? " " : "";
-        const contentWidth = Math.min(140, width - 2 * inset.length);
-        const height = Math.max(4, Math.floor(tui.terminal.rows / 2));
-        // Reserve the preview header and, where possible, three lines of data.
-        const panelHeight = editor?.height(Math.max(1, height - 5)) ?? 0;
-        const size = height - (editor ? 2 : 3) - panelHeight;
-        pageSize = size;
-        const divider = inset + theme.fg("dim", "─".repeat(contentWidth));
-        const muted = (text: string) => theme.fg("muted", text);
-        const lines: string[] = [];
-        hits = [];
-        function row(text: string) {
-          for (const line of wrapTextWithAnsi(text, Math.max(2, contentWidth))) {
-            lines.push(truncateToWidth(inset + line, width, ""));
-          }
-        }
-        function button(target: Target, label: string, x: number, y = lines.length) {
-          const danger = target.op === "kill" || target.op === "confirm";
-          const disabled = !!editor || saving ||
-            deciding() && target.op !== "cancel" && target.op !== "confirm" && target.op !== "close";
-          const start = inset.length + x;
-          if (!disabled) hits.push({ ...target, x: start, end: start + visibleWidth(label), y });
-          if (same(focus, target)) return theme.bg(danger ? "toolErrorBg" : "selectedBg", theme.bold(label));
-          return theme.fg(disabled ? "dim" : danger ? "error" :
-            target.task || target.op === "view" || target.op === "reset" ? "accent" : "muted", label);
-        }
-
-        // Align usage next to the statuses, independent of the terminal's right edge.
-        const elapsedMs = (task: Task) =>
-          task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt;
-        let statusWidth = 0, longest = 0, mostTokens = 0;
-        for (const task of tasks) {
-          const icon = states[task.state][1];
-          statusWidth = Math.max(statusWidth, visibleWidth(`#${task.taskId}  ${icon} ${task.state}`));
-          longest = Math.max(longest, elapsedMs(task) ?? 0);
-          mostTokens = Math.max(mostTokens, task.tokens ?? 0);
-        }
-        let focusedStart: number | undefined;
-        const timeWidth = duration(longest).length;
-        const tokenWidth = mostTokens.toLocaleString("en-US").length;
-        function metadata(task: Task) {
-          const [color, icon] = states[task.state];
-          const id = muted(`#${task.taskId}`) + "  " + theme.fg(color, `${icon} ${task.state}`);
-          const ms = elapsedMs(task);
-          const elapsed = ms === undefined ? "" : duration(ms).padStart(timeWidth);
-          const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
-            task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
-          const { activity, context } = task;
-          const stats: string[] = [];
-          if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
-            ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
-          if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
-          if (activity && (view.activity || activity.warning)) {
-            const phase = `${activity.label} ${duration(now - activity.since)}`;
-            stats.push(activity.warning ? theme.fg("warning", `⚠ ${phase}`) : theme.fg("accent", phase));
-          }
-          if (view.context && context) {
-            const { tokens: used, contextWindow } = context;
-            const percent = Math.round(100 * used / contextWindow);
-            stats.push(muted(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
-          }
-          const usage = stats.length ? muted(separator) + stats.join(muted(separator)) : "";
-          const top = usage ? truncateToWidth(id, statusWidth, "", true) + usage : id;
-          const stacked = visibleWidth(top) <= contentWidth || !usage ? top : id + "\n" + stats.join("  ");
-          return { id, color, stats, top, stacked };
-        }
-        // Keep counts and actions aligned even when phases and context lengths differ.
-        const live = running.map(metadata);
-        const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
-          view.context ? statusWidth + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
-        let moreRows = false;
-        for (const [i, task] of tasks.entries()) {
-          // The editor pages through the preview, so look one page ahead. In the
-          // list, one extra row is enough. Never wrap the entire history just to count it.
-          if (lines.length) lines.push(divider);
-          if (lines.length > offset + (editor ? size * 2 : size) && (!focus || focusedStart !== undefined)) {
-            moreRows = true;
-            break;
-          }
-          if (focus?.task === task) focusedStart = lines.length;
-          const { id, color, stats, top, stacked } = live[i] ?? metadata(task);
-          if (task.state === "running") {
-            const decision = deciding() && focus?.task === task;
-            for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth, view.toolCalls)) {
-              let line = "";
-              for (const p of pieces) {
-                line += typeof p === "string" ? p : button({ task, op: p.op }, p.label, visibleWidth(line));
-              }
-              row(line);
-            }
-          } else {
-            const result = outcome(task);
-            const end = [result && theme.fg(color, result), view.toolCalls && task.toolCalls !== undefined && muted(calls(task))].filter(Boolean).join("  ");
-            if (!end || task.state === "queued") row(stacked);
-            else if (visibleWidth(top + separator + end) <= contentWidth) row(top + muted(separator) + end);
-            else {
-              const space = contentWidth - visibleWidth(id + end);
-              if (space > 0) row(id + gap(space) + end);
-              else { row(id); row(end); }
-              if (stats.length) row(stats.join("  "));
-            }
-          }
-
-          // Emphasize the opening thought without turning a whole paragraph bold.
-          const isExpanded = !editor && expanded.has(task);
-          const { lines: prompt, shortened } = promptRows(task.name, view.prompt, isExpanded, contentWidth);
-          const first = prompt.findIndex(line => line.trim());
-          if (first >= 0) {
-            const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
-            prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
-          }
-          if (shortened) {
-            const label = truncateToWidth(isExpanded ? "[ less ]" : "[ more ]", contentWidth, "");
-            const end = visibleWidth(prompt.at(-1)!) + 2;
-            if (end + visibleWidth(label) <= contentWidth) {
-              prompt[prompt.length - 1] += "  " + button({ op: "prompt", task }, label, end, lines.length + prompt.length - 1);
-            } else prompt.push(button({ op: "prompt", task }, label, 0, lines.length + prompt.length));
-          }
-          for (const line of prompt) lines.push(truncateToWidth(inset + line, width, ""));
-        }
-        if (!tasks.length) row(muted("No matching children. " + (editor ? "R to restore defaults." : "F3 to change the view.")));
-        maxOffset = Math.max(0, lines.length - size);
-        const selected = hits.find(h => same(focus, h));
-        // Reveal the child ID as well as its control whenever both can fit.
-        if (selected && focusedStart !== undefined) {
-          offset = Math.max(selected.y + 1 - size, Math.min(offset, focusedStart));
-        }
-        offset = Math.min(offset, maxOffset);
-        hits = hits.filter(h => h.y >= offset && h.y < offset + size);
-        for (const hit of hits) hit.y += 3 - offset;
-        const count = (tasks.length === total ? tasks.length : tasks.length + "/" + total) + (maxOffset ? "  ↕" : "");
-        const title = theme.bold(editor ? "Preview" : "Children") + theme.fg("accent", `  ${count}`);
-        const body = lines.slice(offset, offset + size);
-        const top = theme.fg("dim", "─".repeat(width));
-        if (editor) {
-          const panel = editor.render(theme, contentWidth, panelHeight, counts, maxOffset > 0);
-          editorX = inset.length;
-          editorY = 2 + body.length;
-          const rows = saving ? "Saving…" : maxOffset ?
-            `Rows ${offset + 1}–${offset + size}` + (moreRows ? "" : ` of ${lines.length}`) : "";
-          const header = title + gap(contentWidth - visibleWidth(title) - rows.length) + muted(rows);
-          return [top, truncateToWidth(inset + header, width), ...body, ...panel.map(line => inset + line)];
-        }
-        const close = deciding() ? "Esc cancel" : "Esc  close";
-        let x = Math.max(0, contentWidth - close.length);
-        let header = button({ op: "close" }, close, x, 1);
-        function prepend(label: string, target?: Target) {
-          const start = x - label.length - 3;
-          if (start < visibleWidth(title)) return;
-          x = start;
-          header = (target ? button(target, label, x, 1) : muted(label)) + "   " + header;
-        }
-        if (deciding()) prepend("← → choose");
-        else {
-          if (running.some(actionable)) prepend("F2  actions", { op: "focus" });
-          prepend("F3  view", { op: "view" });
-          if (view.prompt !== "full") prepend(expanded.size ? "F4  collapse" : "F4  expand", { op: "expand" });
-        }
-        header = truncateToWidth(title, x, "…", true) + header;
-        let info = saving ? "Saving…" : notice;
-        if (!info && !focus && custom()) {
-          const reset = "F6  defaults";
-          const start = contentWidth - reset.length;
-          info = "Custom view";
-          if (start > info.length) info += gap(start - info.length) + button({ op: "reset" }, reset, start, 2);
-        }
-        return [top, truncateToWidth(inset + header, width), info ? truncateToWidth(inset + muted(info), width) : "", ...body];
+        const result = renderList(theme, width, Math.max(4, Math.floor(tui.terminal.rows / 2)), {
+          running, queued, history: manager.allTasks, view: editor?.view ?? saved,
+          offset, editor, focus, expanded, saving, notice,
+        });
+        if (!editor) ({ hits, offset, maxOffset } = result);
+        return result.lines;
       },
     };
   });
@@ -563,4 +368,239 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     close() { close?.(); },
     clear() { ui.setWidget(key, undefined); },
   };
+}
+
+function runningTasks(tasks: Task[]) {
+  return tasks.filter(t => t.state === "running")
+    .sort((a, b) => Number(!!b.activity?.warning) - Number(!!a.activity?.warning));
+}
+
+export async function editView(ui: ExtensionUIContext, current: View, history: () => Task[], signal: AbortSignal) {
+  if (signal.aborted) return;
+  return ui.custom<View | undefined>((tui, theme, _keys, done) => {
+    const editor = new ViewEditor(current);
+    function cancel() { done(undefined); }
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+    function edit(result: ReturnType<ViewEditor["input"]>) {
+      if (result === "save") return done(editor.view);
+      if (result === "cancel") return cancel();
+      tui.requestRender();
+    }
+    return {
+      capturesViewportInput: true,
+      invalidate() {},
+      dispose() { signal.removeEventListener("abort", cancel); },
+      handleInput(data) { edit(editor.input(data)); },
+      handleMouse(event) {
+        const handled = editor.mouse(event, edit);
+        if (handled) tui.requestRender();
+        return handled;
+      },
+      render(width) {
+        if (width < 1) return [];
+        const tasks = history();
+        return renderList(theme, width, Math.max(4, Math.floor(tui.terminal.rows / 2)), {
+          running: runningTasks(tasks), queued: tasks.filter(t => t.state === "queued"),
+          history: tasks, view: editor.view, editor, offset: 0,
+        }).lines;
+      },
+    };
+  }, { blocked: { kind: "question", message: "Children list" } });
+}
+
+interface ListOptions {
+  running: Task[];
+  queued: Task[];
+  history: Task[];
+  view: View;
+  editor?: ViewEditor;
+  offset: number;
+  focus?: Action;
+  expanded?: Set<Task>;
+  saving?: boolean;
+  notice?: string;
+}
+
+// The inline settings dialog and the footer's F3 editor preview the same branch.
+function renderList(theme: ExtensionUIContext["theme"], width: number, height: number, options: ListOptions) {
+  const { running, queued, history, view, editor, focus, expanded, saving, notice } = options;
+  let offset = editor?.offset ?? options.offset;
+  const deciding = focus?.op === "cancel" || focus?.op === "confirm";
+  const counts = { completed: 0, failed: 0, queued: queued.length };
+  const tasks = [...running, ...(view.queued ? queued : [])];
+  for (let i = history.length - 1; i >= 0; i--) {
+    const task = history[i];
+    if (task.state !== "completed" && task.state !== "failed") continue;
+    counts[task.state]++;
+    if (view[task.state]) tasks.push(task);
+  }
+  const total = running.length + counts.queued + counts.completed + counts.failed;
+  const now = performance.now();
+  const inset = width >= 4 ? " " : "";
+  const contentWidth = Math.min(140, width - 2 * inset.length);
+  // Reserve the preview header and, where possible, three lines of data.
+  const panelHeight = editor?.height(Math.max(1, height - 5)) ?? 0;
+  const size = height - (editor ? 2 : 3) - panelHeight;
+  const divider = inset + theme.fg("dim", "─".repeat(contentWidth));
+  const muted = (text: string) => theme.fg("muted", text);
+  const lines: string[] = [];
+  let hits: Hit[] = [];
+  function row(text: string) {
+    for (const line of wrapTextWithAnsi(text, Math.max(2, contentWidth))) {
+      lines.push(truncateToWidth(inset + line, width, ""));
+    }
+  }
+  function button(target: Target, label: string, x: number, y = lines.length) {
+    const danger = target.op === "kill" || target.op === "confirm";
+    const disabled = !!editor || saving ||
+      deciding && target.op !== "cancel" && target.op !== "confirm" && target.op !== "close";
+    const start = inset.length + x;
+    if (!disabled) hits.push({ ...target, x: start, end: start + visibleWidth(label), y });
+    if (same(focus, target)) return theme.bg(danger ? "toolErrorBg" : "selectedBg", theme.bold(label));
+    return theme.fg(disabled ? "dim" : danger ? "error" :
+      target.task || target.op === "view" || target.op === "reset" ? "accent" : "muted", label);
+  }
+
+  // Align usage next to the statuses, independent of the terminal's right edge.
+  const elapsedMs = (task: Task) =>
+    task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt;
+  let statusWidth = 0, longest = 0, mostTokens = 0;
+  for (const task of tasks) {
+    const icon = states[task.state][1];
+    statusWidth = Math.max(statusWidth, visibleWidth(`#${task.taskId}  ${icon} ${task.state}`));
+    longest = Math.max(longest, elapsedMs(task) ?? 0);
+    mostTokens = Math.max(mostTokens, task.tokens ?? 0);
+  }
+  let focusedStart: number | undefined;
+  const timeWidth = duration(longest).length;
+  const tokenWidth = mostTokens.toLocaleString("en-US").length;
+  function metadata(task: Task) {
+    const [color, icon] = states[task.state];
+    const id = muted(`#${task.taskId}`) + "  " + theme.fg(color, `${icon} ${task.state}`);
+    const ms = elapsedMs(task);
+    const elapsed = ms === undefined ? "" : duration(ms).padStart(timeWidth);
+    const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
+      task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
+    const { activity, context } = task;
+    const stats: string[] = [];
+    if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
+      ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
+    if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
+    if (activity && (view.activity || activity.warning)) {
+      const phase = `${activity.label} ${duration(now - activity.since)}`;
+      stats.push(activity.warning ? theme.fg("warning", `⚠ ${phase}`) : theme.fg("accent", phase));
+    }
+    if (view.context && context) {
+      const { tokens: used, contextWindow } = context;
+      const percent = Math.round(100 * used / contextWindow);
+      stats.push(muted(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
+    }
+    const usage = stats.length ? muted(separator) + stats.join(muted(separator)) : "";
+    const top = usage ? truncateToWidth(id, statusWidth, "", true) + usage : id;
+    const stacked = visibleWidth(top) <= contentWidth || !usage ? top : id + "\n" + stats.join("  ");
+    return { id, color, stats, top, stacked };
+  }
+  // Keep counts and actions aligned even when phases and context lengths differ.
+  const live = running.map(metadata);
+  const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
+    view.context ? statusWidth + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
+  let moreRows = false;
+  for (const [i, task] of tasks.entries()) {
+    // The editor pages through the preview, so look one page ahead. In the
+    // list, one extra row is enough. Never wrap the entire history just to count it.
+    if (lines.length) lines.push(divider);
+    if (lines.length > offset + (editor ? size * 2 : size) && (!focus || focusedStart !== undefined)) {
+      moreRows = true;
+      break;
+    }
+    if (focus?.task === task) focusedStart = lines.length;
+    const { id, color, stats, top, stacked } = live[i] ?? metadata(task);
+    if (task.state === "running") {
+      const decision = deciding && focus?.task === task;
+      for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth, view.toolCalls)) {
+        let line = "";
+        for (const p of pieces) {
+          line += typeof p === "string" ? p : button({ task, op: p.op }, p.label, visibleWidth(line));
+        }
+        row(line);
+      }
+    } else {
+      const result = outcome(task);
+      const end = [result && theme.fg(color, result), view.toolCalls && task.toolCalls !== undefined && muted(calls(task))].filter(Boolean).join("  ");
+      if (!end || task.state === "queued") row(stacked);
+      else if (visibleWidth(top + separator + end) <= contentWidth) row(top + muted(separator) + end);
+      else {
+        const space = contentWidth - visibleWidth(id + end);
+        if (space > 0) row(id + gap(space) + end);
+        else { row(id); row(end); }
+        if (stats.length) row(stats.join("  "));
+      }
+    }
+
+    // Emphasize the opening thought without turning a whole paragraph bold.
+    const isExpanded = !editor && expanded?.has(task) === true;
+    const { lines: prompt, shortened } = promptRows(task.name, view.prompt, isExpanded, contentWidth);
+    const first = prompt.findIndex(line => line.trim());
+    if (first >= 0) {
+      const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
+      prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
+    }
+    if (shortened) {
+      const label = truncateToWidth(isExpanded ? "[ less ]" : "[ more ]", contentWidth, "");
+      const end = visibleWidth(prompt.at(-1)!) + 2;
+      if (end + visibleWidth(label) <= contentWidth) {
+        prompt[prompt.length - 1] += "  " + button({ op: "prompt", task }, label, end, lines.length + prompt.length - 1);
+      } else prompt.push(button({ op: "prompt", task }, label, 0, lines.length + prompt.length));
+    }
+    for (const line of prompt) lines.push(truncateToWidth(inset + line, width, ""));
+  }
+  if (!tasks.length) row(muted(!total ? "No children yet." :
+    "No matching children. " + (editor ? "R to restore defaults." : "F3 to change the view.")));
+  const maxOffset = Math.max(0, lines.length - size);
+  const selected = hits.find(h => same(focus, h));
+  // Reveal the child ID as well as its control whenever both can fit.
+  if (selected && focusedStart !== undefined) {
+    offset = Math.max(selected.y + 1 - size, Math.min(offset, focusedStart));
+  }
+  offset = Math.min(offset, maxOffset);
+  hits = hits.filter(h => h.y >= offset && h.y < offset + size);
+  for (const hit of hits) hit.y += 3 - offset;
+  const count = (tasks.length === total ? tasks.length : tasks.length + "/" + total) + (maxOffset ? "  ↕" : "");
+  const title = theme.bold(editor ? "Preview" : "Children") + theme.fg("accent", `  ${count}`);
+  const body = lines.slice(offset, offset + size);
+  const top = theme.fg("dim", "─".repeat(width));
+  if (editor) {
+    const panel = editor.render(theme, contentWidth, panelHeight, counts, {
+      x: inset.length, y: 2 + body.length, pageSize: size, maxOffset, offset,
+    });
+    const rows = saving ? "Saving…" : maxOffset ?
+      `Rows ${offset + 1}–${offset + size}` + (moreRows ? "" : ` of ${lines.length}`) : "";
+    const header = title + gap(contentWidth - visibleWidth(title) - rows.length) + muted(rows);
+    return { lines: [top, truncateToWidth(inset + header, width), ...body, ...panel.map(line => inset + line)], hits, offset, maxOffset };
+  }
+  const close = deciding ? "Esc cancel" : "Esc  close";
+  let x = Math.max(0, contentWidth - close.length);
+  let header = button({ op: "close" }, close, x, 1);
+  function prepend(label: string, target?: Target) {
+    const start = x - label.length - 3;
+    if (start < visibleWidth(title)) return;
+    x = start;
+    header = (target ? button(target, label, x, 1) : muted(label)) + "   " + header;
+  }
+  if (deciding) prepend("← → choose");
+  else {
+    if (running.some(actionable)) prepend("F2  actions", { op: "focus" });
+    prepend("F3  view", { op: "view" });
+    if (view.prompt !== "full") prepend(expanded?.size ? "F4  collapse" : "F4  expand", { op: "expand" });
+  }
+  header = truncateToWidth(title, x, "…", true) + header;
+  let info = saving ? "Saving…" : notice;
+  if (!info && !focus && !isDeepStrictEqual(view, defaultView)) {
+    const reset = "F6  defaults";
+    const start = contentWidth - reset.length;
+    info = "Custom view";
+    if (start > info.length) info += gap(start - info.length) + button({ op: "reset" }, reset, start, 2);
+  }
+  return { lines: [top, truncateToWidth(inset + header, width), info ? truncateToWidth(inset + muted(info), width) : "", ...body], hits, offset, maxOffset };
 }

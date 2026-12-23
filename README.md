@@ -24,7 +24,8 @@ settings, use `pi -e git:github.com/kvidzibo/pi-child` instead.
 Choosing a child model? [Compare pass rates, costs and estimated times by thinking level](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md)
 on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
-1. Open `/pi-child`. Choose **Model** and a supported **Thinking** level.
+1. Open `/pi-child`. In the terminal, use ↑/↓ to see what each setting does and
+   Enter to open it. Choose **Model** and a supported **Thinking** level.
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
 3. With [Pi Context](#pi-context), choose **Pi Context → Bundled · Worker** or another preset.
@@ -148,8 +149,10 @@ to the next line. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel, and click the
 status again or press Esc to close.
 
-Choose **F3 → View** in the open Children list to customise it independently
-of the bottom bar. The preview above the settings updates as you edit.
+Choose **/pi-child → Children list** to customise the list independently of the
+bottom bar, even before launching a child. **F3 → View** in the open list
+edits the same settings. The preview shows children on this branch and updates
+as you edit.
 
 - **List:** show or hide completed, failed and queued children. Running
   children and warnings always appear. A count such as `4/7` means four

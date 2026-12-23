@@ -317,6 +317,7 @@ export default function piChild(pi: ExtensionAPI) {
       }
       editing = new AbortController();
       try {
+        status?.close();
         await menu(pi.events, ctx, next => {
           const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches ||
             next.timeoutMinutes !== settings.timeoutMinutes;
@@ -329,7 +330,8 @@ export default function piChild(pi: ExtensionAPI) {
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);
           }
-        }, () => manager?.tasks ?? [], editing.signal, items => status?.setBar(items ?? settings.bottomBar));
+        }, () => manager?.tasks ?? [], editing.signal,
+          items => status?.setBar(items ?? settings.bottomBar), () => manager?.allTasks ?? []);
       } finally {
         editing = undefined;
       }

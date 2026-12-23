@@ -9,7 +9,9 @@ import { readBar, type BarItem } from "./bar.ts";
 import { defaultView, readView, type View } from "./view.ts";
 import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
-import { cleanPrompt, duration } from "./overview.ts";
+import { cleanPrompt, duration, editView } from "./overview.ts";
+import { selectSetting, type SettingRow } from "./settings-menu.ts";
+import type { Manager } from "./manager.ts";
 import { defaultStalls, editStalls, readStalls, type StallSettings } from "./stall-settings.ts";
 import type { Activity } from "./stalls.ts";
 import { assignment, type Events } from "./context.ts";
@@ -190,7 +192,8 @@ function taskSummary({ state, name, activity }: TaskSummary) {
 
 export async function menu(events: Events, ctx: ExtensionCommandContext,
   change: (next: Settings) => void, activity: () => TaskSummary[],
-  signal = new AbortController().signal, preview: (items?: BarItem[]) => void = () => {}) {
+  signal = new AbortController().signal, preview: (items?: BarItem[]) => void = () => {},
+  history: () => Manager["allTasks"] = () => []) {
   const { ui } = ctx;
   const file = join(getAgentDir(), "pi-child.json");
   let base = parseSettings(await readSource(file));
@@ -216,11 +219,8 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     settings = { ...settings, ...patch };
     return true;
   }
-  const limits = [
-    ["concurrency", "Max concurrent children"],
-    ["launches", "Max launches per request"],
-    ["timeoutMinutes", "Child timeout (minutes)", maxTimeoutMinutes],
-  ] as const;
+  type Field = keyof Settings | "repair" | "context" | "tasks";
+  type Row = SettingRow & { field: Field };
   let preset: string | undefined;
   async function contextPreset(edit: boolean) {
     try {
@@ -231,37 +231,61 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
   }
   await contextPreset(false);
   while (!signal.aborted) {
-    const choices = [
-      "Model                      " + (settings.model ?? "Not set"),
-      "Thinking                   " + (settings.thinking ?? "Not set"),
-      ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
-    ];
-    const stallsField = choices.push("Stall detection            " + ((settings.stalls ?? defaultStalls).enabled ? "On" : "Off")) - 1;
-    const contextField = preset === undefined ? -1 : choices.push("Pi Context                 " + preset) - 1;
-    const barField = choices.length;
-    if (ctx.mode === "tui") choices.push("Bottom bar                 " + (settings.bottomBar ? "Custom" : "Default"));
-    const tasksField = choices.length;
+    const rows: Row[] = [];
+    function add(field: Field, label: string, value: string | number, hint: string,
+      action: SettingRow["action"] = "open", gap = false) {
+      rows.push({ field, label, value: String(value), hint, action, gap });
+    }
+    if (base.repair) add("repair", "Save repaired settings", "",
+      "Replace pi-child.json with these settings. Esc leaves it unchanged.", "save");
+    add("model", "Model", settings.model ?? "Not set", base.repair
+      ? "Choose a model and thinking level before saving the repair."
+      : "Choose a model, then confirm its thinking level to save both.", "open", !!base.repair);
+    add("thinking", "Thinking", settings.thinking ?? "Not set", settings.model
+      ? "Available thinking levels depend on the child model."
+      : "Select an available child model first.", settings.model ? "open" : "select");
+    add("concurrency", "Max concurrent children", settings.concurrency,
+      "Extra children wait in the queue until a slot opens.", "edit", true);
+    add("launches", "Max launches per request", settings.launches,
+      "Queued, failed and cancelled children count toward this limit.", "edit");
+    add("timeoutMinutes", "Child timeout (minutes)", settings.timeoutMinutes,
+      "Time spent waiting in the queue does not count toward the timeout.", "edit");
+    add("stalls", "Stall detection", (settings.stalls ?? defaultStalls).enabled ? "On" : "Off",
+      "Configure warnings, timeouts and retries for stalled children.");
+    if (preset !== undefined) add("context", "Pi Context", preset,
+      "Assign a context preset to child sessions.", "open", true);
+    if (ctx.mode === "tui") {
+      add("bottomBar", "Bottom bar", settings.bottomBar ? "Custom" : "Default",
+        "Choose which child statistics to show and in what order.", "open", preset === undefined);
+      add("view", "Children list", isDeepStrictEqual(settings.view ?? defaultView, defaultView) ? "Default" : "Custom",
+        "Filter the list and choose how much detail to show for each child.");
+    }
     const tasks = activity();
-    if (tasks.length) choices.push("Tasks this request         " + tasks.length);
-    const saveRepair = "Save repaired settings";
-    const choice = await ui.select("Pi Child", base.repair ? [saveRepair, ...choices] : choices);
-    if (!choice || signal.aborted) return;
-    if (base.repair && choice === saveRepair) {
+    if (tasks.length) add("tasks", "Tasks this request", tasks.length,
+      "Inspect a snapshot of the children submitted in this request.", "open", true);
+    let index: number | undefined;
+    if (ctx.mode === "tui") index = await selectSetting(ui, rows, !!base.repair, signal);
+    else {
+      const choices = rows.map(row => row.field === "repair" ? row.label : row.label.padEnd(27) + row.value);
+      const choice = await ui.select("Pi Child", choices);
+      if (choice) index = choices.indexOf(choice);
+    }
+    if (signal.aborted || index === undefined || !rows[index]) return;
+    const { field, label } = rows[index];
+    if (field === "repair") {
       if (!await save(settings)) return;
       ui.notify("Pi Child settings saved.", "info");
       continue;
     }
-    const field = choices.indexOf(choice);
-    if (field === -1) return;
-    if (field === stallsField) {
+    if (field === "stalls") {
       if (!await editStalls(ui, settings.stalls, signal, stalls => apply({ stalls }))) return;
       continue;
     }
-    if (field === contextField) {
+    if (field === "context") {
       await contextPreset(true);
       continue;
     }
-    if (field === tasksField) {
+    if (field === "tasks") {
       const current = activity();
       if (!current.length) continue;
       const summaries = current.map(taskSummary);
@@ -271,10 +295,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       continue;
     }
     const patch: Partial<Settings> = {};
-    if (field === 0 || field === 1) {
+    if (field === "model" || field === "thinking") {
       // Thinking levels are specific to the model. Check both for conflicts.
       patch.model = settings.model;
-      if (field === 0) {
+      if (field === "model") {
         const model = await selectModel(ctx, settings.model);
         if (!model) continue;
         patch.model = model;
@@ -287,7 +311,11 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       const level = await ui.select("Thinking  ·  " + patch.model, levels);
       if (!level) continue;
       patch.thinking = level;
-    } else if (field === barField) {
+    } else if (field === "view") {
+      const view = await editView(ui, settings.view ?? defaultView, history, signal);
+      if (!view) continue;
+      patch.view = view;
+    } else if (field === "bottomBar") {
       try {
         const layout = await editBar(ui, settings.bottomBar, preview, signal);
         if (!layout) continue;
@@ -296,14 +324,14 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
         if (!signal.aborted) preview();
       }
     } else {
-      const [key, label, max] = limits[field - 2];
-      const value = await ui.input(label, String(settings[key]));
+      const max = field === "timeoutMinutes" ? maxTimeoutMinutes : undefined;
+      const value = await ui.input(label, String(settings[field]));
       if (value === undefined) continue;
       if (!/^\d+$/.test(value.trim()) || !validLimit(Number(value), max)) {
         ui.notify(max ? `Enter a whole number from 1 to ${max}.` : "Enter a positive whole number.", "warning");
         continue;
       }
-      patch[key] = Number(value);
+      patch[field] = Number(value);
     }
     if (!await apply(patch)) return;
   }

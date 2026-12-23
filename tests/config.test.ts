@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { initTheme, ModelSelectorComponent, type ExtensionAPI, type ExtensionCommandContext,
   type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
 import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
@@ -516,10 +517,14 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
           if (refreshCount === 1) await refresh(ctx.modelRegistry);
           return undefined;
         }
-        assert.match(title, /^Pi Child/);
-        if (++menuVisits <= 2) return choices[0]; // Model
+        assert.fail("Unexpected selection: " + title);
       },
-      async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) {
+      async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0],
+        options: Parameters<ExtensionContext["ui"]["custom"]>[1]) {
+        if (options?.blocked?.message === "Pi Child settings") {
+          assert.equal(hint, undefined);
+          return ++menuVisits <= 2 ? 0 : undefined; // Model
+        }
         let selected: unknown;
         const tui = { requestRender() {} } as Parameters<typeof factory>[0];
         const picker = await factory(tui, ctx.ui.theme, undefined!, id => { selected = id; });
@@ -542,6 +547,111 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
 
   await menu(noContext, ctx, () => assert.fail("cancelled"), () => []);
   assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
+});
+
+function tuiMenu(steps: ((screen: () => string, key: (...data: string[]) => void) => void)[]) {
+  const theme = {
+    fg: (_color: string, value: string) => value,
+    bg: (_color: string, value: string) => value,
+    bold: (value: string) => value,
+  } as ExtensionContext["ui"]["theme"];
+  const tui = { terminal: { rows: 70 }, requestRender() {} } as unknown as TUI;
+  const ui = {
+    theme, notify() {},
+    async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) {
+      const step = steps.shift();
+      assert.ok(step, "unexpected extra dialog");
+      let result: unknown;
+      let finished = false;
+      const dialog = await factory(tui, theme, undefined!, value => {
+        assert(!finished);
+        finished = true;
+        result = value;
+      });
+      const screen = () => dialog.render(75).map(stripTerminalSequences).join("\n");
+      const key = (...data: string[]) => data.forEach(k => (dialog as Component).handleInput?.(k));
+      try {
+        step(screen, key);
+        assert.ok(finished, "dialog must close");
+      } finally {
+        dialog.dispose?.();
+      }
+      return result;
+    },
+  };
+  return { mode: "tui", ui } as unknown as ExtensionCommandContext;
+}
+
+test("guided Children list previews branch history and shares saved views with F3", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ concurrency: 4, unrelated: true }));
+  const tasks = [{ taskId: 2, state: "running" as const, name: "Check the UI. Then report." }];
+  const history = [{ taskId: 1, state: "completed" as const, name: "Earlier request" }, ...tasks];
+  const changes: unknown[] = [];
+  const open = (...steps: Parameters<typeof tuiMenu>[0]) =>
+    menu(noContext, tuiMenu(steps), next => changes.push(next.view), () => tasks, undefined, undefined, () => history);
+  const choose = (screen: () => string, key: (...keys: string[]) => void) => {
+    assert.match(screen(), /Children list +Default/);
+    assert.match(screen(), /Tasks this request +1/);
+    assert.doesNotMatch(screen(), /Pi Context/);
+    for (let i = 0; i < 7; i++) key("j");
+    assert.match(screen(), /→ Children list/);
+    key("\r");
+  };
+  await open(choose, (screen, key) => {
+    assert.match(screen(), /Earlier request/);
+    key(" ");
+    assert.match(screen(), /Preview  1\/2/);
+    assert.doesNotMatch(screen(), /Earlier request/);
+    key("\x1b[B", "\x1b[B", "\x1b[B", "\x1b[C", "\x1b[C");
+    assert.match(screen(), /Check the UI\. +\[ more \]/);
+    assert.doesNotMatch(screen(), /Then report/);
+    key("\r");
+  }, (screen, key) => {
+    assert.match(screen(), /Children list +Custom/);
+    key("\x1b");
+  });
+  const custom = { ...defaultView, completed: false, prompt: "lead" as const };
+  assert.deepEqual(changes, [custom]);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).unrelated, true);
+  assert.equal(await saveView(custom, defaultView, new AbortController().signal), true);
+  await open(choose, (screen, key) => {
+    assert.match(screen(), /Earlier request/);
+    key(" ", "\x03");
+  }, (_, key) => key("\x1b"));
+  assert.deepEqual(changes, [custom]);
+  assert.deepEqual((await loadSettings()).view, defaultView);
+});
+
+test("Children list works without tasks and repair stays staged until explicitly saved", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, "{");
+  const changes: unknown[] = [];
+  for (const confirm of [false, true]) {
+    await menu(noContext, tuiMenu([
+      (screen, key) => {
+        assert.match(screen(), /Repair mode/);
+        assert.doesNotMatch(screen(), /Tasks this request/);
+        for (let i = 0; i < 8; i++) key("j");
+        key("\r");
+      },
+      (screen, key) => {
+        assert.match(screen(), /No children yet/);
+        key(" ", "\r");
+      },
+      (screen, key) => {
+        assert.match(screen(), /→ Save repaired settings/);
+        assert.match(screen(), /Children list +Custom/);
+        key(confirm ? "\r" : "\x1b");
+      },
+      (_, key) => key("\x1b"),
+    ]), next => changes.push(next.view), () => []);
+    if (!confirm) assert.equal(await readFile(file, "utf8"), "{");
+  }
+  assert.deepEqual(changes, [{ ...defaultView, completed: false }]);
+  assert.deepEqual((await loadSettings()).view, changes[0]);
 });
 
 test("view settings merge unrelated edits and reject conflicting, aborted and unsafe writes", async t => {
