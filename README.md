@@ -94,9 +94,9 @@ under the active Pi agent directory. Transcripts can contain prompts, file conte
 and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
-The footer shows `∴` as soon as Pi Child is enabled. The three-dot Comet spins
-while children run and returns to `∴` when they finish. Disabling Pi Child hides it.
-`⠈⠉ 3/3  ◕ 1  ✔ 3  ✘ 1  #5 1:23` means three running at a limit of three, one
+The footer shows a static `∴` whenever Pi Child is enabled. The timer appears
+beside it once a child starts.
+`∴ #5 1:23  3/3  ◕ 1  ✔ 3  ✘ 1` means three running at a limit of three, one
 queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
@@ -112,9 +112,9 @@ that started during the request, including those that failed. If none have
 started in the current request, the status opens the last finished child.
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
-In Kitty with true color and graphics enabled, the footer uses a compact Comet
-next to the running count, a clock for queued tasks, and lighter check and X marks. Other terminals, tmux and screen keep the
-original text icons. Open `/pi-child` to see task summaries.
+In Kitty with true color and graphics enabled, the footer uses a three-dot icon,
+a clock for queued tasks, and check and X marks. Other terminals, tmux and
+screen keep the original text icons. Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.
 Children still running when you steer remain tracked. For queued

@@ -4,25 +4,12 @@ import { randomInt } from "node:crypto";
 import { deflateSync, gunzipSync } from "node:zlib";
 
 // One-row alpha masks sampled at 36 px. At 18 px, the clock, check and X
-// use 3 px strokes. Comet dots stay 3 px square and step 2 px horizontally, 4 px vertically.
-// Horizontal neighbors overlap on the shorter path.
+// use 3 px strokes.
 const masks: Record<string, string> = {
   "∴": "H4sIAAAAAAAAA2NgQADVWWuhYGUmMwNWwNLy4y8U/DvBjl0N64Tf/2HgPMeoGnLUsLT9gqs5hSOcGS1beqCgOwlHfI0CmgJuh6BAMAjyU4eJMZsHQkGAOYjvfv0pFDyZzQhVo3oULnYaxM//A4/tAzA1Lm/hYj9B/CKEmv0wNW4INT9GupoCLGpcEWq+g/ger3/DwEqYGpXrMKFf9xkYAPGinjIQBQAA",
   "◕": "H4sIAAAAAAAAA3WTO08CQRDHh7sTYwIKYqNi4qewELXUYIOPUqMJPj4OhygkUvqg9VUYgaCJz0Kl8VGraKLhLE04TNbc7OxxHOs0M//d3+3MztwCNCy0kLuvmqZRzi2GQGaemVKd2fZ7OutpQUaumMuuR5sJbc1NWJbSHEjwRIYwVgjaSOBRjjD23C0S2ae8rk/0t7X1jade7JMoXZJ0ZUkVJ6vxN1ET6gipfZ/zFr49WsbbXdAHiiW8ie/vhNeKFJ2vX3kAYjw8QARwQ8dQoZNmAIoYvPt5CsMSBqXjNZ1CwMRgmcrgn5KI87H0zPEraTJGfUW1uI0uDTIGUqhyt+iicmYCVfkLXbiZyQ5y1YvK+EHX0cwwM4k90lDUXYwhBqU7mE90A4LRBYM96uMhr3lSMN6k6WCo5i10mcYwB7OmnWsdN3ddPURqk+ZKPVzoqqFfBYkt81mEoIDBR2cr4q/gVsn+N45VN6Ls851pADjn4YbiQugXvrTe4jB15Kgpnf+AliMoE6Q+Vu3baSvvtJjkC+qxaG4lEx1o94ajafEqWF58Fnhg/9hT46H6D+VIPuioUE3IEN3ZfQAYOnMTN2OtbY0VzQZQL07JpgMQnNu+q9Zq1budeWch8AfzQ9ZMEAUAAA==",
   "✔": "H4sIAAAAAAAAA5XTO0gDQRAG4D93mMTOBwkWIYigghZiJRgbG+EKOxs7BRubw85KCAaxEIIEbMROsBCxEKwkTQQDUdOZQu1MoYURDsWoya1kZ9dgc5nd6gbmY29mZwDmmb9plFLcZHWGz4UQwkuYmK5MXcjjGqDBohDGauFNI/4fWjvaiHt2NyJH2nyko1zUV9DojN+/gYoydTfERvE7XdEk26D3VqFijI96rhU67eaj6KVCuxYfhQ414htgS6F9fvOAZYUOTND0N6HjwJpSpX87F68SugrsXsJrTXRSh/YFocfgd3JlUk6HGUKvo8FlkHrvp8hpyrDpBCMkf2Tehgxiz3TVZgcE0Ba9yOJPCOXtjmrCl5mrAFYIPXEmlrr2YGPIk1+NGQbCHN2wZKuZ3eYggHapuk6oHOapRUqn+j7HeQhWWbTPGhMBThsVDPYwr9HXGB9hylcqbYD+hqISMVIjchX9WSME5FpqzxAhnK3Vspz3/QVY25dZmAcAAA==",
   "✘": "H4sIAAAAAAAAA2NgIAqw9b1718eGX7z//////1cyoithXAkS74dw3oLY/1vR1bSChd8iq/mfiKok8T+ymn4I75cTshKnXxBRqF0cRyHcjzoIJRrvIGKnuKACIrchAvfEGXCKYOjCZjKD3Q+I4ComsK+XQF3oguKLBIgoJATaoJx0tNBAEkdRjxKqcPNR7UUBHMcgUu+g7j/GgaEE4V8MXyMDWAhg+BoZwFyC4WtkkAhTk4hTCdzXGCFDkl1EuJkIvxMRhsTEBRFxSkTaICKNEZFWiUjzxOQdYvIgMXmZmDKBmLKFmDKKIAAAeMydAxAFAAA=",
-  "⠈⠉": "H4sIAAAAAAAAA2NgGCDwHwUMHzWjYBSMgiELAOdvcxgQBQAA",
-  "⠀⠙": "H4sIAAAAAAAAA2NgGEDwHw6GlxpqAmLsGopqRsEoGIQAAPBr94sQBQAA",
-  "⠀⠸": "H4sIAAAAAAAAA2NgGGDwHwyGnxpqgcHmr9HwoY+aUTAgAAAm9yNZEAUAAA==",
-  "⠀⢰": "H4sIAAAAAAAAA2NgGAWDGvwHg+GnhlpgsPlrNHzoo4ZGAADYTOaSEAUAAA==",
-  "⠀⣠": "H4sIAAAAAAAAA2NgGAWjYAiD/2Aw/NRQA/yHg+GlhoYAAD46j08QBQAA",
-  "⢀⣀": "H4sIAAAAAAAAA2NgGAWjYBQMO/AfBQwfNTQGAPiWB1gQBQAA",
-  "⣀⡀": "H4sIAAAAAAAAA2NgGAWjYBQMK/AfBQwfNXQAAChfXdYQBQAA",
-  "⣄⠀": "H4sIAAAAAAAAA2NgGAWjYIiB/2Aw/NRQC/yHg+Glhg4AAM0dr8kQBQAA",
-  "⡆⠀": "H4sIAAAAAAAAA2NgGAWDDvwHg+GnhlpgsPlrNHzoo4YOAAD/XXDYEAUAAA==",
-  "⠇⠀": "H4sIAAAAAAAAA2NgGADwHwyGnxpqgcHmr9HwoY+aUTDgAABCwWKtEAUAAA==",
-  "⠋⠀": "H4sIAAAAAAAAA2NgGADwHw6GlxpqAWLsGYpqRsEoGOQAAKFUkCAQBQAA",
-  "⠉⠁": "H4sIAAAAAAAAA2NgGADwHwUMHzWjYBSMgiENANytvVkQBQAA"
 };
 
 function upload(id: number, glyph: string, cols: number, rgb: number[]) {
@@ -70,8 +57,8 @@ export function footerIcons(ui: Pick<ExtensionUIContext, "setWidget">,
     }, { placement: "belowEditor" });
   }
 
-  function render(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string, textSuffix = "") {
-    const fallback = () => theme.fg(color, theme.bold(glyph)) + textSuffix;
+  function render(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string) {
+    const fallback = () => theme.fg(color, theme.bold(glyph));
     if (!terminal.isTTY || !directKitty() || !Object.hasOwn(masks, glyph)) return fallback();
 
     const tint = theme.getFgAnsi?.(color);

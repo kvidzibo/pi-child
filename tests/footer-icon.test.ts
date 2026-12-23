@@ -57,38 +57,7 @@ function decode(upload: string, text: string, columns: number) {
   return { rgba, alpha };
 }
 
-// At twice display resolution the 6×6 dots travel 12 px across and 24 px down.
-function cometMask(frame: number) {
-  const path = [[13, 3], [17, 3], [21, 3], [21, 11], [21, 19], [21, 27],
-    [17, 27], [13, 27], [9, 27], [9, 19], [9, 11], [9, 3]];
-  const mask = Buffer.alloc(36 * 36);
-  for (let i = 0; i < 3; i++) {
-    const [x, y] = path[(frame + i) % path.length];
-    for (let row = y; row < y + 6; row++) {
-      const start = row * 36 + x;
-      mask.fill(255, start, start + 6);
-    }
-  }
-  return mask;
-}
 
-test("all twelve Kitty Comet frames halve horizontal travel without shrinking the dots", t => {
-  const { render, writes, clear } = kitty(t);
-  const colors = theme();
-  const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀⡀", "⣄⠀", "⡆⠀", "⠇⠀", "⠋⠀", "⠉⠁"];
-  const rendered = new Set<string>();
-  for (const [index, frame] of frames.entries()) {
-    const text = render(colors, "accent", frame, " ");
-    const { alpha } = decode(writes.at(-1)!, text, 2);
-    assert.deepEqual(alpha, cometMask(index), frame);
-    rendered.add(alpha.toString("base64"));
-  }
-  assert.equal(rendered.size, 12, "every frame has a distinct dot layout");
-  for (const frame of frames) render(colors, "accent", frame);
-  assert.equal(writes.length, 12, "no reuploads on subsequent rotations");
-  clear();
-  assert.equal(writes.filter(s => s.startsWith("\x1b_Ga=d,d=I,")).length, 12);
-});
 
 test("status glyphs fill one row and use the current theme colour", t => {
   const { render, writes } = kitty(t);
