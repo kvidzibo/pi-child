@@ -36,18 +36,43 @@ function upload(id: number, glyph: string, cols: number, rgb: number[]) {
   return header + deflateSync(rgba).toString("base64") + "\x1b\\";
 }
 
+// KITTY_WINDOW_ID alone can leak into other terminals or multiplexer panes.
+function directKitty() {
+  const { TERM, TERM_PROGRAM, KITTY_WINDOW_ID, TMUX, STY, ZELLIJ } = process.env;
+  return KITTY_WINDOW_ID && TERM === "xterm-kitty" && (!TERM_PROGRAM || TERM_PROGRAM.toLowerCase() === "kitty") &&
+    !TMUX && !STY && !ZELLIJ && getCapabilities().images === "kitty";
+}
+
 // Upload each virtual placement separately, without moving the cursor. Only
 // text belongs in setStatus: Pi treats image lines as opaque to overlays and
 // redraws the entire alternate screen whenever an image line changes.
-export function footerIcons(terminal: { isTTY?: boolean; write(text: string): void } = process.stdout) {
+export function footerIcons(ui: Pick<ExtensionUIContext, "setWidget">,
+                            terminal: { isTTY?: boolean; write(text: string): void } = process.stdout) {
   const firstId = randomInt(65536, 0x1000000 - Object.keys(masks).length);
-  const cache = new Map<string, { id: number; tint: string; text: string }>();
+  const cache = new Map<string, { id: number; tint: string; text: string; data: string }>();
+  const widget = "pi-child-icon-screen";
+
+  // Kitty stores graphics separately on the normal and alternate screens.
+  // Pi's widget TUI reference follows renderer changes even while we're idle.
+  function watchScreen() {
+    ui.setWidget(widget, tui => {
+      let mode = tui.mode;
+      return {
+        invalidate() {},
+        render() {
+          if (mode !== tui.mode) {
+            mode = tui.mode;
+            for (const { data } of cache.values()) terminal.write(data);
+          }
+          return [];
+        },
+      };
+    }, { placement: "belowEditor" });
+  }
 
   function render(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string) {
     const fallback = () => theme.fg(color, theme.bold(glyph));
-    // Pi also reports "kitty" for terminals without Unicode placeholder support.
-    if (!terminal.isTTY || !process.env.KITTY_WINDOW_ID || process.env.TMUX || process.env.STY ||
-        getCapabilities().images !== "kitty" || !Object.hasOwn(masks, glyph)) return fallback();
+    if (!terminal.isTTY || !directKitty() || !Object.hasOwn(masks, glyph)) return fallback();
 
     const tint = theme.getFgAnsi?.(color);
     const match = tint?.match(/38;2;(\d+);(\d+);(\d+)m/);
@@ -57,15 +82,18 @@ export function footerIcons(terminal: { isTTY?: boolean; write(text: string): vo
 
     const id = cached?.id ?? firstId + cache.size;
     const cols = glyph === "✔" ? 3 : 2;
-    terminal.write(upload(id, glyph, cols, match.slice(1).map(Number)));
+    const data = upload(id, glyph, cols, match.slice(1).map(Number));
+    if (!cache.size) watchScreen();
+    terminal.write(data);
     // Kitty reads the 24-bit image ID from the placeholder's foreground color.
     const idColor = `\x1b[38;2;${id >> 16};${(id >> 8) & 255};${id & 255}m`;
     const text = idColor + "\u{10eeee}".repeat(cols) + "\x1b[39m";
-    cache.set(glyph, { id, tint, text });
+    cache.set(glyph, { id, tint, text, data });
     return text;
   }
 
   function clear() {
+    if (cache.size) ui.setWidget(widget, undefined);
     for (const { id } of cache.values()) terminal.write(deleteKittyImage(id));
     cache.clear();
   }

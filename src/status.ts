@@ -10,7 +10,7 @@ const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀
 export function footer(ui: ExtensionUIContext, manager: Manager) {
   let timer: NodeJS.Timeout | undefined;
   let frame = 0;
-  const icons = footerIcons();
+  const icons = footerIcons(ui);
   function paint() {
     const counts = { running: 0, queued: 0, completed: 0, failed: 0 };
     for (const task of manager.tasks) counts[task.state]++;

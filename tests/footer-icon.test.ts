@@ -10,7 +10,8 @@ function graphics(images: ImageProtocol) {
 }
 
 function kitty(t: TestContext) {
-  const env = { KITTY_WINDOW_ID: "1", TMUX: undefined, STY: undefined };
+  const env = { KITTY_WINDOW_ID: "1", TERM: "xterm-kitty", TERM_PROGRAM: undefined,
+    TMUX: undefined, STY: undefined, ZELLIJ: undefined };
   for (const [key, value] of Object.entries(env)) {
     const original = process.env[key];
     t.after(() => {
@@ -24,7 +25,12 @@ function kitty(t: TestContext) {
   t.after(resetCapabilitiesCache);
   const writes: string[] = [];
   const terminal = { isTTY: true, write: (s: string) => writes.push(s) };
-  return { ...footerIcons(terminal), writes, terminal };
+  const tui = { mode: "fullscreen" };
+  let widget: { render(): string[] } | undefined;
+  const ui = {
+    setWidget(_key: string, factory?: (tui: unknown) => typeof widget) { widget = factory?.(tui); },
+  } as Pick<ExtensionUIContext, "setWidget">;
+  return { ...footerIcons(ui, terminal), writes, terminal, tui, widget: () => widget };
 }
 
 function theme(rgb = [12, 34, 56]) {
@@ -106,6 +112,22 @@ test("status glyphs fill one row and use the current theme colour", t => {
   assert.deepEqual([...after.rgba.subarray(visible, visible + 3)], rgb);
 });
 
+test("switching between regular and fullscreen restores cached uploads even while idle", t => {
+  const icons = kitty(t);
+  icons.render(theme(), "accent", "∴");
+  const widget = icons.widget()!;
+  assert.deepEqual(widget.render(), []);
+  assert.equal(icons.writes.length, 1);
+  for (const mode of ["regular", "fullscreen"]) {
+    icons.tui.mode = mode;
+    widget.render();
+    widget.render();
+  }
+  assert.deepEqual(icons.writes, Array(3).fill(icons.writes[0]));
+  icons.clear();
+  assert.equal(icons.widget(), undefined);
+});
+
 test("status icons fall back to styled text outside Kitty or with Kitty graphics disabled", t => {
   const icons = kitty(t);
   const colors = theme();
@@ -120,7 +142,13 @@ test("status icons fall back to styled text outside Kitty or with Kitty graphics
   delete process.env.KITTY_WINDOW_ID;
   assert.equal(render(), fallback, "outside Kitty");
   process.env.KITTY_WINDOW_ID = "1";
-  for (const mux of ["TMUX", "STY"]) {
+  process.env.TERM = "xterm-256color";
+  assert.equal(render(), fallback, "inherited Kitty ID");
+  process.env.TERM = "xterm-kitty";
+  process.env.TERM_PROGRAM = "herdr";
+  assert.equal(render(), fallback, "nested terminal");
+  delete process.env.TERM_PROGRAM;
+  for (const mux of ["TMUX", "STY", "ZELLIJ"]) {
     process.env[mux] = "1";
     assert.equal(render(), fallback, mux);
     delete process.env[mux];
