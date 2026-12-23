@@ -3,11 +3,14 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { BorderedLoader, getAgentDir, ModelSelectorComponent, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { readBar, type BarItem } from "./bar.ts";
+import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
 import { cleanPrompt } from "./overview.ts";
 import { launchOptions } from "./launch.ts";
 
 export interface Settings {
+  bottomBar?: BarItem[];
   model?: string;
   thinking?: string;
   launchArgsCommand?: string[];
@@ -45,7 +48,9 @@ export async function loadSettings(onInvalid?: () => void): Promise<Settings> {
       if (!onInvalid) throw error;
       onInvalid();
     }
+    const bottomBar = readBar(raw?.bottomBar);
     return {
+      ...(bottomBar && { bottomBar }),
       launchArgsCommand,
       model: typeof raw?.model === "string" ? raw.model : undefined,
       thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
@@ -164,7 +169,8 @@ async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: 
 
 export async function menu(ctx: ExtensionContext, settings: Settings,
   change: (next: Settings) => void, activity: () => { state: string; name: string }[],
-  signal = new AbortController().signal, repair = false) {
+  signal = new AbortController().signal, repair = false,
+  preview: (items?: BarItem[]) => void = () => {}) {
   const { ui } = ctx;
   const limits = [
     ["concurrency", "Max concurrent children"],
@@ -179,6 +185,9 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
       ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
       "Launch command             " + (settings.launchArgsCommand ? "Configured" : "Not set"),
     ];
+    const barField = choices.length;
+    if (ctx.mode === "tui") choices.push("Bottom bar                 " + (settings.bottomBar ? "Custom" : "Default"));
+    const tasksField = choices.length;
     const tasks = activity();
     if (tasks.length) choices.push("Tasks this request         " + tasks.length);
     const saveRepair = "Save repaired settings";
@@ -194,7 +203,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
     }
     const field = choices.indexOf(choice);
     if (field === -1) return;
-    if (field === launchField + 1) {
+    if (field === tasksField) {
       const summaries = tasks.map(t => t.state + "  ·  " + cleanPrompt(t.name).replace(/\s+/g, " ").slice(0, 120));
       const selected = await ui.select("Tasks this request", summaries);
       if (selected) ui.notify(selected, "info");
@@ -215,6 +224,14 @@ export async function menu(ctx: ExtensionContext, settings: Settings,
       const level = await ui.select("Thinking  ·  " + next.model, levels);
       if (!level) continue;
       next.thinking = level;
+    } else if (field === barField) {
+      try {
+        const layout = await editBar(ui, settings.bottomBar, preview, signal);
+        if (!layout) continue;
+        next.bottomBar = layout;
+      } finally {
+        if (!signal.aborted) preview(settings.bottomBar);
+      }
     } else if (field === launchField) {
       if (!await editLaunchCommand(ctx, next, signal)) continue;
     } else {

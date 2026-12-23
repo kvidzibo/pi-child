@@ -139,7 +139,7 @@ export default function piChild(pi: ExtensionAPI) {
         continue: !ctx.signal?.aborted,
       };
     });
-    if (ctx.mode === "tui") status = footer(ctx.ui, manager);
+    if (ctx.mode === "tui") status = footer(ctx.ui, manager, settings.bottomBar);
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -254,10 +254,11 @@ export default function piChild(pi: ExtensionAPI) {
           if (!manager) {
             if (configured(ctx, settings)) start(ctx);
           } else {
+            status?.setBar(settings.bottomBar);
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);
           }
-        }, () => manager?.tasks ?? [], editing.signal, repair);
+        }, () => manager?.tasks ?? [], editing.signal, repair, items => status?.setBar(items));
       } finally {
         editing = undefined;
       }

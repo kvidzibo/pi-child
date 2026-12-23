@@ -85,7 +85,7 @@ under the active Pi agent directory. Transcripts can contain prompts, file conte
 and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
-The footer shows a static `∴` whenever Pi Child is enabled. The timer appears
+By default, the footer shows a static `∴` whenever Pi Child is enabled. The timer appears
 beside it once a child starts.
 `∴ #5 1:23  3/3  ◕ 1  ✔ 3  ✘ 1` means three running at a limit of three, one
 queued, three completed and one failed or cancelled. Zero counts are hidden.
@@ -93,6 +93,14 @@ Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime. Completed and failed counts accumulate
 across messages until you leave the session.
+
+In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
+task ID, elapsed time and each count. Select a row with ↑/↓ and use ←/→ to
+choose **Off**, **Short** (the default) or **Long** (with a label). For example,
+running children can appear as `3/3` or `3/3 running`. Use Alt+↑/↓ to move a
+row. The list runs from left to right in the footer; hidden rows keep their
+place. The examples show sample values while the footer previews live data.
+Press Enter to save in `pi-child.json` or Esc to discard changes.
 
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see each running child’s full prompt and elapsed time above the editor.
