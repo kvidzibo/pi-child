@@ -212,7 +212,7 @@ test("automatic parent activation across sessions, background delegation, worker
   async function command(message: string, answers: (string | null)[] = []) {
     const launches: string[] = [];
     const delivered: string[] = [];
-    let totals: number[] = [];
+    let totals: (number | undefined)[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -399,7 +399,8 @@ test("automatic parent activation across sessions, background delegation, worker
   const cancelled = await command("abort children");
   await abortWorkerClosed.promise;
   assert.equal(cancelled.launches.length, 3);
-  assert.deepEqual(cancelled.totals, [4206, 4206], "include the cancelled worker’s first turn");
+  assert.deepEqual(cancelled.totals, [4206, 4206, undefined],
+    "include the cancelled worker’s first turn and retain the queued child without usage");
   assert.equal(cancelled.delivered.length, 1);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));

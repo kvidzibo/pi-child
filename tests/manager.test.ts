@@ -26,9 +26,12 @@ test("parallel submissions reserve budget immediately, run in FIFO order, and re
   assert.deepEqual(manager.tasks.map(t => t.state), ["completed", "failed", "completed"]);
   assert.throws(extra, /limit reached/);
   manager.newRequest();
-  assert.deepEqual(manager.tasks, []);
+  assert.equal(manager.tasks.length, 0);
   assert.equal(extra(), 4);
   assert.deepEqual(await manager.collect(true), [{ taskId: 4, value: "d" }]);
+  manager.restore(await manager.snapshot());
+  assert.deepEqual(manager.allTasks.map(t => t.taskId), [1, 2, 3, 4]);
+  assert.deepEqual(manager.tasks.map(t => t.taskId), [4], "the menu still lists only this request after a steer");
 });
 
 test("token accounting after the deadline cannot time out a finished worker or hold its slot", async t => {
@@ -88,6 +91,10 @@ test("cancelled queue entries never start, disabling stops running and pending t
   assert.ok(manager.tasks.every(t => t.state === "failed"));
   assert.equal(manager.outstanding, false);
   assert.deepEqual(await manager.collect(true), []);
+  manager.restore(await manager.snapshot());
+  assert.deepEqual(manager.allTasks.map(t => t.name), ["running", "queued", "remaining"]);
+  assert.deepEqual(manager.allTasks.map(t => t.startedAt), [0, undefined, undefined]);
+  assert.equal(manager.lastFinished?.taskId, 1);
 });
 
 test("steering refreshes the budget without losing active work or repeating results", async () => {

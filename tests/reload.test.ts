@@ -120,14 +120,24 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.deepEqual(reloaded.totals, [2, 1]);
   assert.equal(reloaded.lastId, 3);
   assert.deepEqual(reloaded.ids, [4]);
+  const second = reloaded.settled[1] as Awaited<ReturnType<ChildManager["snapshot"]>>;
+  assert.deepEqual(second.tasks.map(t => t.taskId), [4], "don't save previous prompts twice");
+  await session.reload();
+  const restored = await prompt(session, []);
+  assert.deepEqual(restored.manager.allTasks.map(t => t.taskId), [1, 2, 3, 4]);
+  assert.deepEqual(restored.manager.tasks, []);
 
   await session.navigateTree(answer.id);
   assert.deepEqual(stats(session.sessionManager), []);
-  assert.deepEqual([reloaded.manager.completed, reloaded.manager.failed], [2, 1]);
+  assert.deepEqual(restored.manager.allTasks.map(t => t.taskId), [1, 2, 3]);
+  assert.deepEqual([restored.manager.completed, restored.manager.failed], [2, 1]);
   await session.reload();
   const branched = await prompt(session, ["failed"]);
   assert.deepEqual(branched.totals, [2, 1]);
   assert.deepEqual(branched.ids, [4]);
+  await session.reload();
+  const resumed = await prompt(session, []);
+  assert.deepEqual(resumed.manager.allTasks.map(t => t.state), ["completed", "failed", "completed", "failed"]);
 
   const fresh = await createSession();
   assert.notEqual(fresh.sessionManager.getSessionId(), session.sessionManager.getSessionId());
@@ -142,7 +152,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   const saving = Promise.withResolvers<void>();
   const usage = Promise.withResolvers<number>();
   const snapshot = clean.manager.snapshot.bind(clean.manager);
-  t.mock.method(clean.manager, "snapshot", () => { saving.resolve(); return snapshot(); });
+  t.mock.method(clean.manager, "snapshot", (since: number) => { saving.resolve(); return snapshot(since); });
   const next = prompt(fresh, ["completed"], usage.promise);
   await saving.promise;
   fresh.setSessionName("Renamed while saving");

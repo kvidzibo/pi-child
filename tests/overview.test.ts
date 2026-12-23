@@ -102,12 +102,16 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
     },
     overview: () => above.render(width).map(stripTerminalSequences),
     input: (data: string) => [...listeners].some(listener => listener(data)?.consume),
-    submit(name: string) {
+    submit(name: string, signal?: AbortSignal) {
       const gate = Promise.withResolvers<void>();
-      const id = manager.submit(name, undefined, () => gate.promise);
+      const id = manager.submit(name, signal, () => gate.promise);
       return { ...gate, id, result: manager.tasks.find(task => task.taskId === id)!.result! };
     },
   };
+}
+
+function childRows(lines: string[]) {
+  return lines.slice(3).map(line => line.trim().replace(/\s+/g, " "));
 }
 
 test("every Pi Child status cell toggles the overview, but adjacent spaces do not", async t => {
@@ -168,9 +172,8 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.deepEqual(overview(), [], "press alone does not toggle");
   assert.equal(click(timer)?.handled, true, "click on the task ID");
   const text = overview().join("\n");
-  assert.match(text, /Running children/);
-  assert.match(text, /active child/);
-  assert.doesNotMatch(text, /queued child/);
+  assert.match(overview()[1], /^\s*Children  2\b/);
+  assert.deepEqual(childRows(overview()), ["#1 running active child 0:00", "#2 queued queued child"]);
 
   assert.equal(click(timer, visibleWidth(timer) - 1, "press")?.handled, true);
   assert.equal(overview().join("\n"), text);
@@ -183,41 +186,41 @@ test("full prompts wrap by default and preserve blank lines and indentation", t 
   submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");
   click("0:00");
   const lines = overview().slice(3);
-  assert.match(lines[0], /#1  first\s+0:00/);
+  assert.match(lines[0], /#1\s+running\s+first\s+0:00/);
   assert.equal(lines[1].trim(), "");
-  assert.equal(lines[2], "       indented");
+  assert.equal(lines[2], " ".repeat(lines[0].indexOf("first")) + "  indented");
   assert.equal(lines.slice(3, -1).map(line => line.trim()).join(""), "界".repeat(100));
   assert.equal(lines.at(-1)?.trim(), "last");
 });
 
 test("a short terminal scrolls by rendered line through all prompts", t => {
   const { tui, above, manager, submit, click, overview } = setup(t);
-  tui.terminal.rows = 10;
   manager.configure({ ...manager.limits, concurrency: 3 });
   submit("first\n\x1b[2J" + "界".repeat(100));
   submit("second");
   submit("third");
   click("#1 0:00");
+  const prompts = overview().slice(3);
+  const first = prompts.findIndex(line => line.includes("first"));
+  assert.match(prompts[first], /first\s+0:00/);
+  assert.equal(prompts.slice(first + 1, first + 4).map(line => line.trim()).join(""), "界".repeat(100));
+  assert.ok(prompts.some(line => line.includes("second")));
+  assert.ok(prompts.some(line => line.includes("third")));
+  tui.terminal.rows = 10;
   const lines = overview();
   assert.equal(lines.length, 5);
-  assert.match(lines[3], /first\s+0:00/);
   const wheel = (wheelDelta: number) => above.handleMouse({ type: "wheel", wheelDelta, button: "none",
     x: 1, y: 3, screenX: 1, screenY: 3, width, height: lines.length, shift: false, alt: false, ctrl: false });
-  let wrapped = "";
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < prompts.length - 1; i++) {
     assert.ok(above.render(width).every(line => !/[\r\n]|\x1b\[2J/.test(line) && visibleWidth(line) <= width));
-    wrapped += overview()[4].trim();
+    assert.deepEqual(overview().slice(3), prompts.slice(i, i + 2));
     wheel(1);
   }
-  assert.equal(wrapped, "界".repeat(100));
-  assert.match(overview()[4], /second/);
-  wheel(1);
-  assert.match(overview()[4], /third/);
   wheel(-1);
-  assert.match(overview()[4], /second/);
+  assert.deepEqual(overview().slice(3), prompts.slice(-3, -1));
 });
 
-test("an open overview tracks running children as queued work starts", async t => {
+test("an open overview groups running, queued and finished children through the last completion", async t => {
   const { manager, overview, submit, click, advance } = setup(t);
   const completed = submit("already done");
   completed.resolve();
@@ -229,33 +232,45 @@ test("an open overview tracks running children as queued work starts", async t =
   const running = submit("working now");
   const next = submit("waiting next");
   click(`#${running.id} 0:00`);
-  assert.match(overview().join("\n"), /working now/);
-  assert.doesNotMatch(overview().join("\n"), /waiting next|already done|already failed/);
+  assert.match(overview()[1], /^\s*Children  4\b/);
+  const finished = ["#1 completed already done 0:00", "#2 failed already failed 0:00"];
+  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 running working now 0:00", "#4 queued waiting next"]);
+  assert.deepEqual(childRows(overview()).slice(2).sort(), finished);
   advance(2_000);
-  assert.match(overview().find(line => line.includes("working now")) ?? "", /0:02/);
+  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 running working now 0:02", "#4 queued waiting next"]);
 
   running.resolve();
   await running.result;
-  assert.match(overview().join("\n"), /waiting next/);
-  assert.doesNotMatch(overview().join("\n"), /working now|already done|already failed/);
+  finished.push("#3 completed working now 0:02");
+  assert.equal(childRows(overview())[0], "#4 running waiting next 0:00");
+  assert.deepEqual(childRows(overview()).slice(1).sort(), finished);
   advance(1_000);
   next.resolve();
   await manager.collect(true);
-  assert.deepEqual(overview(), []);
+  const history = overview();
+  assert.match(history[1], /^\s*Children  4\b/);
+  assert.deepEqual(childRows(history).sort(), [...finished, "#4 completed waiting next 0:01"]);
+  advance(10_000);
+  assert.deepEqual(overview(), history);
   const finalTimer = `#${next.id} 0:01`;
+  assert.equal(click(finalTimer)?.handled, true);
+  assert.deepEqual(overview(), []);
   assert.equal(click(finalTimer, 3, "press")?.handled, true);
   assert.deepEqual(overview(), []);
   assert.equal(click(finalTimer, 3)?.handled, true);
-  const history = overview().join("\n");
-  assert.match(history, /Finished children  4/);
-  assert.match(history, /already done\s+0:00/);
-  assert.match(history, /already failed\s+0:00/);
-  assert.match(history, /working now\s+0:02/);
-  assert.match(history, /waiting next\s+0:01/);
-  advance(10_000);
-  assert.equal(overview().join("\n"), history);
-  assert.equal(click(finalTimer)?.handled, true);
-  assert.deepEqual(overview(), []);
+  assert.deepEqual(overview(), history);
+});
+
+test("a child cancelled in the queue fails without an elapsed time", async t => {
+  const { submit, click, overview, advance } = setup(t);
+  submit("first");
+  const controller = new AbortController();
+  const queued = submit("never started", controller.signal);
+  click("#1 0:00");
+  advance(3_000);
+  controller.abort();
+  await queued.result;
+  assert.deepEqual(childRows(overview()), ["#1 running first 0:03", "#2 failed never started"]);
 });
 
 test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {
@@ -264,7 +279,7 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
     advance(83_000);
     record(Promise.resolve(8412));
   });
-  manager.submit("Trace a timeout in the child runner", undefined, async (_, record) => {
+  manager.submit("Trace a child runner timeout", undefined, async (_, record) => {
     advance(601_000);
     record(Promise.resolve(18760));
     throw new Error("failed after a turn");
@@ -273,7 +288,7 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   const snapshot = await manager.snapshot();
   const rows = (cols: number) => above.render(cols).map(stripTerminalSequences).slice(3);
   click("#2 10:01");
-  const wide = rows(72);
+  const wide = rows(72).sort();
   assert.equal(wide.length, 2);
   assert.match(wide[0], /8,412 tokens   1:23$/);
   assert.match(wide[1], /18,760 tokens  10:01$/);
@@ -284,28 +299,32 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
     assert.equal(rows(cols).join("\n").match(/1:23/g)?.length, 1);
   }
   manager.restore(JSON.parse(JSON.stringify(snapshot)));
-  assert.deepEqual(rows(72), wide);
+  assert.deepEqual(rows(72).sort(), wide);
   manager.restore({ ...snapshot, tasks: snapshot.tasks.map(task => ({ ...task, tokens: "bad" })) });
-  assert.match(rows(72)[0], /logic\s+1:23$/);
+  assert.match(rows(72).join("\n"), /logic\s+1:23$/m);
 });
 
-test("the single finished timer reopens after Escape and clears with the request", async t => {
+test("the overview reopens after Escape and keeps prior children across requests", async t => {
   const { manager, overview, submit, advance, click, input } = setup(t);
   const child = submit("one child");
   advance(3000);
   child.resolve();
   await manager.collect(true);
   click("0:03");
-  assert.match(overview().join("\n"), /one child\s+0:03/);
+  const history = overview();
+  assert.match(history[1], /^\s*Children  1\b/);
+  assert.deepEqual(childRows(history), ["#1 completed one child 0:03"]);
   assert.equal(input(escape), true);
-  assert.deepEqual(overview(), []);
-  click("0:03");
-  assert.match(overview().join("\n"), /one child/);
-  manager.newRequest();
   assert.deepEqual(overview(), []);
   assert.equal(input(escape), false);
   click("0:03");
-  assert.match(overview().join("\n"), /one child/);
+  assert.deepEqual(overview(), history);
+  manager.newRequest();
+  assert.deepEqual(overview(), history);
+  submit("new child");
+  advance(1_000);
+  assert.match(overview()[1], /^\s*Children  2\b/);
+  assert.deepEqual(childRows(overview()), ["#2 running new child 0:01", "#1 completed one child 0:03"]);
 });
 
 test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {
