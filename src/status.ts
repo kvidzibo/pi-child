@@ -22,7 +22,6 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       timer = undefined;
       frame = 0;
     }
-    if (!manager.tasks.length) return ui.setStatus(key, undefined);
 
     const { theme } = ui;
     const stat = (color: ThemeColor, icon: string, count: number) =>
@@ -38,6 +37,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
     // Pi collapses repeated ASCII spaces in the footer.
     ui.setStatus(key, parts.join("\u00a0\u00a0"));
   }
+  paint();
   return {
     paint,
     clear() {
