@@ -91,8 +91,10 @@ beside it once a child starts.
 queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
-footer keeps the last child’s runtime. Completed and failed counts accumulate
-across messages until you leave the session.
+footer keeps the last child’s runtime. The indicator, task ID and timer use the
+theme’s accent while running, then switch to the success or error colour for
+the last child to finish. Completed and failed counts accumulate across
+messages until you leave the session.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time and each count. Select a row with ↑/↓ and use ←/→ to
