@@ -59,7 +59,8 @@ test("launch command keeps invalid drafts for correction and cancels without sav
 test("launch tests block overlapping menus and Escape returns to the draft without saving", async () => {
   initTheme("dark", false);
   let open!: () => Promise<void>;
-  const pi: Pick<ExtensionAPI, "on" | "registerCommand"> = {
+  const pi: Pick<ExtensionAPI, "on" | "registerCommand" | "registerFlag"> = {
+    registerFlag() {},
     on() { return () => {}; },
     registerCommand(_name, options) { open = () => options.handler("", ctx); },
   };

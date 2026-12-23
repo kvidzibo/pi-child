@@ -41,12 +41,12 @@ function parsePlan(stdout: string) {
   return { args, env: env as Record<string, string>, filtered: !!parsed.noExtensions };
 }
 
-// Role assignments and their verification tokens belong to one launch.
-// Only the new command's output can supply them to the next worker.
+// Startup opt-in belongs to the parent. Only the launch command can assign
+// a new role and verification token to the worker.
 export function workerEnvironment() {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^PI_.*_(ROLE|FINGERPRINT)$/i.test(key)) delete env[key];
+    if (/^PI_(CHILD_ENABLED|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
   }
   return env;
 }

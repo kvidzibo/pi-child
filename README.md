@@ -41,7 +41,19 @@ Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
 without changing the parent or Pi's default. RPC uses a plain selection list.
 
 Preferences are saved immediately to `pi-child.json` in Pi's agent directory.
-Enabling is never saved: new sessions, resumes, forks and reloads start off.
+Pi Child is off by default. Once you've saved a child model and thinking level,
+use either command to enable it for the initial session:
+
+```sh
+pi --pi-child
+PI_CHILD_ENABLED=1 pi
+```
+
+For print mode, put `-p` between the flag and prompt: `pi --pi-child -p "Use a child to review the tests"`.
+If the saved settings are missing or unusable, Pi warns and continues without
+Pi Child. You can still use `/pi-child` to configure or disable it.
+Enabling is never saved: `/new`, `/resume`, forks and reloads start off.
+
 Until enabled, no child tool or delegation instructions are added to the model.
 Disabling cancels outstanding work and withdraws the tool, including from codemode;
 it cannot erase prior conversation history.
