@@ -32,13 +32,14 @@ export default function piChild(pi: ExtensionAPI) {
   let unsubscribe: (() => void) | undefined;
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
-  let startingUserMessage = false;
-  type QueuedInput = { text: string; user: boolean; batch: number; startsBatch: boolean; possiblyDelivered?: boolean };
+  let initialTurn: "prompt" | "steering" | undefined;
+  type QueuedInput = { text: string; user: boolean; batch: number; startsBatch: boolean };
   let batch = 0;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
   function clearInputTracking() {
-    userPrompt = startingUserMessage = false;
+    userPrompt = false;
+    initialTurn = undefined;
     queuedInputs.steer.length = queuedInputs.followUp.length = 0;
   }
 
@@ -221,52 +222,53 @@ export default function piChild(pi: ExtensionAPI) {
   pi.on("before_agent_start", event => {
     // Only a newly accepted run consumes the idle input marker. A rejected RPC
     // prompt during streaming must not give the next follow-up a new budget.
-    startingUserMessage = event.messageType === "user";
-    if (startingUserMessage && userPrompt) manager?.newRequest();
+    initialTurn = event.messageType === "user" ? "prompt" : undefined;
+    if (initialTurn && userPrompt) manager?.newRequest();
     userPrompt = false;
   });
   pi.on("message_start", ({ message }, ctx) => {
+    if (message.role === "assistant") initialTurn = undefined;
     if (!manager || message.role !== "user") return;
-    // The run's first user message was already accounted for above, even if
-    // other inputs queued while before_agent_start was running.
-    if (startingUserMessage) {
-      startingUserMessage = false;
+    // The initial prompt was accounted for above. Before the first response
+    // Pi can deliver steers, but it cannot have drained any follow-ups yet.
+    if (initialTurn === "prompt") {
+      initialTurn = "steering";
       return;
     }
     // Pi drains steering before follow-ups but doesn't report removals
     // (clearQueue, handled input) or attach source IDs to deliveries.
     const { steer, followUp } = queuedInputs;
-    if (!steer.length && !followUp.length) return;
+    const pending = initialTurn === "steering" ? [...steer] : [...steer, ...followUp];
+    if (!pending.length) return;
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
-    const pending = [...steer, ...followUp];
     const match = pending.findIndex(item => item.text === text);
     let end = Math.max(0, match);
-    // Don't skip possible rewritten automation. Stale markers (clearQueue
-    // or an ambiguous delivery) still count if Pi has more deliveries
-    // waiting than the matching input alone can explain.
-    const more = ctx.hasPendingMessages();
+    // Pending follow-ups alone don't prove that another steer was queued.
+    const more = ctx.hasPendingMessages() && !(initialTurn === "steering" && followUp.length);
+    // Don't skip rewritten automation. Even a stale marker from before
+    // clearQueue counts if the match alone can't explain the remaining queue.
     const automation = pending.findIndex(item => !item.user && (item.text === text ||
-      (item.batch >= pending[end].batch && !item.possiblyDelivered) || (more && end === pending.length - 1)));
+      item.batch >= pending[end].batch || (more && end === pending.length - 1)));
     if (automation !== -1) end = Math.min(end, automation);
-    // Rewritten automation may match a withdrawn user in an earlier batch.
-    // Within a batch the first input made the queue nonempty, but a later
-    // user may have been handled while that first input was still pending.
-    const candidate = pending[end];
-    const later = pending.findIndex(item => !item.user && !item.possiblyDelivered && (item.batch > candidate.batch ||
-      (item.batch === candidate.batch && !candidate.startsBatch && !item.startsBatch)));
-    // If Pi still has a delivery queued, the last marker can't explain this
-    // one too. An adjacent pair may have produced one message or two.
-    const ambiguous = end === match && candidate.user && later > end && !(more && later === pending.length - 1) &&
-      (candidate.batch === pending[later].batch ||
-        !pending.slice(end + 1, later).some(item => item.user && item.text === text && item.batch === pending[later].batch));
-    if (ambiguous && later === end + 1) pending[later].possiblyDelivered = true;
-    // Later inputs may still be inside async hooks, even if Pi's queue is empty.
+    // Consume only through this candidate. If a user and later automation
+    // could both explain it, the automation could also be the NEXT delivery.
     const consumed = steer.splice(0, end + 1).length;
     followUp.splice(0, end + 1 - consumed);
-    if (!ambiguous && end === match && pending[end].user && !pending.some(item => !item.user && item.text === text)) {
-      manager.newRequest();
+    const candidate = pending[end];
+    if (end !== match || !candidate.user || pending.some(item => !item.user && item.text === text)) return;
+
+    // A steer can sort ahead of the very follow-up that made the batch
+    // nonempty. Only the batch opener is known not to have been handled.
+    const later = pending.findIndex((item, i) => i > end && !item.user && (item.batch > candidate.batch ||
+      (item.batch === candidate.batch && !candidate.startsBatch)));
+    if (later !== -1 && !(more && later === pending.length - 1)) {
+      // A withdrawn user may have resubmitted the same text in the new batch.
+      const resubmitted = candidate.batch !== pending[later].batch && pending.slice(end + 1, later)
+        .some(item => item.user && item.text === text && item.batch === pending[later].batch);
+      if (!resubmitted) return;
     }
+    manager.newRequest();
   });
   pi.on("agent_start", (_event, ctx) => {
     // Automatic retries can replace the run signal without settling.

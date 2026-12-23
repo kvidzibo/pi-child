@@ -23,6 +23,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const resets = t.mock.method(Manager.prototype, "newRequest");
   let automation!: ExtensionAPI;
   let handleAutomation = false;
+  let aliasTarget = "X";
   const delayed = Promise.withResolvers<void>();
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
@@ -36,9 +37,9 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
           return { action: "transform", text: "duplicate" };
         }
         if (event.text === "alias for X") {
-          return handleAutomation ? { action: "handled" } : { action: "transform", text: "X" };
+          return handleAutomation ? { action: "handled" } : { action: "transform", text: aliasTarget };
         }
-        if (event.text === "X" && !handleAutomation) return { action: "handled" };
+        if (event.text === aliasTarget && !handleAutomation) return { action: "handled" };
         if (event.text === "swallowed") return { action: "handled" };
         if (event.source !== "extension" && event.text === "original") return { action: "transform", text: "rewritten" };
         if (event.source === "extension" && event.text === "alias") return { action: "transform", text: "original" };
@@ -163,11 +164,44 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
 
-  await run(async () => {
-    await enqueueAutomation("alias for X", "X");
-    assert.equal(await session.followUp("X"), "handled");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+  for (const [automated, handled] of [["followUp", "steer"], ["followUp", "followUp"], ["steer", "steer"]] as const) {
+    for (const prefix of [false, true]) {
+      await t.test(`${automated} rewritten to handled ${handled} after ${prefix ? 2 : 0} genuine inputs`, async t => {
+        const before = session.sessionManager.getBranch().length;
+        const accepted: string[] = [];
+        const ids: number[] = [];
+        // Try to spend the one launch on every delivery, including automated X.
+        t.after(session.subscribe(event => {
+          if (event.type !== "message_start" || event.message.role !== "user") return;
+          const manager = resets.mock.calls[0].this as Manager<unknown>;
+          const text = deliveries.at(-1)![0];
+          try {
+            ids.push(manager.submit(text, undefined, async () => ({ text, sessionId: "fixture", sessionFile: "fixture" })));
+            accepted.push(text);
+          } catch (error) {
+            assert.match((error as Error).message, /launch limit reached/);
+          }
+        }));
+        await run(async () => {
+          if (prefix) {
+            assert.equal(await session[automated]("first"), "queued");
+            assert.equal(await session[automated]("second"), "queued");
+          }
+          await enqueueAutomation("alias for X", "X", automated);
+          assert.equal(await session[handled]("X"), "handled");
+        });
+        // In one lane, either second or X could be the rewritten message.
+        const count = !prefix ? 1 : automated === handled ? 2 : 3;
+        assert.deepEqual(accepted, ["start", "first", "second"].slice(0, count));
+        assert.deepEqual(deliveries, [
+          ["start", 1], ...(prefix ? [["first", 2], ["second", count]] : []), ["X", count],
+        ]);
+        const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
+          entry.type === "custom_message" && entry.customType === "pi-child" ? [(entry.details as { taskId: number }).taskId] : []);
+        assert.deepEqual(results, ids);
+      });
+    }
+  }
 
   // With another item already pending these histories look identical to Pi
   // Child: either the automation or the user was handled by a later hook.
@@ -181,26 +215,46 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
   }
 
-  // The handled user marker can also precede the rewritten automation
-  // in the same batch. Neither neighboring genuine input should be lost.
+  // Exactly the same markers and deliveries whether X or B was handled.
+  // This also holds when overlapping hooks both see an empty queue.
+  // Neither X nor B can safely renew the budget; C is still identifiable.
   handleAutomation = false;
-  for (const trailing of [[], ["B"], ["B", "C"]]) {
-    await run(async () => {
-      assert.equal(await session.followUp("first"), "queued");
-      assert.equal(await session.followUp("X"), "handled");
-      await enqueueAutomation("alias for X", "X");
-      for (const text of trailing) assert.equal(await session.followUp(text), "queued");
-    });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2], ...trailing.map((text, i) => [text, 3 + i])]);
+  for (aliasTarget of ["X", "B"]) {
+    for (const prefix of [false, true]) {
+      for (const trailing of [false, true]) {
+        await run(async () => {
+          if (prefix) assert.equal(await session.followUp("first"), "queued");
+          if (aliasTarget === "X") {
+            assert.equal(await session.followUp("X"), "handled");
+            await enqueueAutomation("alias for X", "X");
+            assert.equal(await session.followUp("B"), "queued");
+          } else {
+            assert.deepEqual(await Promise.all([
+              session.followUp("X"),
+              session.followUp("alias for X", undefined, { source: "extension" }),
+            ]), ["queued", "queued"]);
+            assert.equal(await session.followUp("B"), "handled");
+          }
+          if (trailing) assert.equal(await session.followUp("C"), "queued");
+        });
+        const count = prefix ? 2 : 1;
+        assert.deepEqual(deliveries, [
+          ["start", 1], ...(prefix ? [["first", 2]] : []), ["X", count], ["B", count], ...(trailing ? [["C", count + 1]] : []),
+        ]);
+      }
+    }
   }
+  aliasTarget = "X";
 
-  await run(async () => {
-    await session.followUp("first");
-    assert.equal(await session.followUp("X"), "handled");
-    assert.equal(await session.followUp("swallowed"), "handled");
-    await enqueueAutomation("alias for X", "X");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+  for (const intervening of [false, true]) {
+    await run(async () => {
+      await session.followUp("first");
+      assert.equal(await session.followUp("X"), "handled");
+      if (intervening) assert.equal(await session.followUp("swallowed"), "handled");
+      await enqueueAutomation("alias for X", "X");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+  }
 
   // If both ambiguous inputs actually reached Pi, the extra delivery
   // must not spend the next genuine user's marker on rewritten automation.
@@ -268,15 +322,6 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
   handleAutomation = false;
-  for (const trailing of [["B"], ["B", "C"]]) {
-    await run(async () => {
-      assert.equal(await session.followUp("X"), "handled");
-      await enqueueAutomation("alias for X", "X");
-      for (const text of trailing) await session.followUp(text);
-    });
-    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ...trailing.map((text, i) => [text, 2 + i])]);
-  }
-
   await run(async () => {
     await session.followUp("continue");
     session.clearQueue();
