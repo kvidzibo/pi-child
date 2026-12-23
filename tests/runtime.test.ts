@@ -146,13 +146,19 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     return JSON.stringify([request.tools, request.messages.filter((m: any) => m.role === "system")]).includes("pi_child");
   }
 
+  function assertLimits(request: any, concurrency: number, launches: number) {
+    const tool = request.tools.find((t: any) => t.function.name === "pi_child");
+    assert.ok(tool.function.description.includes(`Max concurrent children: ${concurrency}.`));
+    assert.ok(tool.function.description.includes(`Max launches per user request: ${launches}.`));
+  }
+
   await command("before");
   assert.equal(exposed(requests.at(-1)), false);
   await command("/pi-child", ["Model", "fixture/worker", "high", "Max launches", "1", "Enable"]);
   const saved = JSON.parse(await readFile(join(agent, "pi-child.json"), "utf8"));
   assert.deepEqual(saved, { model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1 });
   const [first] = await command("delegate parent-only-context");
-  assert.equal(exposed(requests[1]), true);
+  assertLimits(requests[1], 3, 1);
   assert.equal(rejected, true);
   assert.match(JSON.stringify(requests.at(-1).messages), /delegate from transformed follow-up/);
   const workers = requests.filter(r => r.model === "worker");
@@ -194,8 +200,10 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   await command("/new");
   await command("fresh");
   assert.equal(exposed(requests.at(-1)), false);
-  await command("/pi-child", ["Max launches", "2", "Enable"]);
+  await command("/pi-child", ["Enable"]);
+  await command("/pi-child", ["Max launches", "2", null]);
   const results = await command("parallel checks");
+  assertLimits(requests.at(-1), 3, 2);
   const parents = await readdir(root);
   assert.equal(parents.length, 2);
   const secondDir = join(root, parents.find(name => name !== "parent.test")!);
@@ -208,7 +216,9 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     assert.equal(JSON.parse(saved.split("\n")[0]).id, sessionId);
     assert.match(saved, /Assigned task:.*check (one|two)/);
   }
+  await command("/pi-child", ["Max concurrent", "1", null]);
   await command("empty child");
+  assertLimits(requests.at(-1), 1, 2);
   const failure = JSON.stringify(requests.at(-1).messages.at(-1));
   assert.match(failure, /Child returned no answer/);
   assert.doesNotMatch(failure, /No project session found/);

@@ -49,6 +49,8 @@ The only tool is `pi_child({ task, cwd? })`. It waits for a final answer. The ch
 runs in a fresh Pi process with normal project instructions, tools and
 extensions, not the parent's conversation. The default directory is the parent's
 working directory. Use separate worktrees for concurrent edits to the same files.
+The parent model sees the current concurrency and per-request launch limits in
+the tool description, even after you change them in `/pi-child`.
 The tool does not accept model, thinking or limit overrides.
 
 Each launch starts a new session. Pi saves child transcripts separately from
