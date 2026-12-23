@@ -1,0 +1,87 @@
+import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { Container, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import type { Manager } from "./manager.ts";
+
+// Zero-width delimiters identify our timer even beside identical status text.
+export const timerMark = "\u2062";
+const key = "pi-child-overview";
+
+export function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+export function overview(ui: ExtensionUIContext, manager: Manager) {
+  let open = false;
+  ui.setWidget(key, tui => {
+    // setStatus is text-only. Listen on the footer container, leaving the built-in
+    // footer and its own handlers (e.g. pi-context) in place.
+    const bottom = tui.children.at(-1);
+    if (!(bottom instanceof Container)) return { render: () => [], invalidate() {} };
+    let offset = 0;
+    let maxOffset = 0;
+    const dock: Component = bottom;
+    const previous = dock.handleMouse;
+    const click: Component["handleMouse"] = function (event) {
+      if (event.type === "click" && event.button === "left" && bottom.children[0] instanceof FooterComponent) {
+        const line = bottom.render(event.width)[event.y];
+        const [before, time, after] = line?.split(timerMark) ?? [];
+        if (time && after !== undefined) {
+          const start = visibleWidth(before);
+          if (event.x >= start && event.x < start + visibleWidth(time)) {
+            offset = 0;
+            open = !open;
+            return { handled: true };
+          }
+        }
+      }
+      return previous?.call(bottom, event);
+    };
+    dock.handleMouse = click;
+    const unsubscribe = ui.onTerminalInput(data => {
+      if (!open || !matchesKey(data, "escape") || tui.hasOverlay()) return;
+      open = false;
+      tui.requestRender();
+      return { consume: true };
+    });
+    return {
+      invalidate() {},
+      dispose() {
+        unsubscribe();
+        if (dock.handleMouse === click) dock.handleMouse = previous;
+      },
+      handleMouse(event) {
+        if (event.type !== "wheel" || !event.wheelDelta || !maxOffset) return;
+        offset = Math.max(0, Math.min(maxOffset, offset + Math.sign(event.wheelDelta)));
+        return { handled: true };
+      },
+      render(width) {
+        if (!open) return [];
+        const { theme } = ui;
+        const running = manager.tasks.filter(t => t.state === "running");
+        // Keep the editor and timer reachable even with a large concurrency limit.
+        const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);
+        maxOffset = Math.max(0, running.length - size);
+        offset = Math.min(offset, maxOffset);
+        const page = running.slice(offset, offset + size);
+        const count = maxOffset ? `${offset + 1}–${offset + page.length}/${running.length}  ↕` : running.length;
+        const now = performance.now();
+        const row = (left: string, right: string) => {
+          const space = width - visibleWidth(right) - 2;
+          if (space < 1) return truncateToWidth(right, width);
+          return truncateToWidth(left, space, "…", true) + " " + theme.fg("muted", right);
+        };
+        return [theme.fg("dim", "─".repeat(width)),
+          row(theme.bold(" Running children") + theme.fg("accent", `  ${count}`), "Esc  close"), "",
+          ...page.map(task => {
+            const name = task.name.replace(/[\s\p{Cc}]+/gu, " ").trim();
+            return row(theme.fg("accent", ` #${task.taskId}  `) + name, duration(now - task.startedAt!));
+          })];
+      },
+    };
+  });
+  return {
+    close() { open = false; },
+    clear() { ui.setWidget(key, undefined); },
+  };
+}
