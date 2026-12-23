@@ -1,0 +1,119 @@
+# pi-child
+
+Delegate a task to a fresh [Pi](https://pi.dev) agent and get its answer back
+in the same turn. Each child can read files, make changes and run tests without
+receiving the parent conversation. You choose the model and set limits on
+concurrent children and total launches per request.
+
+Use **pi-child** when you want the parent to wait for the result. For named
+roles and background jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
+
+## Install
+
+Requires Node.js 22.19+, Pi 1.10.0+ on PATH, Git and a configured model.
+
+```sh
+pi install git:github.com/kvidzibo/pi-child
+```
+
+Start a new session or run `/reload`. To try it without adding it to your
+settings, use `pi -e git:github.com/kvidzibo/pi-child` instead.
+
+## Usage
+
+1. Open `/pi-child`. Choose **Model** and a supported **Thinking** level.
+2. Optionally change **Max concurrent children** (3) or **Max launches per request** (8).
+3. Select **Enable for this session**. Ask Pi to delegate a self-contained task:
+
+> Use a child to find the test command in this repository, run the tests and
+> summarize any failures. Do not edit files.
+
+**Children run with your permissions, not in a sandbox.** Only delegate trusted
+work. Child transcripts are saved separately, even when using `--no-session`.
+
+In the terminal, **Model** uses Pi's `/model` picker. Type to search and press
+Tab to switch between scoped and all models when a scope is configured.
+Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
+without changing the parent or Pi's default. RPC uses a plain selection list.
+
+Preferences are saved immediately to `pi-child.json` in Pi's agent directory.
+Enabling is never saved: new sessions, resumes, forks and reloads start off.
+Until enabled, no child tool or delegation instructions are added to the model.
+Disabling cancels outstanding work and withdraws the tool, including from codemode;
+it cannot erase prior conversation history.
+
+The only tool is `pi_child({ task, cwd? })`. It waits for a final answer. The child
+runs in a fresh Pi process with normal project instructions, tools and
+extensions, not the parent's conversation. The default directory is the parent's
+working directory. Use separate worktrees for concurrent edits to the same files.
+The tool does not accept model, thinking or limit overrides.
+
+Each launch starts a new session. Pi saves child transcripts separately from
+the normal `/resume` list, even if the parent uses `--no-session`. The default path is
+`~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`
+under the active Pi agent directory. Transcripts can contain prompts, file contents
+and command output. Successful calls return the child session ID and absolute
+path with the answer and in tool details (`sessionId`, `sessionFile`).
+
+`⑂ 2/3  ◷ 1  ✓ 4  ✗ 1` means two running, one queued, four completed and one
+failed or cancelled. Zero counts are hidden. Open `/pi-child` to see task summaries.
+Each accepted call reserves one launch, including queued, cancelled and failed
+calls. New user requests reset counts, not individual model turns. For queued
+input Pi omits the source on delivery, so only a matching user submission resets
+the budget. A rewritten queued prompt may share the previous budget. Jobs queue
+in arrival order and time out after ten minutes of execution.
+
+## Optional launch command
+
+By default children use normal Pi discovery. To customize startup, add a
+`launchArgsCommand` array to the existing user `pi-child.json` before enabling
+Pi Child. Example using the pi-context 0.19+ CLI on PATH:
+
+```json
+{
+  "launchArgsCommand": ["pi-context", "launch", "--role", "reviewer"]
+}
+```
+
+**Migrating from 0.3:** automatic pi-context integration is gone. Use the
+command above with role `pi-child` to keep your existing agent assignment.
+Enable pi-context in the child's user settings and assign the role in
+**/pi-context → Presets → Agent assignments**. If Pi installed the package
+without a PATH entry, use `["node", "/absolute/path/to/pi-context/bin/pi-context.js", "launch", "--role", "pi-child"]`.
+
+Any trusted executable can implement the same contract. Pi Child runs the
+array directly (no shell) once per worker, after queueing, in the child's
+working directory. It supplies `PI_CHILD_MODEL` (provider/id), `PI_CHILD_THINKING`,
+`PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`. It does not send the task.
+Parent `PI_*_ROLE` and `PI_*_FINGERPRINT` values are not inherited by the
+command or child. Set them explicitly in the command's output if needed.
+Use an absolute executable/script path or a trusted PATH, not project-relative
+code: the agent chooses the working directory.
+
+Print one JSON object on stdout, e.g.
+`{"args":["--no-extensions","-e","/absolute/worker.ts"],"env":{"ROLE":"reviewer"}}`.
+Supply either or both fields. Use string arguments and string environment
+values. The command can load code with your permissions. Keep the child's
+provider enabled. Model, thinking, session, output mode and guard settings
+belong to Pi Child. Do not supply prompts or @files. Diagnostics go to stderr.
+Invalid output, nonzero exit, cancellation, a 15-second timeout or output over
+256 KiB per stream stops the launch without falling back to normal discovery.
+
+## Boundaries
+
+Children can write files and run shell commands with your permissions. The depth
+marker disables this extension in children, and a PATH shim blocks accidental
+nested `pi` commands on POSIX. These safeguards are not a sandbox: absolute
+paths, other agent tools or environment changes can bypass the shim. Only
+delegate trusted work. Cancellation does not roll back file changes.
+
+## Development
+
+```sh
+npm ci
+npm run check
+npm test
+```
+
+The integration test uses real Pi RPC and print processes with an isolated agent
+directory and local HTTP model fixture. It does not need credentials.

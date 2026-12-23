@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after, before } from "node:test";
+import { initTheme, ModelSelectorComponent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { available, refresh } from "../src/catalog.ts";
+import { configured, defaults, menu } from "../src/config.ts";
+
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+let agent: string;
+before(async () => {
+  agent = await mkdtemp(join(tmpdir(), "pi-child-config-"));
+  process.env.PI_CODING_AGENT_DIR = agent;
+});
+after(async () => {
+  if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+  await rm(agent, { recursive: true, force: true });
+});
+
+test("refresh includes empty built-ins and new configured providers, and reports batch timeouts", async () => {
+  await writeFile(join(agent, "models.json"), `{
+    "providers": { // Configured since startup
+      "new-provider": { "baseUrl": "http://localhost:8080/v1", "oauth": "radius", },
+      "dynamic": {}, // Refreshed separately
+    }
+  }`);
+  let registered = ["dynamic"];
+  const batches: (string[] | undefined)[] = [];
+  const registry = {
+    getRegisteredProviderIds: () => registered,
+    getRegisteredProviderConfig: () => ({ refreshModels() {} }),
+    getProvider: () => undefined,
+    getAvailable: () => [],
+    getAll: () => [],
+    async refresh({ providers }: { providers?: string[] }) {
+      if (providers?.length === 1 && providers[0] === "dynamic") return { aborted: false, errors: new Map() };
+      batches.push(providers);
+      return { aborted: true, errors: new Map() };
+    },
+  } as unknown as ExtensionContext["modelRegistry"];
+  assert.ok((await refresh(registry)).errors.size);
+  assert.ok(batches[0]?.includes("radius"));
+  assert.ok(batches[0]?.includes("new-provider"));
+  assert.ok(!batches[0]?.includes("dynamic"));
+  registered = [];
+  assert.ok((await refresh(registry)).errors.size);
+  assert.equal(batches[1], undefined);
+});
+
+test("discovery failures never restore models removed by other providers", async () => {
+  const model = (provider: string, id: string) => ({ provider, id });
+  const slow = model("slow", "worker");
+  const base = model("slow", "base-from-models-json");
+  const kept = model("subset", "kept");
+  const removed = model("subset", "removed");
+  const empty = model("empty", "retired");
+  const offline = model("offline", "offline");
+  const broken = model("broken", "broken");
+  const builtin = model("builtin", "static");
+  const providers = new Map([slow, kept, empty, offline, broken].map(m => [m.provider, { id: m.provider }]));
+  let live = [slow, kept, removed, empty, offline, broken, builtin];
+  const finish = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let recover = false;
+  const registry = {
+    getRegisteredProviderIds: () => [...providers.keys()],
+    getRegisteredProviderConfig: () => ({ refreshModels() {} }),
+    getAll: () => live,
+    getAvailable: () => live,
+    getProvider: (id: string) => providers.get(id),
+    hasConfiguredAuth: () => true,
+    find: (id: string, name: string) => live.find(m => m.provider === id && m.id === name),
+    async refresh({ providers: ids }: { providers: string[] }) {
+      if (ids.length > 1) {
+        assert.ok(ids.includes("builtin"));
+        assert.ok(ids.every(id => !providers.has(id)));
+        return { aborted: false, errors: new Map() };
+      }
+      const [id] = ids;
+      calls.push(id);
+      live = live.filter(m => m.provider !== id);
+      const errors = new Map<string, Error>();
+      if (id === "subset") live.push(kept);
+      if (!recover) {
+        if (id === "broken") throw new Error("provider threw");
+        if (id === "offline") errors.set(id, new Error("offline"));
+        if (id === "slow") {
+          live.push(base);
+          await finish.promise;
+          return { aborted: true, errors };
+        }
+      }
+      return { aborted: false, errors };
+    },
+  } as unknown as ExtensionContext["modelRegistry"];
+
+  const running = refresh(registry);
+  assert.equal(refresh(registry), running);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.sort(), [...providers.keys()].sort());
+  const expected = new Set([kept, slow, base, offline, broken, builtin]);
+  assert.deepEqual(new Set(available(registry)), expected);
+  finish.resolve();
+  const result = await running;
+  assert.deepEqual([...result.errors.keys()].sort(), ["broken", "offline", "slow"]);
+  assert.deepEqual(new Set(available(registry)), expected);
+  recover = true;
+  await refresh(registry);
+  assert.deepEqual(new Set(available(registry)), new Set([kept, builtin]));
+});
+
+test("failed discovery retains missing models alongside seeds until logout or external refresh", async () => {
+  const child = { provider: "dynamic", id: "child" };
+  const seed = { ...child, id: "seed" };
+  let live = [child, seed];
+  let authenticated = true;
+  let provider = { id: child.provider };
+  const registry = {
+    getRegisteredProviderIds: () => [provider.id],
+    getRegisteredProviderConfig: () => ({ refreshModels() {} }),
+    getAll: () => live,
+    getAvailable: () => authenticated ? live : [],
+    getProvider: () => provider,
+    find: (_provider: string, id: string) => live.find(m => m.id === id),
+    hasConfiguredAuth: () => authenticated,
+    async refresh({ providers }: { providers: string[] }) {
+      if (!providers.includes(provider.id)) return { aborted: false, errors: new Map() };
+      live = [seed];
+      return { aborted: false, errors: new Map([[provider.id, new Error("offline")]]) };
+    },
+  } as unknown as ExtensionContext["modelRegistry"];
+
+  await refresh(registry);
+  assert.deepEqual(available(registry), [seed, child]);
+  provider = { ...provider };
+  assert.deepEqual(available(registry), [seed]);
+  live = [child, seed];
+  await refresh(registry);
+  authenticated = false;
+  assert.deepEqual(available(registry), []);
+});
+
+test("child picker uses Pi's scope and accepts models during and after catalog refresh", async () => {
+  initTheme("dark", false);
+  const fixture = (id: string, reasoning = false) => ({ provider: "fixture", id, name: id, reasoning });
+  const parent = fixture("parent");
+  const child = fixture("child", true);
+  const extra = fixture("extra", true);
+  const models = [parent, child];
+  const prompts: string[] = [];
+  let menuVisits = 0;
+  let refreshCount = 0;
+  let hint: string[] | undefined;
+  const pending = Promise.withResolvers<void>();
+  const ctx = {
+    mode: "tui",
+    model: parent,
+    scopedModels: models.map(model => ({ model })),
+    modelRegistry: {
+      getRegisteredProviderIds: () => ["fixture"],
+      getRegisteredProviderConfig: () => ({ refreshModels() {} }),
+      getProvider: () => ({ id: "fixture" }),
+      getAll: () => models,
+      getAvailable: () => [...models],
+      find: (_provider: string, id: string) => models.find(m => m.id === id),
+      getError: () => undefined,
+      async refresh({ signal, providers }: { signal: AbortSignal; providers: string[] }) {
+        if (!providers.includes("fixture")) return { aborted: false, errors: new Map() };
+        if (++refreshCount === 1) {
+          models.pop(); // Dynamic provider is temporarily missing while the picker still shows it.
+          await pending.promise;
+          if (!signal.aborted) models.push(child);
+        } else {
+          models.push(extra);
+        }
+        return { errors: new Map() };
+      },
+    },
+    ui: {
+      setWidget(_key: string, lines: string[] | undefined) { hint = lines; },
+      async select(title: string, choices: string[]) {
+        assert.equal(hint, undefined);
+        if (title.startsWith("Thinking")) {
+          prompts.push(title);
+          assert.ok(choices.includes("high"));
+          assert.ok(configured(ctx, { ...defaults, model: "fixture/child", thinking: "high" }));
+          pending.resolve();
+          if (refreshCount === 1) await refresh(ctx.modelRegistry);
+          return undefined;
+        }
+        assert.match(title, /^Pi Child/);
+        if (++menuVisits <= 2) return choices[1]; // Model
+      },
+      async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) {
+        let selected: unknown;
+        const tui = { requestRender() {} } as Parameters<typeof factory>[0];
+        const picker = await factory(tui, ctx.ui.theme, undefined!, id => { selected = id; });
+        assert.ok(picker instanceof ModelSelectorComponent);
+        if (refreshCount === 2) await refresh(ctx.modelRegistry);
+        await new Promise(resolve => setImmediate(resolve));
+        const screen = picker.render(100).join("\n");
+        assert.match(screen, /Model Name: child/);
+        assert.doesNotMatch(screen, /extra/);
+        assert.match(hint?.[0] ?? "", /child default/);
+        if (refreshCount === 2) {
+          picker.handleInput("\t");
+          picker.handleInput("extra");
+        }
+        picker.handleInput("\r");
+        return selected;
+      },
+    },
+  } as unknown as ExtensionContext;
+
+  await menu(ctx, { ...defaults, model: "fixture/child" }, false, () => assert.fail("cancelled"), () => []);
+  assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
+});
