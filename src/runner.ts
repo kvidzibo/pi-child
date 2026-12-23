@@ -7,14 +7,16 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { launchPlan, role, untilAborted, type Events } from "./context.ts";
-import { endpointFingerprint } from "./guard.ts";
+import { commandTimeoutSeconds, endpointFingerprint } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls } from "./manager.ts";
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
 const instructions = "You are a Pi child. Complete the assigned task autonomously, including implementation and verification. " +
-  "Do not delegate or launch other agents. Report changes, verification results, and blockers concisely.";
+  "Do not delegate or launch other agents. Report changes, verification results, and blockers concisely. " +
+  `Shell commands default to ${commandTimeoutSeconds} seconds unless you set timeout explicitly. ` +
+  "After a timeout, check partial results and continue with a narrower command or a justified longer timeout. Do not retry unchanged.";
 const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
 // Use the same Pi installation, without invoking a Windows npm .cmd shim via a shell.
 const cli = join(getPackageDir(), "dist", "bundle", "cli.js");

@@ -189,6 +189,13 @@ in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
 
+Child Bash and PowerShell commands default to **60 seconds**, including
+commands called through `codemode`. An explicit tool `timeout` in seconds
+takes precedence, even for builds and tests. On timeout Pi stops the command
+and returns an error to the same child so it can check partial results and
+continue. This applies even with stall detection off. It does not extend the
+child deadline or change parent commands.
+
 ## Stall detection
 
 Open **/pi-child → Stall detection** to change the defaults below. The footer
@@ -201,7 +208,7 @@ Open the overview for phase durations, or **Tasks this request** for a snapshot.
 | Startup / restart | 30s | At 60s, stop and retry once if safe; otherwise fail |
 | Model turn | 60s | At 120s, retry once if safe; otherwise notify the parent |
 | Retried model turn | 60s | Notify after 60s; fail at 120s if still awaiting the response |
-| Tool call | 60s | Notify at 180s and escalate at 600s. No automatic tool cancellation |
+| Tool call | 60s | Notify at 180s and escalate at 600s. Notices do not stop tools |
 | Total execution time | 50% of timeout | Notify at 80% and 90%. The hard timeout still applies |
 
 **Starting** means Pi Child hasn't observed the first model turn or tool yet.
