@@ -33,11 +33,10 @@ export default function piChild(pi: ExtensionAPI) {
   let userPrompt = false;
   let startingUserMessage = false;
   type QueuedInput = { text: string; user: boolean };
-  let sawPending = false;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
   function clearInputTracking() {
-    userPrompt = startingUserMessage = sawPending = false;
+    userPrompt = startingUserMessage = false;
     queuedInputs.steer.length = queuedInputs.followUp.length = 0;
   }
 
@@ -174,11 +173,14 @@ export default function piChild(pi: ExtensionAPI) {
     // An idle input may be intercepted or rejected. Never carry its source over to the next input.
     if (!event.streamingBehavior) userPrompt = event.source !== "extension";
     else {
-      const pending = ctx.hasPendingMessages();
-      // Only a non-empty -> empty transition proves a withdrawal. Concurrent
-      // input hooks can both run before Pi enqueues either submission.
-      if (sawPending && !pending) queuedInputs.steer.length = queuedInputs.followUp.length = 0;
-      sawPending = pending;
+      // An empty queue at submission lets us discard withdrawn candidates.
+      // Keep duplicate markers: overlapping input hooks can both see empty
+      // before either submission reaches Pi's queue.
+      if (!ctx.hasPendingMessages()) {
+        for (const queue of ["steer", "followUp"] as const) {
+          queuedInputs[queue] = queuedInputs[queue].filter(item => item.text === event.text);
+        }
+      }
       queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension" });
     }
   });
@@ -204,12 +206,15 @@ export default function piChild(pi: ExtensionAPI) {
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
     const pending = [...steer, ...followUp];
+    // Pi removes the delivered message before this hook. If more are
+    // queued than we tracked, an overlapping submission wasn't withdrawn.
+    // Don't spend the last user marker on that earlier delivery.
+    if (pending.length === 1 && pending[0].user && pending[0].text === text && ctx.hasPendingMessages()) return;
     const match = pending.findIndex(item => item.text === text);
-    // Pi removes the delivered item before message_start. On the final
-    // delivery we can skip withdrawn inputs. While more remain, don't skip
-    // possible rewritten automation.
-    sawPending = ctx.hasPendingMessages();
-    const automation = sawPending ? pending.findIndex(item => !item.user) : -1;
+    // Never skip past possible rewritten automation to credit a user.
+    // Even the final delivery may come from an extension if a later hook
+    // handled the matching user input. Consume unmatched rewrites too.
+    const automation = pending.findIndex(item => !item.user);
     const end = match < 0 ? 0 : automation < 0 ? match : Math.min(match, automation);
     const consumed = steer.splice(0, end + 1).length;
     followUp.splice(0, end + 1 - consumed);

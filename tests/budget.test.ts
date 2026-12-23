@@ -22,6 +22,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   } } }));
   const resets = t.mock.method(Manager.prototype, "newRequest");
   let automation!: ExtensionAPI;
+  let handleAutomation = false;
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
@@ -29,6 +30,13 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     pi => {
       automation = pi;
       pi.on("input", event => {
+        if (event.source === "extension" && event.text === "alias for duplicate") {
+          return { action: "transform", text: "duplicate" };
+        }
+        if (event.text === "alias for X") {
+          return handleAutomation ? { action: "handled" } : { action: "transform", text: "X" };
+        }
+        if (event.text === "X" && !handleAutomation) return { action: "handled" };
         if (event.text === "swallowed") return { action: "handled" };
         if (event.source !== "extension" && event.text === "original") return { action: "transform", text: "rewritten" };
         if (event.source === "extension" && event.text === "alias") return { action: "transform", text: "original" };
@@ -142,23 +150,37 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     await enqueueAutomation("withdrawn automation", "withdrawn automation");
     session.clearQueue();
     await session.followUp("genuine resubmission");
+    await session.followUp("another follow-up");
   });
-  assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2]]);
+  assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2], ["another follow-up", 3]]);
 
   await run(async () => {
-    await session.followUp("first");
-    await session.followUp("swallowed", undefined, { source: "extension" });
-    await session.followUp("second");
+    await enqueueAutomation("alias for X", "X");
+    assert.equal(await session.followUp("X"), "handled");
   });
-  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 3]]);
+  assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
-  await run(async () => {
-    await Promise.all([
-      session.followUp("duplicate", undefined, { source: "extension" }),
-      session.followUp("duplicate"),
-    ]);
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 2]]);
+  // With another item already pending these histories look identical to Pi
+  // Child: either the automation or the user was handled by a later hook.
+  for (handleAutomation of [false, true]) {
+    await run(async () => {
+      await session.followUp("first");
+      assert.equal(await session.followUp("alias for X", undefined, { source: "extension" }),
+        handleAutomation ? "handled" : "queued");
+      assert.equal(await session.followUp("X"), handleAutomation ? "queued" : "handled");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+  }
+
+  for (const input of ["duplicate", "alias for duplicate"]) {
+    await run(async () => {
+      await Promise.all([
+        session.followUp(input, undefined, { source: "extension" }),
+        session.followUp("duplicate"),
+      ]);
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 2]]);
+  }
 
   resets.mock.resetCalls();
   await session.prompt("original");

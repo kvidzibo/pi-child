@@ -115,7 +115,9 @@ Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.
 Children still running when you steer remain tracked. For queued
 input Pi omits the source on delivery, so only a matching user submission resets
-the budget. Rewritten or ambiguous queued prompts may share the previous budget. Jobs queue
+the budget. If a later extension rewrites or handles input, Pi Child may not
+be able to distinguish a user submission from automation. Ambiguous deliveries
+share the previous budget. Jobs queue
 in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
