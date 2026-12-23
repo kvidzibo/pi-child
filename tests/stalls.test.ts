@@ -121,11 +121,12 @@ test("retry does not renew the deadline or change the submitted settings, even a
   const manager = new Manager({ ...limits, concurrency: 1 }, () => {});
   const gate = Promise.withResolvers<void>();
   manager.submit("slot", undefined, () => gate.promise);
-  manager.submit("queued", undefined, async (signal, _, __, monitor) => {
+  manager.submit("queued", undefined, async (signal, _, __, monitor, controls) => {
+    assert.equal(controls.commandTimeout, 60);
     monitor!.begin(false);
     await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
   });
-  manager.configure({ ...limits, concurrency: 1, timeoutMinutes: 1, stalls: { ...defaultStalls, enabled: false } });
+  manager.configure({ ...limits, concurrency: 1, timeoutMinutes: 1, stalls: { ...defaultStalls, enabled: false, commandTimeout: 0 } });
   tick(400);
   gate.resolve();
   await setImmediate();
@@ -142,8 +143,12 @@ test("retry does not renew the deadline or change the submitted settings, even a
   const results = await manager.collect(true);
   assert.match(JSON.stringify(results), /Deadline.*Model retry/);
   assert.equal(timeout.mock.callCount(), 2);
-  manager.submit("new", undefined, async (_, __, ___, monitor) => assert.equal(monitor, undefined));
-  await manager.collect(true);
+  timeout.mock.restore(); // The next submission needs a fresh signal, not the expired one.
+  manager.submit("new", undefined, async (_, __, ___, monitor, controls) => {
+    assert.equal(monitor, undefined);
+    return controls.commandTimeout;
+  });
+  assert.deepEqual(await manager.collect(true), [{ taskId: 3, value: 0 }]);
 });
 
 test("a targeted stop joins only that task, and parent abort discards pending notices", async t => {

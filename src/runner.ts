@@ -7,16 +7,21 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { launchPlan, role, untilAborted, type Events } from "./context.ts";
-import { commandTimeoutSeconds, endpointFingerprint } from "./guard.ts";
+import { endpointFingerprint } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls } from "./manager.ts";
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
-const instructions = "You are a Pi child. Complete the assigned task autonomously, including implementation and verification. " +
-  "Do not delegate or launch other agents. Report changes, verification results, and blockers concisely. " +
-  `Shell commands default to ${commandTimeoutSeconds} seconds unless you set timeout explicitly. ` +
-  "After a timeout, check partial results and continue with a narrower command or a justified longer timeout. Do not retry unchanged.";
+function instructions(commandTimeout: number) {
+  const policy = commandTimeout
+    ? `Shell commands default to ${commandTimeout}s unless you set timeout explicitly. `
+    : "Shell commands have no default timeout. ";
+  return "You are a Pi child. Complete the assigned task autonomously, including implementation and verification. " +
+    "Do not delegate or launch other agents. Report changes, verification results, and blockers concisely. " + policy +
+    "After a timeout, check partial results and continue with a narrower command or a justified longer timeout. Do not retry unchanged.";
+}
+
 const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
 // Use the same Pi installation, without invoking a Windows npm .cmd shim via a shell.
 const cli = join(getPackageDir(), "dist", "bundle", "cli.js");
@@ -102,7 +107,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       "--print", "--session-dir", sessionDir, "--session-id", sessionId,
       "--model", config.model, "--thinking", config.thinking,
       "-e", guard,
-      "--append-system-prompt", instructions,
+      "--append-system-prompt", instructions(controls.commandTimeout),
     ];
     if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
     // Do not pass the parent's role or preset verification token to a fresh worker.
@@ -116,6 +121,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_ROLE: plan ? role : undefined, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
+        PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout),
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
         PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,

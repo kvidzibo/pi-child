@@ -7,6 +7,7 @@ type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "st
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
 export interface ChildControls {
+  commandTimeout: number;
   wrapUp: AbortSignal;
   toolStarted(): void;
 }
@@ -286,6 +287,7 @@ export class Manager<T = unknown> {
         task.context = readContext(usage);
         this.update();
       }, task.monitor, {
+        commandTimeout: stalls.commandTimeout,
         wrapUp: wrapUp.signal,
         toolStarted: () => {
           task.toolCalls!++;

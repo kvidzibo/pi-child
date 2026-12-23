@@ -9,6 +9,7 @@ export interface StallSettings {
   modelWarn: number;
   modelRetry: number;
   retryNotify: number;
+  commandTimeout: number;
   toolWarn: number;
   toolNotify: number;
   toolEscalate: number;
@@ -21,6 +22,7 @@ export const defaultStalls: StallSettings = {
   enabled: true, notifyParent: true, retry: true,
   startupWarn: 30, startupTimeout: 60,
   modelWarn: 60, modelRetry: 120, retryNotify: 60,
+  commandTimeout: 60,
   toolWarn: 60, toolNotify: 180, toolEscalate: 600,
   runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
 };
@@ -34,6 +36,7 @@ const labels = {
   modelWarn: "Model warning (seconds)",
   modelRetry: "Model retry (seconds)",
   retryNotify: "Retry notification (seconds)",
+  commandTimeout: "Default command timeout (seconds)",
   toolWarn: "Tool warning (seconds)",
   toolNotify: "Tool notification (seconds)",
   toolEscalate: "Tool escalation (seconds)",
@@ -45,6 +48,7 @@ const groups = [
   ["enabled"], ["notifyParent"], ["retry"],
   ["startupWarn", "startupTimeout"],
   ["modelWarn", "modelRetry", "retryNotify"],
+  ["commandTimeout"],
   ["toolWarn", "toolNotify", "toolEscalate"],
   ["runtimeWarn", "runtimeNotify", "runtimeFinal"],
 ] as const;
@@ -102,7 +106,7 @@ export async function editStalls(ui: ExtensionUIContext, initial: StallSettings 
   while (!signal.aborted) {
     const rows = keys.map(key => {
       const value = settings[key];
-      return labels[key].padEnd(31) + (value === true ? "On" : value || "Off");
+      return labels[key].padEnd(35) + (value === true ? "On" : value || "Off");
     });
     const restore = "Restore defaults";
     const choice = await ui.select("Stall detection", [...rows, restore], { signal });

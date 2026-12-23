@@ -190,11 +190,14 @@ execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
 
 Child Bash and PowerShell commands default to **60 seconds**, including
-commands called through `codemode`. An explicit tool `timeout` in seconds
-takes precedence, even for builds and tests. On timeout Pi stops the command
-and returns an error to the same child so it can check partial results and
-continue. This applies even with stall detection off. It does not extend the
-child deadline or change parent commands.
+commands called through `codemode`. Change **/pi-child → Stall detection →
+Default command timeout (seconds)** (`stalls.commandTimeout` in `pi-child.json`).
+Set **0** to disable the default. An explicit tool `timeout` always takes
+precedence. On timeout Pi stops the command and returns an error to the same
+child so it can check partial results and continue.
+
+The default applies to new submissions even with stall detection off. It
+does not change the child deadline, parent commands or warning thresholds.
 
 ## Stall detection
 

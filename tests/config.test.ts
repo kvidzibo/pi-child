@@ -46,11 +46,13 @@ test("stall settings default missing and invalid groups without undoing opt-outs
   assert.deepEqual(defaultStalls, {
     enabled: true, notifyParent: true, retry: true, startupWarn: 30, startupTimeout: 60,
     modelWarn: 60, modelRetry: 120, retryNotify: 60,
-    toolWarn: 60, toolNotify: 180, toolEscalate: 600, runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
+    commandTimeout: 60, toolWarn: 60, toolNotify: 180, toolEscalate: 600,
+    runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
   });
   for (const invalid of [undefined, null, [], false, { enabled: 0 }, { retry: "false" },
     { startupWarn: -1 }, { startupWarn: 60 }, { startupTimeout: 0 }, { startupTimeout: 2147484 },
     { modelWarn: 120 }, { modelRetry: 0 }, { retryNotify: 120 }, { toolWarn: -1 }, { toolNotify: 1.5 },
+    { commandTimeout: -1 }, { commandTimeout: "60" }, { commandTimeout: 0.5 }, { commandTimeout: 2147484 },
     { toolEscalate: 2147484 }, { toolNotify: 0, toolEscalate: 60 }, { runtimeFinal: 100 },
     { runtimeWarn: 90, runtimeNotify: 0 }, { runtimeNotify: "80" }]) {
     assert.equal(await load(invalid), undefined);
@@ -59,6 +61,8 @@ test("stall settings default missing and invalid groups without undoing opt-outs
     runtimeWarn: 0, runtimeNotify: 0, runtimeFinal: 99 };
   assert.deepEqual(await load({ ...valid, toolWarn: 90, toolNotify: 80 }), { ...defaultStalls, ...valid });
   assert.deepEqual(await load({ ...valid, startupWarn: 15, startupTimeout: 10 }), { ...defaultStalls, ...valid });
+  assert.deepEqual(await load({ commandTimeout: 0, toolNotify: 1 }), { ...defaultStalls, commandTimeout: 0 });
+  assert.deepEqual(await load({ commandTimeout: -1, toolWarn: 10 }), { ...defaultStalls, toolWarn: 10 });
   const startup = { retry: false, startupWarn: 0, startupTimeout: 1 };
   assert.deepEqual(await load({ ...startup, modelRetry: 0 }), { ...defaultStalls, ...startup });
 });
@@ -73,8 +77,9 @@ test("stall submenu validates before saving, persists each edit and restores def
   const choices = ["Stall detection", "Enabled", "Notify parent", "Retry startup/model stalls",
     "Startup timeout (seconds)", "Startup warning (seconds)", "Startup timeout (seconds)",
     "Model retry (seconds)", "Retry notification (seconds)", "Tool warning (seconds)",
-    "Runtime notification (%)", "Runtime warning (%)", "Tool notification (seconds)", "Final runtime warning (%)"];
-  const inputs = ["30", "0", "15", "0", "120", "2e1", "50", "25", "0", "95"];
+    "Runtime notification (%)", "Runtime warning (%)", "Tool notification (seconds)", "Final runtime warning (%)",
+    "Default command timeout (seconds)"];
+  const inputs = ["30", "0", "15", "0", "120", "2e1", "50", "25", "0", "95", "0"];
   const ctx = { mode: "rpc", ui: {
     select(title: string, items: string[]) {
       const choice = choices.shift();
@@ -94,8 +99,8 @@ test("stall submenu validates before saving, persists each edit and restores def
   await open();
   assert.equal(inputs.length, 0);
   assert.equal(warnings.length, 5);
-  assert.equal(changes.length, 8);
-  const stalls = { ...defaultStalls, enabled: false, notifyParent: false, retry: false,
+  assert.equal(changes.length, 9);
+  const stalls = { ...defaultStalls, enabled: false, notifyParent: false, retry: false, commandTimeout: 0,
     startupWarn: 0, startupTimeout: 15, runtimeWarn: 25, toolNotify: 0, runtimeFinal: 95 };
   assert.deepEqual(changes.at(-1), stalls);
   assert.deepEqual((await loadSettings()).stalls, stalls);
