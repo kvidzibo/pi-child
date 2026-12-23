@@ -12,13 +12,17 @@ export interface Settings {
   launchArgsCommand?: string[];
   concurrency: number;
   launches: number;
+  timeoutMinutes: number;
 }
 
 export type Configured = Settings & { model: string; thinking: string };
-export const defaults: Settings = { concurrency: 3, launches: 8 };
+export const defaults: Settings = { concurrency: 3, launches: 8, timeoutMinutes: 10 };
 
-function validLimit(n: number) {
-  return Number.isSafeInteger(n) && n > 0;
+// Node replaces delays above the signed 32-bit timer limit with a 1 ms delay.
+const maxTimeoutMinutes = Math.floor(0x7fffffff / 60_000);
+
+function validLimit(n: number, max = Number.MAX_SAFE_INTEGER) {
+  return Number.isSafeInteger(n) && n > 0 && n <= max;
 }
 
 function launchCommand(value: unknown): string[] | undefined {
@@ -39,6 +43,7 @@ export async function loadSettings(): Promise<Settings> {
       thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
       concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
       launches: validLimit(raw?.launches) ? raw.launches : defaults.launches,
+      timeoutMinutes: validLimit(raw?.timeoutMinutes, maxTimeoutMinutes) ? raw.timeoutMinutes : defaults.timeoutMinutes,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...defaults };
@@ -148,14 +153,18 @@ async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: 
 export async function menu(ctx: ExtensionContext, settings: Settings, enabled: boolean,
   change: (next: Settings, enable: boolean) => void, activity: () => string[], signal = new AbortController().signal) {
   const { ui } = ctx;
+  const limits = [
+    ["concurrency", "Max concurrent children"],
+    ["launches", "Max launches per request"],
+    ["timeoutMinutes", "Child timeout (minutes)", maxTimeoutMinutes],
+  ] as const;
+  const launchField = 3 + limits.length;
   while (!signal.aborted) {
-    const limits = ["Max concurrent children", "Max launches per request"];
     const choices = [
       enabled ? "Disable for this session" : "Enable for this session",
       "Model                      " + (settings.model ?? "Not set"),
       "Thinking                   " + (settings.thinking ?? "Not set"),
-      limits[0].padEnd(27) + settings.concurrency,
-      limits[1].padEnd(27) + settings.launches,
+      ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
       "Launch command             " + (settings.launchArgsCommand ? "Configured" : "Not set"),
     ];
     const tasks = activity();
@@ -172,7 +181,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       change(settings, !enabled);
       return;
     }
-    if (field === 6) {
+    if (field === launchField + 1) {
       const selected = await ui.select("Tasks this request", tasks);
       if (selected) ui.notify(selected, "info");
       continue;
@@ -192,14 +201,14 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       const level = await ui.select("Thinking  ·  " + next.model, levels);
       if (!level) continue;
       next.thinking = level;
-    } else if (field === 5) {
+    } else if (field === launchField) {
       if (!await editLaunchCommand(ctx, next, signal)) continue;
     } else {
-      const key = field === 3 ? "concurrency" : "launches";
-      const value = await ui.input(limits[field - 3], String(settings[key]));
+      const [key, label, max] = limits[field - 3];
+      const value = await ui.input(label, String(settings[key]));
       if (value === undefined) continue;
-      if (!/^\d+$/.test(value.trim()) || !validLimit(Number(value))) {
-        ui.notify("Enter a positive whole number.", "warning");
+      if (!/^\d+$/.test(value.trim()) || !validLimit(Number(value), max)) {
+        ui.notify(max ? `Enter a whole number from 1 to ${max}.` : "Enter a positive whole number.", "warning");
         continue;
       }
       next[key] = Number(value);
@@ -207,7 +216,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     if (signal.aborted) return;
     await saveSettings(next);
     if (signal.aborted) return;
-    if (field === 5 && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");
+    if (field === launchField && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");
     settings = next;
     change(next, enabled);
   }

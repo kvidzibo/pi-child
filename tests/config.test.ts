@@ -21,6 +21,15 @@ after(async () => {
   await rm(agent, { recursive: true, force: true });
 });
 
+test("missing, invalid and overflowing timeouts retain the ten-minute default", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  for (const timeoutMinutes of [undefined, 0, -1, 1.5, "5", 35_792]) {
+    await writeFile(file, JSON.stringify({ timeoutMinutes }));
+    assert.equal((await loadSettings()).timeoutMinutes, 10);
+  }
+});
+
 test("launch command keeps invalid drafts for correction and cancels without saving", async () => {
   const launchArgsCommand = ["pi-context", "launch", "--role", "pi-child"];
   const drafts = [JSON.stringify(launchArgsCommand), "bad json", "null", "[]", '[" "]', '["node", 1]', '["x\\u0000"]'];
@@ -66,7 +75,10 @@ test("launch tests block overlapping menus and Escape returns to the draft witho
       theme: { fg: (_color: string, text: string) => text },
       notify(message: string) { messages.push(message); },
       select(_title: string, choices: string[]) {
-        if (edit) { edit = false; return choices[5]; }
+        if (edit) {
+          edit = false;
+          return choices.find(choice => choice.startsWith("Launch command"));
+        }
       },
       editor(_title: string, draft: string) {
         drafts.push(draft);

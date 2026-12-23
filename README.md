@@ -3,7 +3,7 @@
 Delegate a task to a fresh [Pi](https://pi.dev) agent and get its answer back
 in the same turn. Each child can read files, make changes and run tests without
 receiving the parent conversation. You choose the model and set limits on
-concurrent children and total launches per request.
+concurrent children, launches per request and execution time per child.
 
 Use **pi-child** when you want the parent to wait for the result. For named
 roles and background jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
@@ -25,7 +25,8 @@ Choosing a child model? [Compare pass rates, costs and estimated times by thinki
 on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 1. Open `/pi-child`. Choose **Model** and a supported **Thinking** level.
-2. Optionally change **Max concurrent children** (3) or **Max launches per request** (8).
+2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
+   or **Child timeout (minutes)** (10).
 3. Select **Enable for this session**. Ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
@@ -49,8 +50,8 @@ The only tool is `pi_child({ task, cwd? })`. It waits for a final answer. The ch
 runs in a fresh Pi process with normal project instructions, tools and
 extensions, not the parent's conversation. The default directory is the parent's
 working directory. Use separate worktrees for concurrent edits to the same files.
-The parent model sees the current concurrency and per-request launch limits in
-the tool description, even after you change them in `/pi-child`.
+The parent model sees the current concurrency, launch limit and child timeout
+in the tool description, even after you change them in `/pi-child`.
 The tool does not accept model, thinking or limit overrides.
 
 Each launch starts a new session. Pi saves child transcripts separately from
@@ -66,7 +67,9 @@ Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset counts, not individual model turns. For queued
 input Pi omits the source on delivery, so only a matching user submission resets
 the budget. A rewritten queued prompt may share the previous budget. Jobs queue
-in arrival order and time out after ten minutes of execution.
+in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
+execution begins, not while queued. It defaults to 10 minutes. Enter a whole
+number from 1 to 35,791. Changes apply to newly submitted tasks.
 
 ## Optional launch command
 

@@ -38,7 +38,8 @@ Analysis labels the Sonnet, Opus and Fable runs “Default Fallback”.
 
 The parent waits for the child, so speed matters. Artificial Analysis estimates
 time from output tokens and output speed. These are **not measured Pi runtimes**
-and do not predict whether a child will hit its ten-minute execution limit.
+and do not predict whether a child will hit the timeout set in `/pi-child`
+(10 minutes by default).
 
 ## Updating this snapshot
 

@@ -28,6 +28,7 @@ export default function piChild(pi: ExtensionAPI) {
         "It can read, edit, write and run commands but cannot see this conversation. Include all necessary context. " +
         "Parallelize independent tasks only; use separate worktrees or disjoint files for implementation. " +
         `Max concurrent children: ${settings.concurrency}. Extra calls queue automatically. ` +
+        `Execution timeout per child: ${settings.timeoutMinutes} min (excludes queue time). ` +
         `Max launches per user request: ${settings.launches}. Queued, failed and cancelled calls count. ` +
         "The budget does not reset between model turns.";
     },
@@ -41,7 +42,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (!configured(ctx, config)) throw new Error("Child model or thinking level unavailable. Check /pi-child.");
       const directory = resolve(ctx.cwd, cwd ?? ".");
       const { text, sessionId, sessionFile } = await manager.submit(task, signal, childSignal =>
-        runChild(ctx, config, task, directory, AbortSignal.any([childSignal, AbortSignal.timeout(600_000)])));
+        runChild(ctx, config, task, directory, childSignal));
       return {
         content: [{ type: "text", text: `${text}\n\nChild session ID: ${sessionId}\nSession file: ${sessionFile}` }],
         details: { model: config.model, thinking: config.thinking, cwd: directory, sessionId, sessionFile },
@@ -103,7 +104,8 @@ export default function piChild(pi: ExtensionAPI) {
       try {
         if (!manager) settings = await loadSettings();
         await menu(ctx, settings, !!manager, (next, enable) => {
-          const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches;
+          const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches ||
+            next.timeoutMinutes !== settings.timeoutMinutes;
           settings = next;
           if (!enable) {
             if (!manager) return;

@@ -1,22 +1,23 @@
 import type { Settings } from "./config.ts";
 
+type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 interface Task { name: string; state: State }
 
 export class Manager {
-  limits: Settings;
+  limits: Limits;
   tasks: Task[] = [];
   private running = 0;
   private pending = new Set<() => void>();
   private lifetime = new AbortController();
   private update: () => void;
 
-  constructor(limits: Settings, update: () => void) {
+  constructor(limits: Limits, update: () => void) {
     this.limits = limits;
     this.update = update;
   }
 
-  configure(limits: Settings) {
+  configure(limits: Limits) {
     this.limits = limits;
     this.drain();
     this.update();
@@ -47,6 +48,8 @@ export class Manager {
     if (this.tasks.length >= this.limits.launches) {
       throw new Error("Child launch limit reached for this user request. Finish without further delegation.");
     }
+    // Keep the submitted timeout, but start its clock only after leaving the queue.
+    const { timeoutMinutes } = this.limits;
     const task: Task = { name, state: "queued" };
     this.tasks.push(task);
     try {
@@ -66,8 +69,9 @@ export class Manager {
         this.update();
       });
       signal.throwIfAborted();
-      const result = await run(signal);
-      signal.throwIfAborted();
+      const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+      const result = await run(execution);
+      execution.throwIfAborted();
       task.state = "completed";
       return result;
     } finally {
