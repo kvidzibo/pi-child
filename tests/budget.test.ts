@@ -219,6 +219,20 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
+  handleAutomation = false;
+  const queueAfterDrain = session.subscribe(event => {
+    if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
+      void session.followUp("alias for X", undefined, { source: "extension" });
+      void session.followUp("B");
+    }
+  });
+  await run(async () => {
+    await session.followUp("drain");
+    assert.equal(await session.followUp("X"), "handled");
+  });
+  queueAfterDrain();
+  assert.deepEqual(deliveries, [["start", 1], ["drain", 2], ["X", 2], ["B", 3]]);
+
   // A later input may still be inside another extension when the first
   // message leaves an apparently empty queue.
   const release = session.subscribe(event => {

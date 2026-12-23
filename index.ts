@@ -34,10 +34,11 @@ export default function piChild(pi: ExtensionAPI) {
   let startingUserMessage = false;
   type QueuedInput = { text: string; user: boolean; batch: number };
   let batch = 0;
+  let drained = false;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
   function clearInputTracking() {
-    userPrompt = startingUserMessage = false;
+    userPrompt = startingUserMessage = drained = false;
     queuedInputs.steer.length = queuedInputs.followUp.length = 0;
   }
 
@@ -176,7 +177,13 @@ export default function piChild(pi: ExtensionAPI) {
     else {
       // A new empty queue can mean withdrawal, but overlapping input
       // hooks can also both see empty. Keep the candidates until delivery.
-      if (!ctx.hasPendingMessages()) batch++;
+      if (!ctx.hasPendingMessages()) {
+        // Markers left over after a drain may still be in a later input
+        // hook. Don't carry them into a new, independently empty queue.
+        if (drained) queuedInputs.steer.length = queuedInputs.followUp.length = 0;
+        batch++;
+      }
+      drained = false;
       queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", batch });
     }
   });
@@ -208,6 +215,7 @@ export default function piChild(pi: ExtensionAPI) {
     // previous batch can be stale after clearQueue, unless Pi still has
     // deliveries waiting that the matching batch alone cannot explain.
     const more = ctx.hasPendingMessages();
+    drained = !more;
     const automation = pending.findIndex(item => !item.user &&
       (item.batch >= pending[end].batch || (more && end === pending.length - 1) || item.text === text));
     if (automation !== -1) end = Math.min(end, automation);
