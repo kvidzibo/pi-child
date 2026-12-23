@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { inflateSync } from "node:zlib";
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { resetCapabilitiesCache, setCapabilities, type ImageProtocol } from "@earendil-works/pi-tui";
-import { footerIcon } from "../src/footer-icon.ts";
+import { resetCapabilitiesCache, setCapabilities, visibleWidth, type ImageProtocol } from "@earendil-works/pi-tui";
+import { footerIcons } from "../src/footer-icon.ts";
 
 function graphics(images: ImageProtocol) {
   setCapabilities({ images, trueColor: true, hyperlinks: false });
@@ -22,6 +22,9 @@ function kitty(t: TestContext) {
   }
   graphics("kitty");
   t.after(resetCapabilitiesCache);
+  const writes: string[] = [];
+  const terminal = { isTTY: true, write: (s: string) => writes.push(s) };
+  return { ...footerIcons(terminal), writes, terminal };
 }
 
 function theme(rgb = [12, 34, 56]) {
@@ -32,14 +35,16 @@ function theme(rgb = [12, 34, 56]) {
   } as ExtensionUIContext["theme"];
 }
 
-function decode(output: string, columns: number) {
-  const match = /^\x1b_G([^;]+);([^\x1b]+)\x1b\\\x1b\[38;2;\d+;\d+;\d+m(\u{10eeee}+)\x1b\[39m$/u.exec(output);
-  assert.ok(match, "expected a Kitty image with virtual placement placeholders");
+function decode(upload: string, text: string, columns: number) {
+  const match = /^\x1b_G([^;]+);([^\x1b]+)\x1b\\$/.exec(upload);
+  assert.ok(match, "expected a separate Kitty upload");
   const header = new URLSearchParams(match[1].replaceAll(",", "&"));
   for (const [key, value] of Object.entries({ U: 1, f: 32, c: columns, r: 1, s: columns * 18, v: 36 })) {
     assert.equal(header.get(key), String(value), `Kitty placement field ${key}`);
   }
-  assert.equal([...match[3]].length, columns);
+  const id = Number(header.get("i"));
+  assert.equal(text, `\x1b[38;2;${id >> 16};${(id >> 8) & 255};${id & 255}m` + "\u{10eeee}".repeat(columns) + "\x1b[39m");
+  assert.equal(visibleWidth(text), columns);
   const rgba = inflateSync(Buffer.from(match[2], "base64"));
   assert.equal(rgba.length, columns * 18 * 36 * 4);
   const alpha = Buffer.from(rgba.filter((_, i) => i % 4 === 3));
@@ -60,33 +65,41 @@ function dotSizes(alpha: Buffer) {
 }
 
 test("all twelve Comet frames fit two columns and have three larger, separated dots", t => {
-  kitty(t);
+  const { render, writes, clear } = kitty(t);
   const colors = theme();
   const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀⡀", "⣄⠀", "⡆⠀", "⠇⠀", "⠋⠀", "⠉⠁"];
   const rendered = new Set<string>();
   for (const frame of frames) {
-    const { alpha } = decode(footerIcon(colors, "accent", frame), 2);
+    const text = render(colors, "accent", frame);
+    const { alpha } = decode(writes.at(-1)!, text, 2);
     assert.deepEqual(dotSizes(alpha), [64, 64, 64], frame);
     rendered.add(alpha.toString("base64"));
   }
   assert.equal(rendered.size, 12, "every frame has a distinct dot layout");
+  for (const frame of frames) render(colors, "accent", frame);
+  assert.equal(writes.length, 12, "no reuploads on subsequent rotations");
+  clear();
+  assert.equal(writes.filter(s => s.startsWith("\x1b_Ga=d,d=I,")).length, 12);
 });
 
 test("status glyphs fill one row and use the current theme colour", t => {
-  kitty(t);
+  const { render, writes } = kitty(t);
   const rgb = [12, 34, 56];
   const colors = theme(rgb);
   const statuses = [["∴", "accent", 2], ["◕", "warning", 2], ["✔", "success", 3], ["✘", "error", 2]] as const;
   for (const [glyph, color, columns] of statuses) {
-    const { alpha } = decode(footerIcon(colors, color, glyph), columns);
+    const text = render(colors, color, glyph);
+    const { alpha } = decode(writes.at(-1)!, text, columns);
     const width = columns * 18;
     assert.ok(alpha.subarray(0, width).some(Boolean), `${glyph} reaches the top of the row`);
     assert.ok(alpha.subarray(-width).some(Boolean), `${glyph} reaches the bottom of the row`);
   }
 
-  const before = decode(footerIcon(colors, "success", "✔"), 3);
+  const check = render(colors, "success", "✔");
+  const before = decode(writes[2], check, 3);
   rgb.splice(0, 3, 210, 120, 30);
-  const after = decode(footerIcon(colors, "success", "✔"), 3);
+  assert.equal(render(colors, "success", "✔"), check);
+  const after = decode(writes.at(-1)!, check, 3);
   assert.deepEqual(after.alpha, before.alpha);
   const visible = before.alpha.findIndex(Boolean) * 4;
   assert.deepEqual([...before.rgba.subarray(visible, visible + 3)], [12, 34, 56]);
@@ -94,11 +107,15 @@ test("status glyphs fill one row and use the current theme colour", t => {
 });
 
 test("status icons fall back to styled text outside Kitty or with Kitty graphics disabled", t => {
-  kitty(t);
+  const icons = kitty(t);
   const colors = theme();
-  const render = () => footerIcon(colors, "accent", "∴");
+  const render = () => icons.render(colors, "accent", "∴");
   const fallback = "accent(bold(∴))";
-  decode(render(), 2); // Prime the image cache before changing terminal support.
+  const text = render();
+  decode(icons.writes[0], text, 2);
+  icons.terminal.isTTY = false;
+  assert.equal(render(), fallback, "redirected stdout");
+  icons.terminal.isTTY = true;
 
   delete process.env.KITTY_WINDOW_ID;
   assert.equal(render(), fallback, "outside Kitty");

@@ -1,5 +1,5 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { getCapabilities } from "@earendil-works/pi-tui";
+import { deleteKittyImage, getCapabilities } from "@earendil-works/pi-tui";
 import { randomInt } from "node:crypto";
 import { deflateSync, gunzipSync } from "node:zlib";
 
@@ -25,38 +25,49 @@ const masks: Record<string, string> = {
   "⠉⠁": "H4sIAAAAAAAAA/v/HwwaGBogjP8MDP9hQjDwf5iqaYAABwYHKAtJaBSMglEw8gAAQo8vQRAFAAA="
 };
 
-// Kitty virtual placements follow the text when the footer moves or clears.
-// Each icon has its own 24-bit image ID, encoded in the placeholder color.
-const glyphs = Object.keys(masks);
-const firstId = randomInt(65536, 0x1000000 - glyphs.length);
-const cache = new Map<string, { tint: string; output: string }>();
-
-export function footerIcon(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string) {
-  const fallback = () => theme.fg(color, theme.bold(glyph));
-  // Pi also reports "kitty" for terminals without Unicode placeholder support.
-  if (!process.env.KITTY_WINDOW_ID || process.env.TMUX || process.env.STY ||
-      getCapabilities().images !== "kitty" || !Object.hasOwn(masks, glyph)) return fallback();
-
-  const tint = theme.getFgAnsi?.(color);
-  const match = tint?.match(/38;2;(\d+);(\d+);(\d+)m/);
-  if (!match) return fallback();
-  const cached = cache.get(glyph);
-  if (cached?.tint === tint) return cached.output;
-
-  const rgb = match.slice(1).map(Number);
+function upload(id: number, glyph: string, cols: number, rgb: number[]) {
   const alpha = gunzipSync(Buffer.from(masks[glyph], "base64"));
   const rgba = Buffer.alloc(4 * alpha.length);
   alpha.forEach((a, i) => {
     rgba.set(rgb, i * 4);
     rgba[i * 4 + 3] = a;
   });
-
-  const id = firstId + glyphs.indexOf(glyph);
-  const cols = glyph === "✔" ? 3 : 2;
   const header = `\x1b_Ga=T,U=1,q=2,i=${id},f=32,s=${cols * 18},v=36,o=z,c=${cols},r=1;`;
-  const idColor = `\x1b[38;2;${id >> 16};${(id >> 8) & 255};${id & 255}m`;
-  const place = idColor + "\u{10eeee}".repeat(cols) + "\x1b[39m";
-  const output = header + deflateSync(rgba).toString("base64") + "\x1b\\" + place;
-  cache.set(glyph, { tint, output });
-  return output;
+  return header + deflateSync(rgba).toString("base64") + "\x1b\\";
+}
+
+// Upload each virtual placement separately, without moving the cursor. Only
+// text belongs in setStatus: Pi treats image lines as opaque to overlays and
+// redraws the entire alternate screen whenever an image line changes.
+export function footerIcons(terminal: { isTTY?: boolean; write(text: string): void } = process.stdout) {
+  const firstId = randomInt(65536, 0x1000000 - Object.keys(masks).length);
+  const cache = new Map<string, { id: number; tint: string; text: string }>();
+
+  function render(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string) {
+    const fallback = () => theme.fg(color, theme.bold(glyph));
+    // Pi also reports "kitty" for terminals without Unicode placeholder support.
+    if (!terminal.isTTY || !process.env.KITTY_WINDOW_ID || process.env.TMUX || process.env.STY ||
+        getCapabilities().images !== "kitty" || !Object.hasOwn(masks, glyph)) return fallback();
+
+    const tint = theme.getFgAnsi?.(color);
+    const match = tint?.match(/38;2;(\d+);(\d+);(\d+)m/);
+    if (!match) return fallback();
+    const cached = cache.get(glyph);
+    if (cached?.tint === tint) return cached.text;
+
+    const id = cached?.id ?? firstId + cache.size;
+    const cols = glyph === "✔" ? 3 : 2;
+    terminal.write(upload(id, glyph, cols, match.slice(1).map(Number)));
+    // Kitty reads the 24-bit image ID from the placeholder's foreground color.
+    const idColor = `\x1b[38;2;${id >> 16};${(id >> 8) & 255};${id & 255}m`;
+    const text = idColor + "\u{10eeee}".repeat(cols) + "\x1b[39m";
+    cache.set(glyph, { id, tint, text });
+    return text;
+  }
+
+  function clear() {
+    for (const { id } of cache.values()) terminal.write(deleteKittyImage(id));
+    cache.clear();
+  }
+  return { render, clear };
 }
