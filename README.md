@@ -65,8 +65,12 @@ settings** to replace the file or Esc to leave it untouched.
   even if it is queued. **Since 0.9, this is not the child's answer.**
 - At each turn boundary, Pi delivers completed answers and failures to the
   parent as `pi-child` messages, identified by task ID.
-- `pi_child_wait({})` waits for all outstanding children and returns their
-  results directly instead. Already delivered results aren't repeated.
+- `pi_child_wait({})` returns outstanding results directly. An activity notice
+  can wake a wait early, along with any finished siblings. Wait again before
+  relying on unfinished work. Already delivered messages aren't repeated.
+- `pi_child_wait({ cancel: 4 })` stops just child #4 and returns without waiting
+  for siblings. Stopping **does not undo edits**. Check for partial work before
+  launching a replacement with `pi_child`; a new submission uses another launch.
 
 If the parent answers early, Pi waits for outstanding children and gives the
 parent another turn with their results before settling. Aborting the parent
@@ -156,6 +160,44 @@ share the previous budget. Jobs queue
 in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
+
+## Stall detection
+
+Open **/pi-child → Stall detection** to change the defaults below. The footer
+shows the longest-running child's current activity beside its elapsed time.
+Warnings lead the footer with the affected ID, even if the timer is hidden.
+Open the overview for phase durations, or **Tasks this request** for a snapshot.
+
+| Clock | UI warning | Parent notice or action |
+| --- | --- | --- |
+| Model turn | 60s | At 120s, retry once if safe; otherwise notify the parent |
+| Retried model turn | 60s | Notify after 60s; fail at 120s if still awaiting the response |
+| Tool call | 60s | Notify at 180s and escalate at 600s. No automatic tool cancellation |
+| Total execution time | 50% of timeout | Notify at 80% and 90%. The hard timeout still applies |
+
+The model clock runs from turn start through the assistant response. Streaming
+tokens don't reset it. The worker must confirm that no tool has started and
+block late calls before Pi Child retries. A retry starts a fresh worker with
+the same task, model and deadline, in the same slot and launch. This may cost
+additional inference and repeats worker startup, including extension hooks.
+After any tool starts, a slow model turn can only warn, never replay the task.
+
+Tool timing starts at Pi's execution preflight. Concurrent calls are tracked
+separately; the oldest active call is shown. A warning means a threshold was
+crossed, **not** that a worker has hung. Activity reports include tool names
+and, for common shell commands, a program name, not arguments or output.
+
+Notices reach the parent at turn boundaries or during a wait. They don't
+interrupt other parent tools. Overlapping warnings are combined; the parent
+only hears about recovery if it received the warning. Completion or failure
+supersedes pending notices.
+
+Set an individual warning to **0** to disable it. Enabled thresholds must
+increase within each clock; both model warnings must precede the positive
+retry threshold. **Notify parent** controls notices, **Retry stalled model**
+controls automatic retry, and **Enabled** turns off or on the entire monitor.
+**Restore defaults** resets this submenu only. Changes apply to new submissions
+and never change the independent child timeout.
 
 ## Pi Context
 

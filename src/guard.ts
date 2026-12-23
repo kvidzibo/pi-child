@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { toolLabel } from "./stalls.ts";
 
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
 
@@ -21,6 +22,42 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
+  if (process.env.PI_CHILD_MONITOR === "1") {
+    const retryMs = Number(process.env.PI_CHILD_RETRY_MS);
+    let timer: NodeJS.Timeout | undefined;
+    let toolStarted = false;
+    let retiring = false;
+    const report = (type: string, id?: string, label?: string) => {
+      if (process.connected) process.send?.({ type: "pi-child-activity", event: { type, id, label } }, () => {});
+    };
+    // Make the decision here, never from a silent transcript or the parent's
+    // (possibly delayed) view of IPC. Fence late calls before authorizing replay.
+    pi.on("turn_start", () => {
+      report("model");
+      clearTimeout(timer);
+      if (retryMs && !toolStarted && !retiring) {
+        timer = setTimeout(() => {
+          retiring = true;
+          report("expired");
+        }, retryMs);
+      }
+    });
+    pi.on("message_end", ({ message }) => {
+      if (message.role !== "assistant") return;
+      clearTimeout(timer);
+      report("model-end");
+    });
+    pi.on("tool_execution_start", event => {
+      toolStarted = true;
+      clearTimeout(timer);
+      report("tool", event.toolCallId, toolLabel(event.toolName, event.args));
+    });
+    pi.on("tool_call", () => {
+      if (retiring) return { block: true, terminate: true, reason: "Model response timed out." };
+    });
+    pi.on("tool_execution_end", event => report("tool-end", event.toolCallId));
+    pi.on("agent_settled", () => { clearTimeout(timer); });
+  }
   // Use the worker's effective window and Pi's estimate, including trailing tool
   // results. A null estimate after compaction clears the pre-compaction reading.
   function reportContext(_event: unknown, ctx: ExtensionContext) {

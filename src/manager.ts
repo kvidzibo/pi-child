@@ -1,11 +1,13 @@
 import { addAbortListener } from "node:events";
 import type { Settings } from "./config.ts";
+import { defaultStalls } from "./stall-settings.ts";
+import { StallMonitor, type Activity } from "./stalls.ts";
 
-type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
+type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
 type State = "queued" | "running" | "completed" | "failed";
-export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
+export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
 type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void,
-  recordContext: (usage: unknown) => void) => Promise<T>;
+  recordContext: (usage: unknown) => void, monitor?: StallMonitor) => Promise<T>;
 
 type ChildContext = { tokens: number; contextWindow: number };
 
@@ -26,6 +28,9 @@ interface Task<T> {
   tokens?: number;
   context?: ChildContext;
   accounting?: Promise<void>;
+  activity?: Activity;
+  monitor?: StallMonitor;
+  controller?: AbortController;
   result?: Promise<Outcome<T>>;
 }
 
@@ -54,6 +59,7 @@ export class Manager<T = unknown> {
   private running = 0;
   private pending = new Set<() => void>();
   private lifetime = new AbortController();
+  private waiters = new Set<() => void>();
   private update: () => void;
 
   constructor(limits: Limits, update: () => void) {
@@ -129,27 +135,53 @@ export class Manager<T = unknown> {
     return this.tasks.some(task => task.result);
   }
 
-  async collect(wait: boolean, signal?: AbortSignal) {
+  async cancelTask(taskId: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const task = this.tasks.find(t => t.taskId === taskId);
+    if (!task?.controller) throw new Error("No active child #" + taskId);
+    task.controller.abort(new Error("Stopped by parent. Check for partial edits before retrying."));
+    await task.result;
+    return this.collect(false, signal);
+  }
+
+  async collect(wait: boolean, signal?: AbortSignal): Promise<Outcome<T>[]> {
     if (signal?.aborted) return [];
-    const selected = this.tasks.filter(task => task.result &&
-      (wait || task.state === "completed" || task.state === "failed"));
-    const completed = Promise.all(selected.map(task => task.result!));
-    const interrupted = signal && Promise.withResolvers<undefined>();
-    const listener = signal && interrupted && addAbortListener(signal, () => interrupted.resolve(undefined));
-    try {
-      const results = await (interrupted ? Promise.race([completed, interrupted.promise]) : completed);
-      // Abort only this collection. Check again before claiming synchronously
-      // so an interrupted wait cannot swallow results or deliver them twice.
-      if (!results || signal?.aborted) return [];
-      return results.filter((_, index) => {
-        const task = selected[index];
-        if (!task.result) return false;
-        delete task.result;
+    const selected = this.tasks.filter(t => t.result);
+    while (true) {
+      const joining = wait && selected.some(t => t.result && t.controller);
+      if (joining && !selected.some(t => t.monitor?.hasNotice)) {
+        const wake = Promise.withResolvers<void>();
+        const listener = signal && addAbortListener(signal, () => wake.resolve());
+        this.waiters.add(wake.resolve);
+        try {
+          await wake.promise;
+        } finally {
+          this.waiters.delete(wake.resolve);
+          listener?.[Symbol.dispose]();
+        }
+        if (signal?.aborted) return [];
+        continue;
+      }
+      const ready = selected.filter(t => t.result && !t.controller);
+      const outcomes = await Promise.all(ready.map(t => t.result!));
+      // Only claim after the final await. A concurrent collector may have
+      // consumed an alert or an interrupted wait may still need its results.
+      if (signal?.aborted) return [];
+      const results = outcomes.filter((_, i) => {
+        if (!ready[i].result) return false;
+        delete ready[i].result;
         return true;
       });
-    } finally {
-      listener?.[Symbol.dispose]();
+      for (const task of selected) {
+        const notice = task.monitor?.take();
+        if (notice) results.push({ taskId: task.taskId, notice });
+      }
+      if (!joining || results.length) return results;
     }
+  }
+
+  private wake() {
+    for (const notify of this.waiters) notify();
   }
 
   private drain() {
@@ -162,7 +194,8 @@ export class Manager<T = unknown> {
   }
 
   submit(name: string, caller: AbortSignal | undefined, run: Run<T>) {
-    const signal = caller ? AbortSignal.any([caller, this.lifetime.signal]) : this.lifetime.signal;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.lifetime.signal, controller.signal, ...(caller ? [caller] : [])]);
     signal.throwIfAborted();
     // Reserve at admission, not spawn: a parallel batch must not overbook the budget.
     if (this.launches >= this.limits.launches) {
@@ -170,7 +203,7 @@ export class Manager<T = unknown> {
     }
     this.launches++;
     const taskId = this.nextId++;
-    const task: Task<T> = { taskId, name, state: "queued" };
+    const task: Task<T> = { taskId, name, state: "queued", controller };
     this.tasks.push(task);
     this.allTasks.push(task);
     task.result = this.execute(task, signal, run);
@@ -179,8 +212,9 @@ export class Manager<T = unknown> {
 
   private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>): Promise<Outcome<T>> {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
-    const { timeoutMinutes } = this.limits;
+    const { timeoutMinutes, stalls = defaultStalls } = this.limits;
     const { taskId } = task;
+    let cleanup: Disposable | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
@@ -200,6 +234,14 @@ export class Manager<T = unknown> {
       });
       signal.throwIfAborted();
       const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+      if (stalls.enabled) {
+        task.monitor = new StallMonitor(stalls, task.startedAt!, timeoutMinutes, (activity, pending) => {
+          task.activity = activity;
+          if (pending) this.wake();
+          this.update();
+        });
+        cleanup = addAbortListener(execution, () => task.monitor?.stop());
+      }
       const value = await run(execution, usage => {
         task.accounting = usage.then(tokens => {
           task.tokens = tokens;
@@ -208,13 +250,23 @@ export class Manager<T = unknown> {
       }, usage => {
         task.context = readContext(usage);
         this.update();
-      });
+      }, task.monitor);
       execution.throwIfAborted();
       task.state = "completed";
       return { taskId, value };
     } catch (error) {
-      return { taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted };
+      let message = error instanceof Error ? error.message : String(error);
+      if (error instanceof DOMException && error.name === "TimeoutError" && task.activity) {
+        message += ` (last activity: ${task.activity.label}; ${task.monitor?.completed} tools completed)`;
+      }
+      return { taskId, error: message, cancelled: signal.aborted };
     } finally {
+      cleanup?.[Symbol.dispose]();
+      task.monitor?.stop();
+      delete task.monitor;
+      delete task.activity;
+      delete task.controller;
+      this.wake();
       if (task.state !== "queued") {
         task.finishedAt = performance.now();
         this.lastFinished = task;

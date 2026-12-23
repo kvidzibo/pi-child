@@ -1,4 +1,5 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { duration, overview, statusMark } from "./overview.ts";
 import { defaultBar, formatItem, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
@@ -26,14 +27,19 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
   const panel = overview(ui, manager);
   function paint() {
     const { completed, failed, lastFinished } = manager;
-    let running = 0, queued = 0;
+    let running = 0, queued = 0, warnings = 0;
     let active: Manager["tasks"][number] | undefined;
+    let warned: typeof active;
     for (const task of manager.tasks) {
       if (task.state === "queued") queued++;
       // FIFO admission makes the first running child the longest-running one.
       if (task.state === "running") {
         running++;
         active ??= task;
+        if (task.activity?.warning) {
+          warned ??= task;
+          warnings++;
+        }
       }
     }
     if (running && !timer) timer = setInterval(paint, 1000);
@@ -45,6 +51,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const { theme } = ui;
     const stat = (color: ThemeColor, icon: string, count: number) =>
       icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
+    const now = performance.now();
     const timed = active ?? lastFinished;
     const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
     const values: Partial<Record<BarId, string>> = {};
@@ -55,8 +62,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
-      const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
+      const elapsed = (timed.finishedAt ?? now) - timed.startedAt;
       values.elapsed = theme.fg(taskColor, duration(elapsed));
+      if (active?.activity && !active.activity.warning) {
+        values.elapsed += " " + theme.fg("muted", truncateToWidth(active.activity.label, 20, "…"));
+      }
     }
     if (queued) values.queued = stat("warning", "◕", queued);
     if (completed) values.completed = stat("success", "✔", completed);
@@ -76,6 +86,13 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       if (previous) text += compact ? " " : "\u00a0\u00a0";
       text += formatItem(item, value);
       previous = item.id;
+    }
+    // Lead with the affected ID even if the timer is hidden or Pi clips the right edge.
+    if (warned?.activity) {
+      const { label, since } = warned.activity;
+      const more = warnings > 1 ? ` +${warnings - 1}` : "";
+      const warning = `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}`;
+      text = theme.fg("warning", warning) + (text ? "\u00a0\u00a0" + text : "");
     }
     if (!text) panel.close();
     ui.setStatus(key, text ? statusMark + text + statusMark : undefined);

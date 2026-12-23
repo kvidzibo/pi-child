@@ -9,6 +9,7 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { configured, defaults, loadSettings, menu } from "../src/config.ts";
+import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { emit() {} };
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -30,6 +31,72 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
     await writeFile(file, JSON.stringify({ timeoutMinutes }));
     assert.equal((await loadSettings()).timeoutMinutes, 10);
   }
+});
+
+test("stall settings default missing and invalid groups without undoing opt-outs", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  async function load(stalls: unknown) {
+    await writeFile(file, JSON.stringify({ stalls, launches: 5 }));
+    const settings = await loadSettings();
+    assert.equal(settings.launches, 5);
+    return settings.stalls;
+  }
+  assert.deepEqual(defaultStalls, {
+    enabled: true, notifyParent: true, retry: true, modelWarn: 60, modelRetry: 120, retryNotify: 60,
+    toolWarn: 60, toolNotify: 180, toolEscalate: 600, runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
+  });
+  for (const invalid of [undefined, null, [], false, { enabled: 0 }, { retry: "false" },
+    { modelWarn: 120 }, { modelRetry: 0 }, { retryNotify: 120 }, { toolWarn: -1 }, { toolNotify: 1.5 },
+    { toolEscalate: 2147484 }, { toolNotify: 0, toolEscalate: 60 }, { runtimeFinal: 100 },
+    { runtimeWarn: 90, runtimeNotify: 0 }, { runtimeNotify: "80" }]) {
+    assert.equal(await load(invalid), undefined);
+  }
+  const valid = { enabled: false, retry: false, notifyParent: false, modelWarn: 0, modelRetry: 1, retryNotify: 0,
+    runtimeWarn: 0, runtimeNotify: 0, runtimeFinal: 99 };
+  assert.deepEqual(await load({ ...valid, toolWarn: 90, toolNotify: 80 }), { ...defaultStalls, ...valid });
+});
+
+test("stall submenu validates before saving, persists each edit and restores defaults", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const original = { ...defaults, model: "fixture/child", extra: true };
+  await writeFile(file, JSON.stringify(original));
+  const changes: (StallSettings | undefined)[] = [];
+  const warnings: string[] = [];
+  const choices = ["Stall detection", "Enabled", "Notify parent", "Retry stalled model",
+    "Model retry (seconds)", "Retry notification (seconds)", "Tool warning (seconds)",
+    "Runtime notification (%)", "Runtime warning (%)", "Tool notification (seconds)", "Final runtime warning (%)"];
+  const inputs = ["0", "120", "2e1", "50", "25", "0", "95"];
+  const ctx = { mode: "rpc", ui: {
+    select(title: string, items: string[]) {
+      const choice = choices.shift();
+      if (!choice) return;
+      assert.equal(title, choice === "Stall detection" ? "Pi Child" : "Stall detection");
+      const row = items.find(item => item.startsWith(choice));
+      assert.ok(row, choice);
+      return row;
+    },
+    input: () => inputs.shift(),
+    notify(message: string, kind: string) {
+      assert.equal(kind, "warning");
+      warnings.push(message);
+    },
+  } } as unknown as ExtensionCommandContext;
+  const open = () => menu(noContext, ctx, next => changes.push(next.stalls), () => []);
+  await open();
+  assert.equal(inputs.length, 0);
+  assert.equal(warnings.length, 4);
+  assert.equal(changes.length, 6);
+  const stalls = { ...defaultStalls, enabled: false, notifyParent: false, retry: false,
+    runtimeWarn: 25, toolNotify: 0, runtimeFinal: 95 };
+  assert.deepEqual(changes.at(-1), stalls);
+  assert.deepEqual((await loadSettings()).stalls, stalls);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { ...original, stalls });
+  choices.push("Stall detection", "Restore defaults");
+  await open();
+  assert.equal(changes.at(-1), undefined);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
 });
 
 test("invalid settings stay disabled until explicitly repaired", async t => {
@@ -192,6 +259,31 @@ test("task selector and notifications omit terminal controls", async () => {
     { state: "running", name: "\x1b[31mred\x1b[0m\n\t\x07next\x7f" },
   ]);
   assert.deepEqual(messages, [expected]);
+});
+
+test("task summaries refresh activity on opening and selection", async t => {
+  t.mock.method(performance, "now", () => 70000);
+  let opened = false;
+  const activity = { label: "Model response", since: performance.now() - 65000, warning: true, timeoutMinutes: 8 };
+  const messages: string[] = [];
+  const ctx = { ui: {
+    select(title: string, items: string[]) {
+      if (title === "Tasks this request") {
+        assert.match(items[0], /^running  ·  ⚠ Tool: bash 1:05 \(8m timeout\)  ·  work$/);
+        activity.label = "Retry";
+        activity.warning = false;
+        return items[0];
+      }
+      if (!opened) {
+        opened = true;
+        activity.label = "Tool: bash";
+        return items.at(-1);
+      }
+    },
+    notify(text: string) { messages.push(text); },
+  } } as unknown as ExtensionCommandContext;
+  await menu(noContext, ctx, () => assert.fail(), () => [{ state: "running", name: "work", activity }]);
+  assert.deepEqual(messages, ["running  ·  Retry 1:05  ·  work"]);
 });
 
 test("Pi Context edits the role assignment, not Pi Child settings, and prevents overlapping menus", async () => {
