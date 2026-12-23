@@ -46,8 +46,12 @@ test("token accounting after the deadline cannot time out a finished worker or h
   assert.equal(manager.completed, 2);
   assert.deepEqual(await manager.collect(false), [{ taskId: 1, value: "answer" }, { taskId: 2, value: "second answer" }]);
   const saved = manager.snapshot();
+  manager.restore(undefined); // /tree can move to a new branch before the scan finishes.
   usage.resolve(123);
-  assert.equal((await saved).tasks[0].tokens, 123);
+  const snapshot = await saved;
+  assert.equal(snapshot.completed, 2);
+  assert.equal(snapshot.lastId, 2);
+  assert.equal(snapshot.tasks[0].tokens, 123);
 });
 
 test("a late parent abort preserves a worker failure while accounting is pending", async () => {

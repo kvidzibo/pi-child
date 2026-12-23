@@ -24,7 +24,9 @@ export async function sessionTokens(path: string) {
   try {
     for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
       if (!line.trim()) continue;
-      const entry: SessionEntry = JSON.parse(line);
+      let entry: SessionEntry;
+      try { entry = JSON.parse(line); }
+      catch { continue; } // An interrupted final write doesn't invalidate earlier turns.
       let usage;
       if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult")) {
         usage = entry.message.usage;
@@ -45,7 +47,7 @@ export async function sessionTokens(path: string) {
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal, recordTokens?: (tokens: Promise<number | undefined>) => void) {
+  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void) {
   const parentId = ctx.sessionManager.getSessionId();
   signal.throwIfAborted();
   // A resumed session's header need not have passed Pi's CLI session ID validation.
@@ -99,13 +101,11 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   const outcome = await done.catch(error => ({ error }));
   // Match our ID even for a failed run: earlier turns may already have used tokens.
   const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
-  const files = await readdir(sessionDir, { withFileTypes: true }).catch(error => {
-    if (failed) return []; // Preserve the original child error.
-    throw error;
+  const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
+    const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
+    return file && join(sessionDir, file.name);
   });
-  const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
-  const sessionFile = file && join(sessionDir, file.name);
-  if (sessionFile) recordTokens?.(sessionTokens(sessionFile));
+  recordTokens(lookup.then(path => path ? sessionTokens(path) : undefined));
   if ("error" in outcome) throw outcome.error;
   if (failed) {
     const { code, termination } = outcome;
@@ -115,6 +115,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
   }
   const text = output.length > outputLimit ? output.slice(0, outputLimit) + "\n[Child output truncated]" : output.trim();
+  const sessionFile = await lookup;
   if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
   return { text, sessionId, sessionFile };
 }

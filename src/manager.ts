@@ -40,10 +40,11 @@ export class Manager<T = unknown> {
   async snapshot() {
     const tasks = this.tasks.filter(task => task.finishedAt !== undefined);
     if (!tasks.length && this.lastFinished) tasks.push(this.lastFinished);
+    const { completed, failed, lastFinished } = this;
     // Wait for usage only at persistence time, never on the result-delivery path.
     await Promise.all(tasks.map(task => task.accounting));
     return {
-      completed: this.completed, failed: this.failed, lastId: this.lastFinished?.taskId,
+      completed, failed, lastId: lastFinished?.taskId,
       tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) =>
         ({ taskId, name, state, elapsed: finishedAt! - startedAt!, ...(tokens && { tokens }) })),
     };

@@ -56,7 +56,7 @@ test("child totals include cached, tool and summary usage once and omit unavaila
   await writeFile(path, transcript);
   assert.equal(await sessionTokens(path), 500);
   await writeFile(path, transcript + '\n{"type":');
-  assert.equal(await sessionTokens(path), undefined);
+  assert.equal(await sessionTokens(path), 500);
   await writeFile(path, JSON.stringify({ type: "usage", usage: { ...usage, input: -1 } }));
   assert.equal(await sessionTokens(path), undefined);
 });

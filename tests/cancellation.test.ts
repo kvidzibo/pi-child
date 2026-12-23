@@ -162,8 +162,8 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   };
   const manager = new Manager({ ...defaults, concurrency: 1 }, () => {});
   const controller = new AbortController();
-  const first = manager.submit("worker", AbortSignal.any([controller.signal, t.signal]), signal =>
-    runChild(events, ctx, config, "hold the slot", f.dir, signal));
+  const first = manager.submit("worker", AbortSignal.any([controller.signal, t.signal]), (signal, record) =>
+    runChild(events, ctx, config, "hold the slot", f.dir, signal, record));
   const second = manager.submit("queued", t.signal, async () => "slot reused");
   const [parent, descendant] = await f.ready();
   assert.ok(running(parent));
