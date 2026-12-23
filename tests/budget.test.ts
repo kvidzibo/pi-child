@@ -220,6 +220,13 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
   handleAutomation = false;
+  await run(async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    await enqueueAutomation("alias for X", "X");
+    await session.followUp("B");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["B", 2]]);
+
   const queueAfterDrain = session.subscribe(event => {
     if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
       void session.followUp("alias for X", undefined, { source: "extension" });
@@ -236,14 +243,17 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   // A later input may still be inside another extension when the first
   // message leaves an apparently empty queue.
   const release = session.subscribe(event => {
-    if (event.type === "message_start" && deliveries.at(-1)?.[0] === "release") delayed.resolve();
+    if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "release") {
+      delayed.resolve();
+      void session.followUp("next");
+    }
   });
   await run(async () => {
     await session.followUp("release");
     void session.followUp("delayed");
   });
   release();
-  assert.deepEqual(deliveries, [["start", 1], ["release", 2], ["delayed", 3]]);
+  assert.deepEqual(deliveries, [["start", 1], ["release", 2], ["delayed", 3], ["next", 4]]);
 
   resets.mock.resetCalls();
   await session.prompt("original");
