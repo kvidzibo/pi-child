@@ -58,25 +58,42 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
     throw new Error("Invalid parent session ID.");
   }
-  monitor?.begin(false);
-  const plan = await launchPlan(events, config.model, cwd, signal).catch(error => {
-    if (ctx.hasUI && !signal.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
-    throw error;
-  });
-  signal.throwIfAborted();
-  const endpoint = await untilAborted(endpointFingerprint(ctx, config), signal);
-  if (!endpoint) throw new Error("Could not verify the child provider endpoint. Check /pi-child.");
   const agentDir = resolve(getAgentDir());
   const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
-  await mkdir(sessionDir, { recursive: true, mode: 0o700 });
-  signal.throwIfAborted();
+  async function prepare(startup: AbortSignal) {
+    const plan = await launchPlan(events, config.model, cwd, startup).catch(error => {
+      if (ctx.hasUI && !startup.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
+      throw error;
+    });
+    startup.throwIfAborted();
+    const endpoint = await untilAborted(endpointFingerprint(ctx, config), startup);
+    if (!endpoint) throw new Error("Could not verify the child provider endpoint. Check /pi-child.");
+    await untilAborted(mkdir(sessionDir, { recursive: true, mode: 0o700 }), startup);
+    return { plan, endpoint };
+  }
+
   // Both attempts share one slot, launch budget, verified route and deadline.
   // Start the replacement only after the first process has been torn down.
+  let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
   const usage: Promise<number | undefined>[] = [];
-  const expired = new Error("Model response exceeded the retry threshold.");
+  const retryAttempt = new Error("Retry child.");
   async function attempt(retry: boolean) {
     const controller = new AbortController();
     const attemptSignal = AbortSignal.any([signal, controller.signal]);
+    attemptSignal.throwIfAborted();
+    // Preflight has no worker. After spawn require positive evidence of the
+    // guard's tool gate; a silent or missing extension is not proof of safety.
+    let startupSafe = true;
+    function expire(safe: boolean, reason: string) {
+      const replay = !retry && monitor?.settings.retry && !monitor.toolStarted && safe;
+      if (replay) monitor.begin(true); // Drop stale notices during SIGTERM cleanup.
+      else monitor?.stop();
+      controller.abort(replay ? retryAttempt : new Error(reason));
+    }
+    monitor?.begin(retry, () => expire(startupSafe,
+      `Child startup${retry ? " on retry" : ""} timed out after ${monitor.settings.startupTimeout}s before the first turn.` +
+      (!startupSafe && monitor.settings.retry && !retry ? " Could not confirm safe replay." : "")));
+    const { plan, endpoint } = prepared ??= await prepare(attemptSignal);
     attemptSignal.throwIfAborted();
     const sessionId = randomUUID();
     const args = [
@@ -92,6 +109,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       if (/^PI_(CHILD_ENABLED|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
     const bundled = existsSync(cli);
+    startupSafe = false;
     const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
@@ -106,6 +124,10 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     }
     child.on("message", message => {
       if (attemptSignal.aborted) return;
+      if (message === "pi-child-guarded") {
+        startupSafe = true;
+        return;
+      }
       if (message === "pi-child-ready") {
         // Sample after the guard is listening. A retry inherits a pending request.
         if (!controls.wrapUp.aborted) controls.wrapUp.addEventListener("abort", sendControl, { once: true });
@@ -119,12 +141,18 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         if (event.type === "tool" && "id" in event && typeof event.id === "string") controls.toolStarted();
         if (!monitor) return;
         if (event.type === "expired" && monitor.settings.retry && !monitor.toolStarted) {
-          // SIGTERM cleanup can outlast the monitor's IPC grace period.
-          // Disarm the expired phase before waiting for the process to exit.
-          if (retry) monitor.stop();
-          else monitor.begin(true);
-          controller.abort(expired);
-        } else monitor.event(event);
+          // The worker has fenced late calls and authorized a model retry.
+          expire(true, "Model retry also timed out before tool execution.");
+          return;
+        }
+        const started = monitor.event(event);
+        if (started && monitor.settings.retry && child.connected) {
+          child.send("pi-child-started", error => {
+            // A no-tool answer may already be on stdout when the send fails.
+            // Release a waiting gate as blocked without discarding that answer.
+            if (error && child.connected) child.disconnect();
+          });
+        }
       } else if (message.type === "pi-child-context") {
         recordContext("usage" in message ? message.usage : undefined);
       }
@@ -168,14 +196,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     try {
       return await attempt(false);
     } catch (error) {
-      if (error !== expired) throw error;
+      if (error !== retryAttempt) throw error;
       signal.throwIfAborted();
-    }
-    try {
       return await attempt(true);
-    } catch (error) {
-      if (error === expired) throw new Error("Model retry also timed out before tool execution.");
-      throw error;
     }
   } finally {
     recordTokens(Promise.all(usage).then(counts => counts.reduce<number>((sum, n) => sum + (n ?? 0), 0) || undefined));

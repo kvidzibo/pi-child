@@ -181,10 +181,22 @@ Open the overview for phase durations, or **Tasks this request** for a snapshot.
 
 | Clock | UI warning | Parent notice or action |
 | --- | --- | --- |
+| Startup / restart | 30s | At 60s, stop and retry once if safe; otherwise fail |
 | Model turn | 60s | At 120s, retry once if safe; otherwise notify the parent |
 | Retried model turn | 60s | Notify after 60s; fail at 120s if still awaiting the response |
 | Tool call | 60s | Notify at 180s and escalate at 600s. No automatic tool cancellation |
 | Total execution time | 50% of timeout | Notify at 80% and 90%. The hard timeout still applies |
+
+**Starting** means Pi Child hasn't observed the first model turn or tool yet.
+The parent times startup, including preset and provider checks, extension
+loading and worker initialization. Queue time doesn't count. If startup
+times out, the parent can retry before spawning a worker or once the worker
+has confirmed that tools are blocked until the parent acknowledges startup.
+Without that confirmation, the task fails rather than risking duplicate edits.
+
+Startup and model stalls share **one retry** and the original child deadline.
+**Restarting** gets a fresh startup clock, not a fresh task budget. A second
+startup timeout fails the task.
 
 The model clock runs from turn start through the assistant response. Streaming
 tokens don't reset it. The worker must confirm that no tool has started and
@@ -204,9 +216,10 @@ only hears about recovery if it received the warning. Completion or failure
 supersedes pending notices.
 
 Set an individual warning to **0** to disable it. Enabled thresholds must
-increase within each clock; both model warnings must precede the positive
-retry threshold. **Notify parent** controls notices, **Retry stalled model**
-controls automatic retry, and **Enabled** turns off or on the entire monitor.
+increase within each clock. Startup timeout and model retry must be positive.
+**Notify parent** controls notices. **Retry startup/model stalls** controls
+automatic retry; turning it off makes a startup timeout fail immediately
+without retrying. **Enabled** turns the entire monitor off or on.
 **Restore defaults** resets this submenu only. Changes apply to new submissions
 and never change the independent child timeout.
 

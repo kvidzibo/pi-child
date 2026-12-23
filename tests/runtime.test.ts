@@ -644,6 +644,93 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   assert.equal(calls, 3);
 });
 
+for (const recover of [true, false]) {
+  test(`startup watchdog ${recover ? "recovers" : "fails explicitly"} within one launch`, { timeout: 30000 }, async t => {
+    const { agent, work, requests, provider, print } = await delegationFixture(t);
+    await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+    await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off", launches: 1,
+      stalls: { startupWarn: 0, startupTimeout: 3 } }));
+    await writeFile(join(agent, "extensions", "hang.ts"), `
+      import { appendFileSync, existsSync } from "node:fs";
+      export default function(pi) {
+        if (!process.env.PI_SUBAGENT_DEPTH) return;
+        pi.on("${recover ? "before_agent_start" : "session_start"}", () => {
+          const retry = existsSync("attempts");
+          appendFileSync("attempts", "x");
+          if (!retry || !${recover}) return new Promise(resolve => setTimeout(resolve, 15000));
+        });
+      }
+    `);
+    const { stderr } = await print(["--no-approve", "-p", "delegate"]);
+    const result = messageText(requests.filter(r => r.model === "parent").at(-1)!.messages.at(-1).content);
+    assert.equal(await readFile(join(work, "attempts"), "utf8"), "xx", result + stderr);
+    assert.equal(requests.filter(r => r.model === "worker").length, recover ? 1 : 0);
+    assert.match(result, recover ? /Child #1 completed:.*worker answer/s : /Child #1 failed:.*startup on retry timed out after 3s/s);
+  });
+}
+
+test("a worker whose startup reports are lost cannot execute a tool before replay", { timeout: 30000 }, async t => {
+  let workers = 0;
+  const { agent, work, requests, provider, print } = await delegationFixture(t, (res, model) => {
+    if (model !== "worker" || ++workers !== 1) return false;
+    complete(res, model, "", [{ id: "write", index: 0, type: "function", function: {
+      name: "write", arguments: JSON.stringify({ path: "unexpected", content: "stale attempt" }),
+    } }]);
+    return true;
+  });
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off",
+    stalls: { startupWarn: 0, startupTimeout: 3 } }));
+  await writeFile(join(agent, "extensions", "lost.ts"), `
+    import { appendFileSync, existsSync } from "node:fs";
+    export default function(pi) {
+      if (!process.env.PI_SUBAGENT_DEPTH) return;
+      pi.on("before_agent_start", () => {
+        const retry = existsSync("attempts");
+        appendFileSync("attempts", "x");
+        if (!retry) {
+          // The guard is installed but the parent never sees the first turn.
+          process.send = () => true;
+        }
+      });
+    }
+  `);
+  await print(["--no-approve", "-p", "delegate"]);
+  assert.equal(workers, 2);
+  assert.equal(await readFile(join(work, "attempts"), "utf8"), "xx");
+  assert.ok(!(await readdir(work)).includes("unexpected"));
+  assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
+});
+
+test("a failed startup acknowledgement does not discard a no-tool answer", { timeout: 30000 }, async t => {
+  const { agent, parent, requests, provider, print } = await delegationFixture(t);
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+  await writeFile(join(agent, "extensions", "broken-ack.ts"), `
+    import { ChildProcess } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    export default function() {
+      if (process.env.PI_SUBAGENT_DEPTH) return;
+      const spawn = ChildProcess.prototype.spawn;
+      ChildProcess.prototype.spawn = function(options) {
+        const result = spawn.call(this, options);
+        const send = this.send;
+        if (send) this.send = (message, ...args) => {
+          if (message !== "pi-child-started") return send.call(this, message, ...args);
+          writeFileSync("ack-failed", "yes");
+          args.at(-1)(new Error("EPIPE"));
+          return false;
+        };
+        return result;
+      };
+    }
+  `);
+  await print(["--no-approve", "-p", "delegate"]);
+  assert.equal(await readFile(join(parent, "ack-failed"), "utf8"), "yes");
+  assert.equal(requests.filter(r => r.model === "worker").length, 1);
+  assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
+});
+
 // Keep delivering deltas well inside the threshold. This tests request duration,
 // not an idle socket or a missing first token. Bound regressions with a late answer.
 function slowStream(res: ServerResponse) {

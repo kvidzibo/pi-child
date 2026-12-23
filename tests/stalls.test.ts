@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { Manager } from "../src/manager.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
-import { toolLabel } from "../src/stalls.ts";
+import { StallMonitor, toolLabel } from "../src/stalls.ts";
 
 function clock(t: TestContext) {
   let now = 0;
@@ -16,6 +16,40 @@ function clock(t: TestContext) {
 }
 
 const limits = { concurrency: 2, launches: 4, timeoutMinutes: 30 };
+
+test("startup warns at 30s, expires once at 60s and disarms on activity or cancellation", t => {
+  const tick = clock(t);
+  let warning = false;
+  let expired = 0;
+  const monitor = new StallMonitor(defaultStalls, 0, 30, activity => { warning = activity.warning; });
+  const expire = () => { expired++; };
+  monitor.begin(false, expire);
+  tick(29);
+  assert.equal(warning, false);
+  tick(1);
+  assert.equal(warning, true);
+  tick(29);
+  assert.equal(expired, 0);
+  tick(1);
+  assert.equal(expired, 1);
+  monitor.begin(true, expire);
+  assert.equal(warning, false);
+  tick(59);
+  monitor.event({ type: "model" });
+  tick(2);
+  monitor.event({ type: "model-end" });
+  tick(60);
+  assert.equal(expired, 1, "between turns is not startup");
+  monitor.begin(true, expire);
+  monitor.event({ type: "tool", id: "first" });
+  tick(60);
+  monitor.stop();
+  const cancelled = new StallMonitor(defaultStalls, performance.now(), 30, () => {});
+  cancelled.begin(false, expire);
+  cancelled.stop();
+  tick(60);
+  assert.equal(expired, 1);
+});
 
 test("a wait returns notices and finished siblings exactly once, never claims an active child", async t => {
   const tick = clock(t);

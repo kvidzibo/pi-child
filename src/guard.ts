@@ -27,7 +27,11 @@ export default function guard(pi: ExtensionAPI) {
   let requested = false;
   let run: ExtensionContext | undefined;
   const ready = Promise.withResolvers<void>();
+  // A startup retry is safe only while this gate is closed. The parent opens
+  // it after observing the first turn and disarming its startup deadline.
+  const toolsAllowed = Promise.withResolvers<boolean>();
   function control(message: unknown) {
+    if (message === "pi-child-started") toolsAllowed.resolve(true);
     if (message === "pi-child-wrap-up" && !requested) {
       requested = true;
       // Custom steering bypasses input handlers. Omit triggerTurn: never start an idle run.
@@ -81,11 +85,23 @@ export default function guard(pi: ExtensionAPI) {
       clearTimeout(timer);
       report("tool", event.toolCallId, toolLabel(event.toolName, event.args));
     });
-    pi.on("tool_call", () => {
+    pi.on("tool_call", async () => {
+      if (retryMs) {
+        // A pending promise alone won't keep a print worker alive. Hold IPC
+        // only while a tool actually needs the parent's acknowledgement.
+        process.channel?.ref();
+        const allowed = await toolsAllowed.promise;
+        process.channel?.unref();
+        if (!allowed) return { block: true, terminate: true, reason: "Child startup was not acknowledged." };
+      }
       if (retiring) return { block: true, terminate: true, reason: "Model response timed out." };
     });
     pi.on("tool_execution_end", event => report("tool-end", event.toolCallId));
     pi.on("agent_settled", () => { clearTimeout(timer); });
+    if (retryMs && process.connected) {
+      process.once("disconnect", () => toolsAllowed.resolve(false));
+      process.send?.("pi-child-guarded", () => {});
+    } else toolsAllowed.resolve(false);
   } else {
     // Count calls even with stall detection disabled, without reporting any arguments.
     pi.on("tool_execution_start", event => report("tool", event.toolCallId));
