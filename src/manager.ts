@@ -4,12 +4,14 @@ import type { Settings } from "./config.ts";
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
+type Run<T> = (signal: AbortSignal, recordTokens: (tokens: number) => void) => Promise<T>;
 interface Task<T> {
   taskId: number;
   name: string;
   state: State;
   startedAt?: number;
   finishedAt?: number;
+  tokens?: number;
   result?: Promise<Outcome<T>>;
 }
 
@@ -39,8 +41,8 @@ export class Manager<T = unknown> {
     if (!tasks.length && this.lastFinished) tasks.push(this.lastFinished);
     return {
       completed: this.completed, failed: this.failed, lastId: this.lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt }) =>
-        ({ taskId, name, state, elapsed: finishedAt! - startedAt! })),
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) =>
+        ({ taskId, name, state, elapsed: finishedAt! - startedAt!, ...(tokens && { tokens }) })),
     };
   }
 
@@ -59,8 +61,10 @@ export class Manager<T = unknown> {
     this.completed = saved.completed;
     this.failed = saved.failed;
     this.nextId = next;
-    this.tasks = saved.tasks.map(({ taskId, name, state, elapsed }) =>
-      ({ taskId, name, state, startedAt: 0, finishedAt: elapsed }));
+    this.tasks = saved.tasks.map(({ taskId, name, state, elapsed, tokens }) => ({
+      taskId, name, state, startedAt: 0, finishedAt: elapsed,
+      tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
+    }));
     this.lastFinished = this.tasks.find(t => t.taskId === saved.lastId);
   }
 
@@ -124,7 +128,7 @@ export class Manager<T = unknown> {
     }
   }
 
-  submit(name: string, caller: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) {
+  submit(name: string, caller: AbortSignal | undefined, run: Run<T>) {
     const signal = caller ? AbortSignal.any([caller, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
     // Reserve at admission, not spawn: a parallel batch must not overbook the budget.
@@ -142,7 +146,7 @@ export class Manager<T = unknown> {
     return taskId;
   }
 
-  private async execute(task: Task<T>, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>) {
+  private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>) {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
     const { timeoutMinutes } = this.limits;
     try {
@@ -164,7 +168,7 @@ export class Manager<T = unknown> {
       });
       signal.throwIfAborted();
       const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
-      const result = await run(execution);
+      const result = await run(execution, tokens => { task.tokens = tokens; });
       execution.throwIfAborted();
       task.state = "completed";
       return result;

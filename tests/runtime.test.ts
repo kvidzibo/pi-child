@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { sessionTokens } from "../src/runner.ts";
 
 function messageText(content: any): string {
   return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
@@ -31,8 +32,34 @@ function complete(res: ServerResponse, model: string, answer: string, calls: obj
   }
   send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: answer }) });
   send({}, calls.length ? "tool_calls" : "stop");
+  if (model === "worker") {
+    res.write('data: {"choices":[],"usage":{"prompt_tokens":4000,"completion_tokens":206,"total_tokens":4206}}\n\n');
+  }
   res.end("data: [DONE]\n\n");
 }
+
+test("child totals include cached, tool and summary usage once and omit unavailable counts", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-child-tokens-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "child.jsonl");
+  const usage = { input: 10, output: 5, cacheRead: 80, cacheWrite: 5, reasoning: 3, cacheWrite1h: 2, totalTokens: 100 };
+  const entries = [
+    { type: "message", message: { role: "assistant", usage } },
+    { type: "message", message: { role: "toolResult", usage } },
+    { type: "message", message: { role: "user", usage } },
+    { type: "compaction", tokensBefore: 10000, usage },
+    { type: "branch_summary", usage },
+    { type: "usage", usage },
+  ];
+  const transcript = entries.map(e => JSON.stringify(e)).join("\n");
+  assert.equal(await sessionTokens(path, t.signal), undefined);
+  await writeFile(path, transcript);
+  assert.equal(await sessionTokens(path, t.signal), 500);
+  await writeFile(path, transcript + '\n{"type":');
+  assert.equal(await sessionTokens(path, t.signal), undefined);
+  await writeFile(path, JSON.stringify({ type: "usage", usage: { ...usage, input: -1 } }));
+  assert.equal(await sessionTokens(path, t.signal), undefined);
+});
 
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.
 test("automatic parent activation across sessions, background delegation, worker isolation and budget", { timeout: 30000 }, async t => {
@@ -183,6 +210,7 @@ test("automatic parent activation across sessions, background delegation, worker
   async function command(message: string, answers: (string | null)[] = []) {
     const launches: string[] = [];
     const delivered: string[] = [];
+    let totals: number[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -215,6 +243,9 @@ test("automatic parent activation across sessions, background delegation, worker
         assert.doesNotMatch(acknowledgement, /worker answer|Child session ID:|Session file:/);
         launches.push(child[0]);
       }
+      if (event.type === "entry_appended" && event.entry.customType === "pi-child-stats") {
+        totals = event.entry.data.tasks.map((task: any) => task.tokens);
+      }
       if (event.type === "entry_appended" && event.entry.type === "custom_message" && event.entry.customType === "pi-child") {
         delivered.push(messageText(event.entry.content));
       }
@@ -245,7 +276,7 @@ test("automatic parent activation across sessions, background delegation, worker
       if (event.type === "agent_settled") break;
     }
     assert.equal(answers.length, 0);
-    return { launches, delivered };
+    return { launches, delivered, totals };
   }
   function exposed(request: any) {
     return JSON.stringify([request.tools, request.messages.filter((m: any) => m.role === "system")]).includes("pi_child");
@@ -278,6 +309,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(firstDelivery, /worker answer/);
   const workers = requests.filter(r => r.model === "worker");
   assert.equal(workers.length, 2);
+  assert.deepEqual(firstRun.totals, [8412], "the saved total counts both worker turns");
   assert.equal(workers[0].reasoning_effort, "high");
   assert.ok(workers.every(worker => !exposed(worker)), "workers must not receive delegation tools or instructions");
   assert.doesNotMatch(JSON.stringify(workers[0].messages), /parent-only-context/);
