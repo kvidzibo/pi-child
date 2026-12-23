@@ -97,6 +97,72 @@ test("cancelled queue entries never start, disabling stops running and pending t
   assert.equal(manager.lastFinished?.taskId, 1);
 });
 
+test("wrap-up is one-shot, preserves live calls and can finish normally across a steer", async t => {
+  const update = t.mock.fn();
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, update);
+  const finish = Promise.withResolvers<string>();
+  const id = manager.submit("wrap", t.signal, async (signal, _, __, _monitor, controls) => {
+    // A request can arrive as soon as the running row is visible, before worker startup.
+    assert.ok(controls.wrapUp.aborted);
+    assert.ok(!signal.aborted);
+    controls.toolStarted();
+    return finish.promise;
+  });
+  assert.equal(manager.kill(id), false);
+  assert.equal(manager.requestWrapUp(id), true);
+  manager.newRequest();
+  update.mock.resetCalls();
+  assert.equal(manager.requestWrapUp(id), false);
+  await setImmediate();
+  assert.equal(manager.tasks[0].toolCalls, 1);
+  assert.equal(update.mock.callCount(), 1, "one update for each tool start");
+  finish.resolve("partial progress");
+  assert.deepEqual(await manager.collect(true), [{ taskId: id, value: "partial progress" }]);
+  assert.equal(manager.kill(id), false);
+  const snapshot = await manager.snapshot();
+  manager.restore(snapshot);
+  assert.equal(manager.tasks[0].toolCalls, 1);
+  assert.equal(manager.tasks[0].wrapRequested, true);
+  manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], toolCalls: -1 }] });
+  assert.equal(manager.tasks[0].toolCalls, undefined);
+});
+
+test("killing a requested child delivers one failure, preserves siblings and admits the queued task", async t => {
+  const manager = new Manager({ concurrency: 2, launches: 3, timeoutMinutes: 1 }, () => {});
+  const stop = Promise.withResolvers<void>();
+  const sibling = Promise.withResolvers<string>();
+  const id = manager.submit("stop", t.signal, async (signal, _, __, _monitor, controls) => {
+    controls.toolStarted();
+    controls.wrapUp.addEventListener("abort", controls.toolStarted);
+    signal.addEventListener("abort", () => stop.resolve());
+    await stop.promise;
+    return "too late";
+  });
+  manager.submit("keep", t.signal, () => sibling.promise);
+  const queued = manager.submit("next", t.signal, async () => "started");
+  await setImmediate();
+  assert.equal(manager.requestWrapUp(queued), false);
+  assert.equal(manager.kill(queued), false);
+  assert.equal(manager.requestWrapUp(id), true);
+  assert.equal(manager.tasks[0].toolCalls, 2);
+  assert.equal(manager.kill(id), true);
+  assert.equal(manager.kill(id), false);
+  assert.equal(manager.tasks[2].state, "queued", "wait for worker teardown before reusing slot");
+  await setImmediate();
+  assert.equal(manager.tasks[1].state, "running");
+  assert.equal(manager.tasks[1].wrapRequested, undefined);
+  assert.deepEqual(await manager.collect(false), [
+    { taskId: id, error: "Killed by user.", cancelled: false }, { taskId: queued, value: "started" },
+  ]);
+  sibling.resolve("unaffected");
+  assert.deepEqual(await manager.collect(true), [{ taskId: 2, value: "unaffected" }]);
+  manager.restore(await manager.snapshot());
+  assert.equal(manager.failed, 1);
+  assert.equal(manager.tasks[0].killed, true);
+  assert.equal(manager.tasks[0].toolCalls, 2);
+  assert.equal(manager.tasks[1].toolCalls, 0);
+});
+
 test("steering refreshes the budget without losing active work or repeating results", async () => {
   const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 10 }, () => {});
   const gate = Promise.withResolvers<string>();

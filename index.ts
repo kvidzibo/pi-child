@@ -62,8 +62,8 @@ export default function piChild(pi: ExtensionAPI) {
       const directory = resolve(ctx.cwd, cwd ?? ".");
       // A nested call's signal can expire when its codemode script returns.
       signal?.throwIfAborted();
-      const taskId = manager.submit(task, ctx.signal, (childSignal, recordTokens, recordContext, monitor) =>
-        runChild(pi.events, ctx, config, task, directory, childSignal, recordTokens, recordContext, monitor));
+      const taskId = manager.submit(task, ctx.signal, (...args) =>
+        runChild(pi.events, ctx, config, task, directory, ...args));
       return {
         content: [{ type: "text", text: `Child #${taskId} accepted. Its result will arrive automatically.` }],
         details: { taskId, model: config.model, thinking: config.thinking, cwd: directory },

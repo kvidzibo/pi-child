@@ -10,7 +10,7 @@ import { footer } from "../src/status.ts";
 const width = 100;
 const before = "進捗状況";
 const after = "隣の状態 #1 0:00";
-const escape = "\x1b";
+const escape = "\x1b", f2 = "\x1bOQ", enter = "\r", down = "\x1b[B", up = "\x1b[A", right = "\x1b[C", left = "\x1b[D";
 
 type Widget = Component & { dispose?(): void };
 type WidgetFactory = (tui: TUI, theme: ExtensionUIContext["theme"]) => Widget;
@@ -41,11 +41,12 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
     mode: "fullscreen" as const,
     terminal: { columns: width, rows: 30 },
     requestRender() {},
-    hasOverlay: () => false,
+    hasOverlay: (): boolean => false,
   });
   const widgets = new Map<string, { component: Widget; parent: Container }>();
   const listeners = new Set<TerminalInputHandler>();
   const theme = {
+    bg: (color: string, value: string) => `\x1b[${color === "selectedBg" ? 44 : 41}m${value}\x1b[49m`,
     bold: (value: string) => `\x1b[1m${value}\x1b[22m`,
     fg: (_color: string, value: string) => `\x1b[35m${value}\x1b[39m`,
   } as ExtensionUIContext["theme"];
@@ -100,7 +101,17 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
       now += ms;
       bar.paint();
     },
-    overview: () => above.render(width).map(stripTerminalSequences),
+    overview: (columns = width) => above.render(columns).map(stripTerminalSequences),
+    target(label: string, columns = width, occurrence = 0) {
+      const lines = above.render(columns).map(stripTerminalSequences);
+      const y = lines.findIndex(line => line.includes(label) && occurrence-- === 0);
+      assert.notEqual(y, -1, `overview should display ${label}`);
+      const start = visibleWidth(lines[y].slice(0, lines[y].indexOf(label)));
+      return (type: "press" | "click", offset = 0) => above.handleMouse({
+        type, button: "left", x: start + offset, y, screenX: start + offset, screenY: y + 10,
+        width: columns, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
+      })?.handled;
+    },
     input: (data: string) => [...listeners].some(listener => listener(data)?.consume),
     submit(name: string, signal?: AbortSignal) {
       const gate = Promise.withResolvers<void>();
@@ -173,7 +184,7 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.equal(click(timer)?.handled, true, "click on the task ID");
   const text = overview().join("\n");
   assert.match(overview()[1], /^\s*Children  2\b/);
-  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:00 active child", "#2 ○ queued queued child"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:00 · 0 tool calls [ Ask to wrap up ] active child", "#2 ○ queued queued child"]);
 
   assert.equal(click(timer, visibleWidth(timer) - 1, "press")?.handled, true);
   assert.equal(overview().join("\n"), text);
@@ -192,9 +203,12 @@ test("a warning leads the overview and distinguishes phase time from total runti
   advance(80_000);
   assert.deepEqual(overview(), []);
   assert.equal(click("⚠ #2", 0, "click", 18)?.handled, true, "warning stays clickable in a clipped footer");
+  const controls = overview(142).filter(line => line.includes("[ Ask to wrap up ]"));
+  assert.equal(controls.length, 2);
+  assert.equal(visibleWidth(controls[0]), visibleWidth(controls[1]), "actions align across warning and normal phases");
   assert.deepEqual(childRows(overview()), [
-    "#2 ● running · 1:20/8m · ⚠ Tool: 界 1:05 second",
-    "#1 ● running · 1:20 · Model response 1:16 first",
+    "#2 ● running · 1:20/8m · ⚠ Tool: 界 1:05 · 0 tool calls [ Ask to wrap up ] second",
+    "#1 ● running · 1:20 · Model response 1:16 · 0 tool calls [ Ask to wrap up ] first",
   ]);
   for (const columns of [16, 29, 46, 50]) {
     const lines = above.render(columns);
@@ -204,8 +218,8 @@ test("a warning leads the overview and distinguishes phase time from total runti
   second.activity = { ...second.activity, label: "Retry", since: 80_000, warning: false };
   advance(2000);
   assert.deepEqual(childRows(overview()), [
-    "#1 ● running · 1:22 · Model response 1:18 first",
-    "#2 ● running · 1:22 · Retry 0:02 second",
+    "#1 ● running · 1:22 · Model response 1:18 · 0 tool calls [ Ask to wrap up ] first",
+    "#2 ● running · 1:22 · Retry 0:02 · 0 tool calls [ Ask to wrap up ] second",
   ]);
 });
 
@@ -215,7 +229,7 @@ test("the prompt starts below the status with only its opening sentence emphasiz
   click("0:00");
   const lines = above.render(width).slice(3);
   assert.equal(lines.length, 2);
-  assert.equal(stripTerminalSequences(lines[0]), " #1  ● running  ·  0:00");
+  assert.equal(stripTerminalSequences(lines[0]), " #1  ● running  ·  0:00                           ·    0 tool calls    [ Ask to wrap up ]");
   assert.equal(lines[1], " \x1b[1mCheck src/overview.ts.\x1b[22m Preserve the full prompt.");
 });
 
@@ -234,7 +248,7 @@ test("full prompts wrap by default and preserve blank lines and indentation", t 
   submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");
   click("0:00");
   const lines = overview().slice(3);
-  assert.equal(lines[0], " #1  ● running  ·  0:00");
+  assert.equal(lines[0], " #1  ● running  ·  0:00                           ·    0 tool calls    [ Ask to wrap up ]");
   assert.equal(lines[1], " first");
   assert.equal(lines[2].trim(), "");
   assert.equal(lines[3], "   indented");
@@ -270,9 +284,9 @@ test("inline stats align running and completed times without dangling separators
   submit("waiting");
   click("#2 0:00");
   const lines = overview().slice(3);
-  assert.equal(lines[0], " #2  ● running    ·  0:00");
+  assert.equal(lines[0], " #2  ● running    ·  0:00                           ·    0 tool calls    [ Ask to wrap up ]");
   assert.equal(lines[3], " #3  ○ queued");
-  assert.equal(lines[6], " #1  ✓ completed  ·  0:31  ·  53,183 tokens");
+  assert.equal(lines[6], " #1  ✓ completed  ·  0:31  ·  53,183 tokens  ·  0 tool calls");
 });
 
 test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {
@@ -288,7 +302,7 @@ test("live context resets after compaction and survives completion and restore b
   click("0:00");
   assert.doesNotMatch(overview()[3], /ctx/);
   report({ tokens: 32000, contextWindow: 128000 });
-  assert.match(overview()[3], /running  ·  0:00  ·  ctx 32k\/128k \(25%\)$/);
+  assert.match(overview()[3], /running  ·  0:00  ·  ctx 32k\/128k \(25%\)    ·    0 tool calls    \[ Ask to wrap up \]$/);
   report({ tokens: null, contextWindow: 128000 });
   assert.doesNotMatch(overview()[3], /ctx/);
   report({ tokens: 18200, contextWindow: 128000 });
@@ -296,14 +310,14 @@ test("live context resets after compaction and survives completion and restore b
   await manager.collect(true);
   const snapshot = await manager.snapshot();
   const final = overview()[3];
-  assert.match(final, /completed  ·  0:00  ·  53,183 tokens  ·  ctx 18\.2k\/128k \(14%\)$/);
+  assert.match(final, /completed  ·  0:00  ·  53,183 tokens  ·  ctx 18\.2k\/128k \(14%\)  ·  0 tool calls$/);
   manager.restore(JSON.parse(JSON.stringify(snapshot)));
   assert.equal(overview()[3], final);
   const narrow = above.render(36).map(stripTerminalSequences);
   assert.ok(narrow.every(line => visibleWidth(line) <= 36));
   assert.match(narrow.join(" ").replace(/\s+/g, " "), /53,183 tok ctx 18\.2k\/128k \(14%\)/);
   manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], context: { tokens: 100, contextWindow: 0 } }] });
-  assert.match(overview()[3], /53,183 tokens$/);
+  assert.match(overview()[3], /53,183 tokens  ·  0 tool calls$/);
 });
 
 test("a short terminal scrolls by rendered line through all prompts", t => {
@@ -315,7 +329,7 @@ test("a short terminal scrolls by rendered line through all prompts", t => {
   click("#1 0:00");
   const prompts = overview().slice(3);
   const first = prompts.findIndex(line => line.includes("first"));
-  assert.match(prompts[first - 1], /● running  ·  0:00$/);
+  assert.match(prompts[first - 1], /● running  ·  0:00 +·    0 tool calls    \[ Ask to wrap up \]$/);
   assert.equal(prompts[first], " first");
   assert.equal(prompts.slice(first + 1, first + 4).map(line => line.trim()).join(""), "界".repeat(100));
   assert.ok(prompts.some(line => line.includes("second")));
@@ -347,23 +361,23 @@ test("an open overview groups running, queued and finished children through the 
   const next = submit("waiting next");
   click(`#${running.id} 0:00`);
   assert.match(overview()[1], /^\s*Children  4\b/);
-  const finished = ["#1 ✓ completed · 0:00 already done", "#2 × failed · 0:00 already failed"];
-  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running · 0:00 working now", "#4 ○ queued waiting next"]);
+  const finished = ["#1 ✓ completed · 0:00 · 0 tool calls already done", "#2 × failed · 0:00 · 0 tool calls already failed"];
+  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running · 0:00 · 0 tool calls [ Ask to wrap up ] working now", "#4 ○ queued waiting next"]);
   assert.deepEqual(childRows(overview()).slice(2).sort(), finished);
   advance(2_000);
-  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running · 0:02 working now", "#4 ○ queued waiting next"]);
+  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running · 0:02 · 0 tool calls [ Ask to wrap up ] working now", "#4 ○ queued waiting next"]);
 
   running.resolve();
   await running.result;
-  finished.push("#3 ✓ completed · 0:02 working now");
-  assert.equal(childRows(overview())[0], "#4 ● running · 0:00 waiting next");
+  finished.push("#3 ✓ completed · 0:02 · 0 tool calls working now");
+  assert.equal(childRows(overview())[0], "#4 ● running · 0:00 · 0 tool calls [ Ask to wrap up ] waiting next");
   assert.deepEqual(childRows(overview()).slice(1).sort(), finished);
   advance(1_000);
   next.resolve();
   await manager.collect(true);
   const history = overview();
   assert.match(history[1], /^\s*Children  4\b/);
-  assert.deepEqual(childRows(history).sort(), [...finished, "#4 ✓ completed · 0:01 waiting next"]);
+  assert.deepEqual(childRows(history).sort(), [...finished, "#4 ✓ completed · 0:01 · 0 tool calls waiting next"]);
   advance(10_000);
   assert.deepEqual(overview(), history);
   const finalTimer = `#${next.id} 0:01`;
@@ -384,7 +398,7 @@ test("a child cancelled in the queue fails without an elapsed time", async t => 
   advance(3_000);
   controller.abort();
   await queued.result;
-  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 first", "#2 × failed never started"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 × failed never started"]);
 });
 
 test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {
@@ -405,14 +419,15 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   click("#2 10:01");
   const wide = rows(72);
   assert.equal(wide.length, 5);
-  assert.match(wide[0], /^ #2  × failed +·  10:01  ·  18,760 tokens$/);
+  assert.match(wide[0], /^ #2  × failed +·  10:01  ·  18,760 tokens  ·  0 tool calls$/);
   assert.equal(wide[1], " Trace a child runner timeout");
   assert.equal(wide[2], " " + "─".repeat(70));
-  assert.match(wide[3], /^ #1  ✓ completed  ·   1:23  ·   8,412 tokens$/);
+  assert.match(wide[3], /^ #1  ✓ completed  ·   1:23  ·   8,412 tokens  ·  0 tool calls$/);
   assert.equal(wide[4], " Check the session restore logic");
   assert.equal(wide[0].indexOf("tokens"), wide[3].indexOf("tokens"));
   assert.equal(wide[0].indexOf(":"), wide[3].indexOf(":"));
-  assert.match(rows(58)[0], /10:01  ·  18,760 tok$/);
+  assert.match(rows(58)[0], /^ #2  × failed +0 tool calls$/);
+  assert.equal(rows(58)[1], " 10:01  18,760 tok");
   for (const cols of [16, 24, 43, 58, 72]) {
     assert.ok(above.render(cols).every(line => visibleWidth(line) <= cols));
     const text = rows(cols).join(" ").replace(/\s+/g, " ");
@@ -425,7 +440,7 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   manager.restore(JSON.parse(JSON.stringify(snapshot)));
   assert.deepEqual(rows(72), wide);
   manager.restore({ ...snapshot, tasks: snapshot.tasks.map(task => ({ ...task, tokens: "bad" })) });
-  assert.match(rows(72)[3], /completed  ·   1:23$/);
+  assert.match(rows(72)[3], /completed  ·   1:23  ·  0 tool calls$/);
 });
 
 test("the overview reopens after Escape and keeps prior children across requests", async t => {
@@ -437,7 +452,7 @@ test("the overview reopens after Escape and keeps prior children across requests
   click("0:03");
   const history = overview();
   assert.match(history[1], /^\s*Children  1\b/);
-  assert.deepEqual(childRows(history), ["#1 ✓ completed · 0:03 one child"]);
+  assert.deepEqual(childRows(history), ["#1 ✓ completed · 0:03 · 0 tool calls one child"]);
   assert.equal(input(escape), true);
   assert.deepEqual(overview(), []);
   assert.equal(input(escape), false);
@@ -448,7 +463,164 @@ test("the overview reopens after Escape and keeps prior children across requests
   submit("new child");
   advance(1_000);
   assert.match(overview()[1], /^\s*Children  2\b/);
-  assert.deepEqual(childRows(overview()), ["#2 ● running · 0:01 new child", "#1 ✓ completed · 0:03 one child"]);
+  assert.deepEqual(childRows(overview()), ["#2 ● running · 0:01 · 0 tool calls [ Ask to wrap up ] new child", "#1 ✓ completed · 0:03 · 0 tool calls one child"]);
+});
+
+test("inline actions only accept a matching press and click, even across redraws", async t => {
+  const { manager, submit, click, target, overview, advance } = setup(t);
+  manager.configure({ ...manager.limits, concurrency: 2 });
+  const first = submit("first");
+  submit("[ Ask to wrap up ]");
+  click("0:00");
+  const ask = "[ Ask to wrap up ]";
+  const action = target(ask);
+  assert.notEqual(target(ask, width, 2)("press"), true, "prompt is inert");
+  assert.notEqual(action("press", -1), true);
+  assert.notEqual(action("press", ask.length), true);
+  assert.equal(action("press"), true);
+  assert.equal(manager.tasks[0].wrapRequested, undefined);
+  first.resolve();
+  await first.result;
+  overview();
+  action("click");
+  assert.equal(manager.tasks[1].wrapRequested, undefined, "the row now belongs to #2");
+  const next = target(ask);
+  assert.equal(next("press", ask.length - 1), true);
+  advance(1000);
+  overview();
+  assert.equal(next("click", ask.length - 1), true);
+  assert.equal(manager.tasks[1].wrapRequested, true);
+  assert.match(overview()[2], /Asked #2 to wrap up\. Still running\./);
+});
+
+test("narrow inline confirmation kills only the named child and preserves usage through settlement", async t => {
+  const { manager, click, submit, target, overview, tui } = setup(t);
+  tui.terminal.rows = 46;
+  const finish = Promise.withResolvers<void>();
+  manager.submit("Review the patch.", undefined, async (_, _record, context, _monitor, controls) => {
+    context({ tokens: 43600, contextWindow: 128000 });
+    for (let i = 0; i < 27; i++) controls.toolStarted();
+    await finish.promise;
+  });
+  submit("next");
+  await Promise.resolve();
+  click("0:00");
+  function hit(label: string) {
+    const button = target(label, 57);
+    assert.equal(button("press"), true);
+    assert.equal(button("click"), true);
+  }
+  assert.match(overview(142)[3], /ctx 43\.6k\/128k \(34%\)  ·   27 tool calls    \[ Ask to wrap up \]$/);
+  const narrow = overview(57);
+  assert.match(narrow[3], /ctx 43\.6k\/128k \(34%\)$/);
+  assert.match(narrow[4], /^     27 tool calls +\[ Ask to wrap up \]$/);
+  assert.equal(visibleWidth(narrow[4]), 56);
+  hit("[ Ask to wrap up ]");
+  assert.match(overview(57)[4], /27 tool calls +Wrap-up requested  \[ Kill… \]$/);
+  hit("[ Kill… ]");
+  assert.match(overview(57)[5], /Kill #1 now\? Edits remain\.  \[ Cancel \]  \[ Kill #1 \]/);
+  hit("[ Cancel ]");
+  assert.match(overview(57)[2], /Kill canceled\. #1 is still running\./);
+  hit("[ Kill… ]");
+  hit("[ Kill #1 ]");
+  assert.match(overview(57)[4], /27 tool calls +Killing…$/);
+  assert.doesNotMatch(overview(57).join("\n"), /F2|\[ Kill/);
+  finish.resolve();
+  await manager.tasks[0].result;
+  const done = overview(57).join("\n");
+  assert.match(done, /#1 killed  ·  27 tool calls  ·  #2 started/);
+  assert.match(done, /#1  × failed +Killed by you  27 tool calls\n 0:00  ctx 43\.6k\/128k \(34%\)/);
+  assert.match(done, /#2  ● running/);
+});
+
+test("F2 focuses running children across scroll boundaries; confirmation defaults to Cancel", t => {
+  const { manager, click, input, submit, overview, tui, above } = setup(t);
+  tui.terminal.rows = 12;
+  manager.configure({ ...manager.limits, concurrency: 2 });
+  submit("first\n".repeat(10));
+  submit("second");
+  submit("third");
+  click("0:00");
+  for (const key of [up, down, left, right, enter]) assert.equal(input(key), false);
+  assert.equal(input(f2), true);
+  assert.equal(input(up), true);
+  assert.match(overview().join("\n"), /#2  ● running/);
+  assert.equal(input(down), true);
+  assert.match(overview().join("\n"), /#1  ● running/);
+  input(down);
+  assert.equal(input(enter), true);
+  assert.equal(manager.tasks[1].wrapRequested, true);
+  assert.equal(manager.tasks[0].wrapRequested, undefined);
+  input(enter);
+  assert.match(above.render(142).join("\n"), /\x1b\[44m\x1b\[1m\[ Cancel \]/);
+  assert.match(overview()[1], /← → choose   Esc cancel/);
+  input(enter);
+  assert.match(overview()[2], /Kill canceled/);
+  input(enter);
+  input(right);
+  input(left);
+  input(enter);
+  assert.match(overview()[2], /Kill canceled/);
+  input(enter);
+  input(right);
+  assert.equal(input(escape), true);
+  assert.match(overview()[2], /Kill canceled/);
+  assert.equal(manager.tasks[1].killed, undefined);
+  assert.equal(input(escape), true);
+  assert.deepEqual(overview(), []);
+});
+
+test("completion during confirmation never redirects Enter to a replacement child", async t => {
+  const { manager, click, input, submit, overview } = setup(t);
+  const first = submit("first");
+  submit("next");
+  manager.tasks[0].toolCalls = 1;
+  click("0:00");
+  overview();
+  for (const key of [f2, enter, enter, right]) assert.equal(input(key), true);
+  assert.match(overview(142)[3], /1 tool call +Kill #1 now\?/);
+  first.resolve();
+  await first.result;
+  assert.equal(input(enter), true, "consume stale confirmation before repaint");
+  const lines = overview();
+  assert.match(lines[2], /#1 wrapped up  ·  1 tool call  ·  #2 started/);
+  assert.match(lines.join("\n"), /Wrapped up  1 tool call\b/);
+  assert.doesNotMatch(lines.join("\n"), /Kill #/);
+  assert.equal(manager.tasks[1].wrapRequested, undefined);
+  assert.equal(input(enter), false);
+});
+
+test("dialog input and typing do not trigger actions; tiny widths stay within bounds", t => {
+  const { tui, manager, submit, click, overview, input, target, prompt } = setup(t);
+  submit("界🔎".repeat(20));
+  click("0:00");
+  const action = target("[ Ask to wrap up ]");
+  input(f2);
+  tui.hasOverlay = () => true;
+  for (const key of [f2, enter, down, escape]) assert.equal(input(key), false);
+  assert.notEqual(action("press"), true);
+  tui.hasOverlay = () => false;
+  prompt.isShowingAutocomplete = () => true;
+  assert.equal(input(f2), false);
+  prompt.isShowingAutocomplete = () => false;
+  input(f2);
+  assert.equal(input("x"), false);
+  assert.equal(input(enter), false);
+  assert.equal(manager.tasks[0].wrapRequested, undefined);
+  input(f2);
+  for (let i = 0; i < 3; i++) {
+    for (const w of [1, 2, 4, 8, 12, 16, 22, 34, 46, 57, 90, 142]) {
+      const lines = overview(w);
+      assert.ok(lines.length <= tui.terminal.rows / 2);
+      assert.ok(lines.every(line => visibleWidth(line) <= w));
+    }
+    if (i < 2) input(enter);
+  }
+  input(right);
+  assert.equal(input("\x1b[13;1:2u"), true);
+  assert.equal(manager.tasks[0].killed, undefined);
+  assert.equal(input(enter), true);
+  assert.equal(manager.tasks[0].killed, true);
 });
 
 test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {

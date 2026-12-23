@@ -22,14 +22,43 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
+  const wrapUp = { customType: "pi-child-wrap-up", display: false,
+    content: "Wrap up now. Do not start any new work or call more tools. Report progress, results and blockers immediately." };
+  let requested = false;
+  let run: ExtensionContext | undefined;
+  const ready = Promise.withResolvers<void>();
+  function control(message: unknown) {
+    if (message === "pi-child-wrap-up" && !requested) {
+      requested = true;
+      // Custom steering bypasses input handlers. Omit triggerTurn: never start an idle run.
+      if (run && !run.isIdle()) pi.sendMessage(wrapUp, { deliverAs: "steer" });
+    }
+    if (message === "pi-child-run" || requested) ready.resolve();
+  }
+  pi.on("session_start", async () => {
+    if (!process.connected) return;
+    process.on("message", control);
+    process.once("disconnect", ready.resolve);
+    process.send?.("pi-child-ready", error => { if (error) ready.resolve(); });
+    await ready.promise;
+    process.off("disconnect", ready.resolve);
+    process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
+  });
+  pi.on("session_shutdown", () => { process.off("message", control); });
+  pi.on("before_agent_start", (_, ctx) => {
+    if (run) return;
+    run = ctx;
+    if (requested) return { message: wrapUp };
+  });
+
+  const report = (type: string, id?: string, label?: string) => {
+    if (process.connected) process.send?.({ type: "pi-child-activity", event: { type, id, label } }, () => {});
+  };
   if (process.env.PI_CHILD_MONITOR === "1") {
     const retryMs = Number(process.env.PI_CHILD_RETRY_MS);
     let timer: NodeJS.Timeout | undefined;
     let toolStarted = false;
     let retiring = false;
-    const report = (type: string, id?: string, label?: string) => {
-      if (process.connected) process.send?.({ type: "pi-child-activity", event: { type, id, label } }, () => {});
-    };
     // Make the decision here, never from a silent transcript or the parent's
     // (possibly delayed) view of IPC. Fence late calls before authorizing replay.
     pi.on("turn_start", () => {
@@ -57,6 +86,9 @@ export default function guard(pi: ExtensionAPI) {
     });
     pi.on("tool_execution_end", event => report("tool-end", event.toolCallId));
     pi.on("agent_settled", () => { clearTimeout(timer); });
+  } else {
+    // Count calls even with stall detection disabled, without reporting any arguments.
+    pi.on("tool_execution_start", event => report("tool", event.toolCallId));
   }
   // Use the worker's effective window and Pi's estimate, including trailing tool
   // results. A null estimate after compaction clears the pre-compaction reading.

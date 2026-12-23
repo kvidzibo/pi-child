@@ -6,8 +6,12 @@ import { StallMonitor, type Activity } from "./stalls.ts";
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
+export interface ChildControls {
+  wrapUp: AbortSignal;
+  toolStarted(): void;
+}
 type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void,
-  recordContext: (usage: unknown) => void, monitor?: StallMonitor) => Promise<T>;
+  recordContext: (usage: unknown) => void, monitor: StallMonitor | undefined, controls: ChildControls) => Promise<T>;
 
 type ChildContext = { tokens: number; contextWindow: number };
 
@@ -27,10 +31,15 @@ interface Task<T> {
   finishedAt?: number;
   tokens?: number;
   context?: ChildContext;
+  toolCalls?: number;
+  wrapRequested?: boolean;
+  killed?: boolean;
   accounting?: Promise<void>;
   activity?: Activity;
   monitor?: StallMonitor;
   controller?: AbortController;
+  wrapUp?: AbortController;
+  execution?: AbortSignal;
   result?: Promise<Outcome<T>>;
 }
 
@@ -78,8 +87,9 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, context }) => ({
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, context, toolCalls, wrapRequested, killed }) => ({
         taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
+        ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
         ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
       })),
     };
@@ -93,12 +103,15 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, name, state, elapsed, tokens, context } of snapshot?.tasks ?? []) {
+      for (const { taskId, name, state, elapsed, tokens, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
           context: readContext(context),
+          toolCalls: toolCalls !== undefined && Number.isSafeInteger(toolCalls) && toolCalls >= 0 ? toolCalls : undefined,
+          wrapRequested: wrapRequested === true,
+          killed: state === "failed" && killed === true,
         });
       }
     }
@@ -118,6 +131,25 @@ export class Manager<T = unknown> {
     this.launches = 0;
     this.tasks = this.tasks.filter(task => task.result);
     this.update();
+  }
+
+  requestWrapUp(taskId: number) {
+    const task = this.tasks.find(t => t.taskId === taskId);
+    if (!task?.wrapUp || task.execution?.aborted || task.wrapRequested) return false;
+    task.wrapRequested = true;
+    task.wrapUp.abort();
+    this.update();
+    return true;
+  }
+
+  kill(taskId: number) {
+    const task = this.tasks.find(t => t.taskId === taskId);
+    if (!task?.controller || task.execution?.aborted || !task.wrapRequested) return false;
+    task.killed = true;
+    // Leave the result for the parent's regular delivery path, unlike cancelTask().
+    task.controller.abort(new Error("Killed by user."));
+    this.update();
+    return true;
   }
 
   abort(reason: string) {
@@ -216,7 +248,8 @@ export class Manager<T = unknown> {
     const { taskId } = task;
     let cleanup: Disposable | undefined;
     try {
-      await new Promise<void>((resolve, reject) => {
+      const wrapUp = new AbortController();
+      const execution = await new Promise<AbortSignal>((resolve, reject) => {
         const cancel = () => {
           this.pending.delete(start);
           reject(signal.reason);
@@ -225,15 +258,17 @@ export class Manager<T = unknown> {
           signal.removeEventListener("abort", cancel);
           task.state = "running";
           task.startedAt = performance.now();
-          resolve();
+          task.toolCalls = 0;
+          task.wrapUp = wrapUp;
+          task.execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+          resolve(task.execution);
         };
         signal.addEventListener("abort", cancel, { once: true });
         this.pending.add(start);
         this.drain();
         this.update();
       });
-      signal.throwIfAborted();
-      const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+      execution.throwIfAborted();
       if (stalls.enabled) {
         task.monitor = new StallMonitor(stalls, task.startedAt!, timeoutMinutes, (activity, pending) => {
           task.activity = activity;
@@ -250,7 +285,13 @@ export class Manager<T = unknown> {
       }, usage => {
         task.context = readContext(usage);
         this.update();
-      }, task.monitor);
+      }, task.monitor, {
+        wrapUp: wrapUp.signal,
+        toolStarted: () => {
+          task.toolCalls!++;
+          this.update();
+        },
+      });
       execution.throwIfAborted();
       task.state = "completed";
       return { taskId, value };
@@ -259,13 +300,15 @@ export class Manager<T = unknown> {
       if (error instanceof DOMException && error.name === "TimeoutError" && task.activity) {
         message += ` (last activity: ${task.activity.label}; ${task.monitor?.completed} tools completed)`;
       }
-      return { taskId, error: message, cancelled: signal.aborted };
+      return { taskId, error: message, cancelled: signal.aborted && !task.killed };
     } finally {
       cleanup?.[Symbol.dispose]();
       task.monitor?.stop();
       delete task.monitor;
       delete task.activity;
       delete task.controller;
+      delete task.execution;
+      delete task.wrapUp;
       this.wake();
       if (task.state !== "queued") {
         task.finishedAt = performance.now();

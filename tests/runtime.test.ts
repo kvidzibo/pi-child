@@ -9,7 +9,8 @@ import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { sessionTokens } from "../src/runner.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { runChild, sessionTokens } from "../src/runner.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
 
 function messageText(content: any): string {
@@ -584,6 +585,64 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   }
   return { agent, parent, work, requests, provider, print };
 }
+
+test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {
+  let wrapUp = new AbortController();
+  let calls = 0;
+  const { agent, work, requests, provider } = await delegationFixture(t, (res, model) => {
+    if (requests.length !== 1 || wrapUp.signal.aborted) return false;
+    wrapUp.abort();
+    complete(res, model, "", ["read", "missing_tool", "read"].map((name, index) => ({
+      id: `call_${index}`, index, type: "function", function: { name, arguments: JSON.stringify({ path: "file.txt" }) },
+    })));
+    return true;
+  });
+  const oldAgent = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(() => {
+    if (oldAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgent;
+  });
+  const route = provider("models", "worker");
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: route } }));
+  await writeFile(join(work, "file.txt"), "fixture");
+  const ctx = { hasUI: false, sessionManager: { getSessionId: () => "controls" },
+    modelRegistry: { getProviderAuth: async () => undefined } } as unknown as ExtensionContext;
+  function run(requiresProvider = false) {
+    return runChild({ emit() {} }, ctx, { model: "fixture/worker", provider: "fixture", requiresProvider,
+      api: route.api, baseUrl: route.baseUrl, thinking: "off" }, "do work", work, t.signal, () => {}, () => {}, undefined,
+      { wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
+  }
+  function steering(index: number) {
+    return requests[index].messages.filter(m => messageText(m.content).includes("Wrap up now"));
+  }
+  wrapUp.abort();
+  await assert.rejects(run(true), /must keep the provider extension/);
+  assert.equal(requests.length, 0);
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 1);
+  assert.equal(steering(0).length, 1);
+  assert.equal(calls, 0);
+
+  requests.length = 0;
+  wrapUp = new AbortController();
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
+  assert.equal(steering(0).length, 0);
+  assert.equal(steering(1).length, 1);
+  assert.equal(calls, 3);
+
+  // Losing IPC during startup must not kill or keep the worker alive.
+  await writeFile(join(agent, "extensions", "disconnect.ts"), `export default function (pi) {
+    pi.on("session_start", () => process.disconnect());
+  }`);
+  requests.length = 0;
+  wrapUp = new AbortController();
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
+  assert.equal(steering(1).length, 0);
+  assert.equal(calls, 3);
+});
 
 // Keep delivering deltas well inside the threshold. This tests request duration,
 // not an idle socket or a missing first token. Bound regressions with a late answer.
