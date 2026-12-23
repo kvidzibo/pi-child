@@ -151,7 +151,7 @@ export default function piChild(pi: ExtensionAPI) {
   // /tree may start while an earlier extension is still handling agent_settled.
   pi.on("session_before_tree", async (_, ctx) => {
     if (settling) await settling;
-    else if (manager && manager.completed + manager.failed !== savedCount) await finish(false, ctx);
+    else if (manager && (manager.outstanding || manager.completed + manager.failed !== savedCount)) await finish(false, ctx);
   });
   pi.on("session_tree", (_event, ctx) => restoreStats(ctx));
 
