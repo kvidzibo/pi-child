@@ -117,3 +117,16 @@ npm test
 
 The integration test uses real Pi RPC and print processes with an isolated agent
 directory and local HTTP model fixture. It does not need credentials.
+
+## Publishing
+
+Pushes to `main` run the Node 22 and 24 test matrix, then publish
+`@kvidzibo/pi-child` with npm provenance if the version is new. Registry errors
+stop the release. To release a new version, bump `package.json` and
+`package-lock.json` together in a PR. No Git tag or npm token secret is needed.
+
+One-time setup: publish the initial version on npm, then configure
+[npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) for GitHub
+Actions in the package settings. Use owner `kvidzibo`, repository `pi-child`,
+workflow `publish.yml`, no environment, and allow direct `npm publish`.
+Merge the next version bump within npm's two-day validation window.
