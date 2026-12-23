@@ -19,6 +19,10 @@ export function duration(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function compactTokens(tokens: number) {
+  return tokens < 1000 ? String(tokens) : Number((tokens / 1000).toFixed(1)) + "k";
+}
+
 export function overview(ui: ExtensionUIContext, manager: Manager) {
   let open = false;
   ui.setWidget(key, tui => {
@@ -114,7 +118,13 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           const elapsed = ms === undefined ? "" : duration(ms).padStart(timeWidth);
           const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
             task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
+          const { context } = task;
           const stats = [elapsed, tokens].filter(Boolean);
+          if (context) {
+            const { tokens: used, contextWindow } = context;
+            const percent = Math.round(100 * used / contextWindow);
+            stats.push(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`);
+          }
           const usage = separator + stats.join(separator);
           if (stats.length && statusWidth + usage.length <= contentWidth) {
             lines.push(inset + truncateToWidth(id, statusWidth, "", true) + theme.fg("muted", usage));

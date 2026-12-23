@@ -107,9 +107,9 @@ footer keeps the last child’s runtime. The indicator, total, task ID and timer
 use the theme’s accent while running, then switch to the success or error colour
 for the last child to finish. Completed and failed counts accumulate across
 messages. After a run with children settles, Pi Child saves the totals,
-finished prompts, runtimes and token counts in the parent session, outside the model’s
-context. `/reload` and `/resume` restore the current branch’s statistics and
-continue task numbering. `/new` starts fresh.
+finished prompts, runtimes, token counts and final context readings in the
+parent session, outside the model’s context. `/reload` and `/resume` restore
+the current branch’s statistics and continue task numbering. `/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time and each count. Select a row with ↑/↓ and use ←/→ to
@@ -123,14 +123,19 @@ In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
 requests. Running and queued children appear first, followed by completed and
 failed children. Each child’s ID and status appear above its full prompt.
-Elapsed time appears beside the status once the child starts, followed by the
-token count when available after completion. In narrow terminals, usage moves
+Elapsed time appears once the child starts. In narrow terminals, usage moves
 to the next line. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel, and click the
 status again or press Esc to close.
 
-Token counts include input, output, cache reads and cache writes across the
-child’s session, as in Pi’s `/session`.
+- **Context** (e.g. `ctx 18k/128k (14%)`) shows Pi’s estimate of how much of
+  the child’s context window is in use. It updates after each turn and stays
+  visible when the child finishes. After compaction, it disappears until Pi
+  can estimate usage again.
+- **Tokens** appear after completion when available. This cumulative count
+  includes input, output, cache reads and cache writes across the child’s
+  session, as in Pi’s `/session`.
+
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
 In Kitty with true color and graphics enabled, the footer uses a three-dot icon,

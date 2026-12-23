@@ -33,7 +33,9 @@ function complete(res: ServerResponse, model: string, answer: string, calls: obj
   send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: answer }) });
   send({}, calls.length ? "tool_calls" : "stop");
   if (model === "worker") {
-    res.write('data: {"choices":[],"usage":{"prompt_tokens":4000,"completion_tokens":206,"total_tokens":4206}}\n\n');
+    const prompt = calls.length ? 4000 : 5000;
+    const usage = { prompt_tokens: prompt, completion_tokens: 206, total_tokens: prompt + 206 };
+    res.write("data: " + JSON.stringify({ choices: [], usage }) + "\n\n");
   }
   res.end("data: [DONE]\n\n");
 }
@@ -199,7 +201,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.ok(address && typeof address === "object");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: {
     api: "openai-completions", baseUrl: "http://127.0.0.1:" + address.port + "/v1", apiKey: "test",
-    compat: { supportsReasoningEffort: true }, models: [{ id: "parent" }, { id: "worker", reasoning: true }],
+    compat: { supportsReasoningEffort: true }, models: [{ id: "parent" }, { id: "worker", reasoning: true, contextWindow: 64000 }],
   } } }));
   await writeFile(join(agent, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "parent", defaultTools: ["+codemode"], retry: { enabled: false },
@@ -216,7 +218,7 @@ test("automatic parent activation across sessions, background delegation, worker
   async function command(message: string, answers: (string | null)[] = []) {
     const launches: string[] = [];
     const delivered: string[] = [];
-    let totals: (number | undefined)[] = [];
+    let tasks: { tokens?: number; context?: { tokens: number; contextWindow: number } }[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -250,7 +252,7 @@ test("automatic parent activation across sessions, background delegation, worker
         launches.push(child[0]);
       }
       if (event.type === "entry_appended" && event.entry.customType === "pi-child-stats") {
-        totals = event.entry.data.tasks.map((task: any) => task.tokens);
+        tasks = event.entry.data.tasks;
       }
       if (event.type === "entry_appended" && event.entry.type === "custom_message" && event.entry.customType === "pi-child") {
         delivered.push(messageText(event.entry.content));
@@ -282,7 +284,7 @@ test("automatic parent activation across sessions, background delegation, worker
       if (event.type === "agent_settled") break;
     }
     assert.equal(answers.length, 0);
-    return { launches, delivered, totals };
+    return { launches, delivered, tasks };
   }
   function exposed(request: any) {
     return JSON.stringify([request.tools, request.messages.filter((m: any) => m.role === "system")]).includes("pi_child");
@@ -330,7 +332,9 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(firstDelivery, /worker answer/);
   const workers = requests.filter(r => r.model === "worker");
   assert.equal(workers.length, 2);
-  assert.deepEqual(firstRun.totals, [8412], "the saved total counts both worker turns");
+  assert.deepEqual(firstRun.tasks.map(task => task.tokens), [9412], "the saved total counts both worker turns");
+  assert.deepEqual(firstRun.tasks[0].context, { tokens: 5206, contextWindow: 64000 },
+    "the saved context uses the last assistant turn and the worker's context window");
   assert.equal(workers[0].reasoning_effort, "high");
   assert.ok(workers.every(worker => !exposed(worker)), "workers must not receive delegation tools or instructions");
   assert.doesNotMatch(JSON.stringify(workers[0].messages), /parent-only-context/);
@@ -418,8 +422,10 @@ test("automatic parent activation across sessions, background delegation, worker
   const cancelled = await command("abort children");
   await abortWorkerClosed.promise;
   assert.equal(cancelled.launches.length, 3);
-  assert.deepEqual(cancelled.totals, [4206, 4206, undefined],
+  assert.deepEqual(cancelled.tasks.map(task => task.tokens), [5206, 4206, undefined],
     "include the cancelled worker’s first turn and retain the queued child without usage");
+  assert.equal(cancelled.tasks[1].context?.contextWindow, 64000, "retain the last reading from the interrupted worker");
+  assert.equal(cancelled.tasks[2].context, undefined, "a queued child has no context snapshot");
   assert.equal(cancelled.delivered.length, 1);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));

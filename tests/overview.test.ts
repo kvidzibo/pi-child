@@ -247,6 +247,37 @@ test("inline stats align running and completed times without dangling separators
   assert.equal(lines[6], " #1  ✓ completed  ·  0:31  ·  53,183 tokens");
 });
 
+test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {
+  const { manager, click, overview, above } = setup(t);
+  const running = Promise.withResolvers<(usage: unknown) => void>();
+  const finish = Promise.withResolvers<void>();
+  manager.submit("live", undefined, async (_, record, report) => {
+    running.resolve(report);
+    await finish.promise;
+    record(Promise.resolve(53183));
+  });
+  const report = await running.promise;
+  click("0:00");
+  assert.doesNotMatch(overview()[3], /ctx/);
+  report({ tokens: 32000, contextWindow: 128000 });
+  assert.match(overview()[3], /running  ·  0:00  ·  ctx 32k\/128k \(25%\)$/);
+  report({ tokens: null, contextWindow: 128000 });
+  assert.doesNotMatch(overview()[3], /ctx/);
+  report({ tokens: 18200, contextWindow: 128000 });
+  finish.resolve();
+  await manager.collect(true);
+  const snapshot = await manager.snapshot();
+  const final = overview()[3];
+  assert.match(final, /completed  ·  0:00  ·  53,183 tokens  ·  ctx 18\.2k\/128k \(14%\)$/);
+  manager.restore(JSON.parse(JSON.stringify(snapshot)));
+  assert.equal(overview()[3], final);
+  const narrow = above.render(36).map(stripTerminalSequences);
+  assert.ok(narrow.every(line => visibleWidth(line) <= 36));
+  assert.match(narrow.join(" ").replace(/\s+/g, " "), /53,183 tok ctx 18\.2k\/128k \(14%\)/);
+  manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], context: { tokens: 100, contextWindow: 0 } }] });
+  assert.match(overview()[3], /53,183 tokens$/);
+});
+
 test("a short terminal scrolls by rendered line through all prompts", t => {
   const { tui, above, manager, submit, click, overview } = setup(t);
   manager.configure({ ...manager.limits, concurrency: 3 });
