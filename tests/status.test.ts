@@ -33,9 +33,9 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   assert.equal(status(), undefined);
   const gate = Promise.withResolvers<void>();
   manager.submit("check", undefined, () => gate.promise);
-  assert.equal(status(), `∴ Σ 1${gap}0:00${gap}▪▫ 1/2`);
+  assert.equal(status(), `∴ Σ 1${gap}0:00${gap}▪▫`);
   advance(62_900);
-  assert.match(status()!, /^∴ Σ 1\s+1:02\s+▪▫ 1\/2$/);
+  assert.match(status()!, /^∴ Σ 1\s+1:02\s+▪▫$/);
   manager.newRequest();
   advance(100);
   gate.resolve();
@@ -45,7 +45,7 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   manager.newRequest();
   assert.match(status()!, /^∴ Σ 1\s+1:03\s+✔ 1$/);
   manager.submit("second", undefined, async () => { throw new Error("failed"); });
-  assert.match(status()!, /^∴ Σ 2\s+#2 0:00\s+▪▫ 1\/2\s+✔ 1$/);
+  assert.match(status()!, /^∴ Σ 2\s+#2 0:00\s+▪▫\s+✔ 1$/);
   advance(2000);
   await manager.collect(true);
   manager.newRequest();
@@ -69,12 +69,12 @@ test("the timer starts when a queued child gets a slot", async t => {
   const first = Promise.withResolvers<void>();
   const second = Promise.withResolvers<void>();
   manager.submit("first", undefined, () => first.promise);
-  assert.match(status()!, /^∴ 0:00\s+▪ 1\/1$/);
+  assert.match(status()!, /^∴ 0:00\s+▪$/);
   manager.submit("second", undefined, () => second.promise);
   advance(8000);
   first.resolve();
   await manager.tasks[0].result;
-  assert.match(status()!, /^∴ #2 0:00\s+▪ 1\/1\s+✔ 1$/);
+  assert.match(status()!, /^∴ #2 0:00\s+▪\s+✔ 1$/);
   advance(2500);
   second.resolve();
   await manager.collect(true);
@@ -88,7 +88,7 @@ test("the indicator, ID and timer follow the displayed child while total and cap
   manager.submit("first", undefined, async () => { throw new Error("failed"); });
   manager.submit("second", undefined, () => gate.promise);
   await manager.tasks[0].result;
-  assert.match(status()!, /^\[accent\]∴ \[muted\]Σ \[text\]2\s+\[accent\]#2 \[accent\]0:00\s+\[accent\]▪\[dim\]▫ \[text\]1\[dim\]\/2/);
+  assert.match(status()!, /^\[accent\]∴ \[muted\]Σ \[text\]2\s+\[accent\]#2 \[accent\]0:00\s+\[accent\]▪\[dim\]▫\s+\[error\]✘/);
   gate.resolve();
   await manager.tasks[1].result;
   assert.match(status()!, /^\[success\]∴ \[muted\]Σ \[text\]2\s+\[success\]#2 \[success\]0:00\s+\[success\]✔ \[text\]1/);
@@ -107,15 +107,15 @@ test("time follows the oldest running child, then the last to finish", async t =
   manager.submit("second", undefined, () => second.promise);
   manager.submit("third", undefined, () => third.promise);
   advance(3000);
-  assert.match(status()!, /^∴ Σ 3\s+#1 0:05\s+▪▪ 2\/2\s+◕ 1$/);
+  assert.match(status()!, /^∴ Σ 3\s+#1 0:05\s+▪▪\s+◕ 1$/);
 
   first.resolve();
   await manager.tasks[0].result;
-  assert.match(status()!, /^∴ Σ 3\s+#2 0:03\s+▪▪ 2\/2\s+✔ 1$/);
+  assert.match(status()!, /^∴ Σ 3\s+#2 0:03\s+▪▪\s+✔ 1$/);
   advance(1000);
   third.resolve();
   await manager.tasks[2].result;
-  assert.match(status()!, /^∴ Σ 3\s+#2 0:04\s+▪▫ 1\/2\s+✔ 2$/);
+  assert.match(status()!, /^∴ Σ 3\s+#2 0:04\s+▪▫\s+✔ 2$/);
   advance(2000);
   second.reject(new Error("failed"));
   await manager.collect(true);
@@ -141,13 +141,13 @@ test("compact layout separates elapsed, total and capacity and drops idle capaci
   const gate = Promise.withResolvers<void>();
   for (let i = 0; i < 3; i++) manager.submit("active", undefined, () => gate.promise);
   advance(30_000);
-  assert.equal(status(), `∴ 0:30${gap}Σ 7${gap}▪▪▪▫▫▫ 3/6`);
+  assert.equal(status(), `∴ 0:30${gap}Σ 7${gap}▪▪▪▫▫▫`);
   gate.resolve();
   await manager.collect(true);
   assert.equal(status(), `∴ 0:30${gap}Σ 7`);
 });
 
-test("live limit changes cap the meter but preserve the true running ratio", async t => {
+test("short capacity stays square-only and long preserves the exact ratio when limits change", async t => {
   const { manager, bar, status } = setup(t);
   bar.setBar(defaultBar.map(item => item.id === "running" ? item : { ...item, format: "off" }));
   const gate = Promise.withResolvers<void>();
@@ -155,15 +155,19 @@ test("live limit changes cap the meter but preserve the true running ratio", asy
   manager.submit("second", undefined, () => gate.promise);
   const limit = (concurrency: number) => manager.configure({ ...manager.limits, concurrency });
   limit(1);
-  assert.equal(status(), "▪ 2/1");
+  assert.equal(status(), "▪");
   limit(12);
-  assert.equal(status(), `▪▪${"▫".repeat(10)} 2/12`);
-  limit(13);
-  assert.equal(status(), "2/13");
+  assert.equal(status(), "▪▪" + "▫".repeat(10));
+  limit(24);
+  assert.equal(status(), "▪" + "▫".repeat(11));
   limit(Number.MAX_SAFE_INTEGER);
-  assert.equal(status(), "2/9007199254740991");
+  assert.equal(status(), "▪" + "▫".repeat(11));
+  bar.setBar([{ id: "running", format: "long" }]);
+  assert.equal(status(), "2/9007199254740991 running");
+  limit(1);
+  assert.equal(status(), "▪ 2/1 running");
   limit(3);
-  assert.equal(status(), "▪▪▫ 2/3");
+  assert.equal(status(), "▪▪▫ 2/3 running");
   bar.setBar(defaultBar.map(item => item.id === "running" ? { ...item, format: "off" } : item));
   assert.equal(status(), `∴ Σ 2${gap}#1 0:00`);
   gate.resolve();

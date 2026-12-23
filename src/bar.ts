@@ -39,8 +39,9 @@ export function formatItem({ id, format }: BarItem, value: string): string {
   }
 }
 
-const samples = { indicator: "∴", total: "Σ 7", taskId: "#4", elapsed: "1:11", running: "▪▪▪ 3/3", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1" };
+const samples = { indicator: "∴", total: "Σ 7", taskId: "#4", elapsed: "1:11", running: "▪▪▪", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1" };
 
 export function example(id: BarId, format: BarItem["format"]) {
-  return formatItem({ id, format }, samples[id]) || "—";
+  const value = id === "running" && format === "long" ? "▪▪▪ 3/3" : samples[id];
+  return formatItem({ id, format }, value) || "—";
 }

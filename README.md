@@ -96,13 +96,14 @@ and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
 The footer stays hidden until the first child starts. For example,
-`∴ Σ 8  #5 1:23  ▪▪▪ 3/3  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
+`∴ Σ 8  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
 session branch: three running at a limit of three, one queued, three completed
 and one failed or cancelled. Zero counts are hidden.
 
-While children run, each filled square represents an occupied slot and each
-outline an available one. For example, `▪▪▪▫▫▫ 3/6` means three of six slots
-are in use. Limits above 12 show only the ratio to keep the footer compact.
+In **Running → Short**, `▪▪▪▫▫▫` means three of six slots are occupied. Each
+square represents one slot up to a limit of 12. For larger limits, 12 squares
+show the proportion in use. **Long** adds the exact ratio (`▪▪▪▫▫▫ 3/6 running`)
+or shows just the labeled ratio above 12. Both hide when no children are running.
 
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the

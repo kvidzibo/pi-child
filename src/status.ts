@@ -7,6 +7,19 @@ import type { Manager } from "./manager.ts";
 // Pi sorts status keys lexically. Keep this after pi-context.
 const key = "pi-workers";
 
+function capacity(theme: ExtensionUIContext["theme"], running: number, limit: number, long: boolean) {
+  const width = Math.min(limit, 12);
+  const ratio = long ? theme.fg("text", String(running)) + theme.fg("dim", "/" + limit) : "";
+  if (long && limit > width) return ratio;
+
+  // Scale large limits without showing an empty or full meter for partial use.
+  // A limit lowered below the current running count also counts as full.
+  const occupied = running >= limit ? width
+    : Math.max(1, Math.min(width - 1, Math.round(running / limit * width)));
+  const meter = theme.fg("accent", "▪".repeat(occupied)) + theme.fg("dim", "▫".repeat(width - occupied));
+  return long ? meter + " " + ratio : meter;
+}
+
 export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem[] = defaultBar) {
   let timer: NodeJS.Timeout | undefined;
   const icons = footerIcons(ui);
@@ -45,17 +58,6 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
       values.elapsed = theme.fg(taskColor, duration(elapsed));
     }
-    if (running) {
-      const limit = manager.limits.concurrency;
-      const ratio = theme.fg("text", String(running)) + theme.fg("dim", "/" + limit);
-      // Keep the meter one cell per slot. Limits can be arbitrarily large
-      // or lowered below the number of children already running.
-      const occupied = Math.min(running, limit);
-      const meter = limit <= 12
-        ? theme.fg("accent", "▪".repeat(occupied)) + theme.fg("dim", "▫".repeat(limit - occupied)) + " "
-        : "";
-      values.running = meter + ratio;
-    }
     if (queued) values.queued = stat("warning", "◕", queued);
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
@@ -63,8 +65,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     let text = "";
     let previous: BarId | undefined;
     for (const item of layout) {
-      const value = values[item.id];
-      if (!value || item.format === "off") continue;
+      if (item.format === "off") continue;
+      const value = item.id === "running" && running
+        ? capacity(theme, running, manager.limits.concurrency, item.format === "long")
+        : values[item.id];
+      if (!value) continue;
       // Group the total with the indicator and the ID with the timer. Pi collapses ASCII spaces.
       const compact = (previous === "indicator" && (item.id === "total" || item.id === "taskId" || item.id === "elapsed")) ||
         (previous === "taskId" && item.id === "elapsed");
