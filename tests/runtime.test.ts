@@ -140,19 +140,20 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     return JSON.stringify([request.tools, request.messages.filter((m: any) => m.role === "system")]).includes("pi_child");
   }
 
-  function assertLimits(request: any, concurrency: number, launches: number) {
+  function assertLimits(request: any, concurrency: number, launches: number, timeoutMinutes: number) {
     const tool = request.tools.find((t: any) => t.function.name === "pi_child");
     assert.ok(tool.function.description.includes(`Max concurrent children: ${concurrency}.`));
     assert.ok(tool.function.description.includes(`Max launches per user request: ${launches}.`));
+    assert.ok(tool.function.description.includes(`Execution timeout per child: ${timeoutMinutes} min (excludes queue time).`));
   }
 
   await command("before");
   assert.equal(exposed(requests.at(-1)), false);
   await command("/pi-child", ["Model", "fixture/worker", "high", "Max launches", "1", "Enable"]);
   const saved = JSON.parse(await readFile(join(agent, "pi-child.json"), "utf8"));
-  assert.deepEqual(saved, { model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1 });
+  assert.deepEqual(saved, { model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1, timeoutMinutes: 10 });
   const [first] = await command("delegate parent-only-context");
-  assertLimits(requests[1], 3, 1);
+  assertLimits(requests[1], 3, 1, 10);
   assert.equal(rejected, true);
   assert.match(JSON.stringify(requests.at(-1).messages), /delegate from transformed follow-up/);
   const workers = requests.filter(r => r.model === "worker");
@@ -195,9 +196,14 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   await command("fresh");
   assert.equal(exposed(requests.at(-1)), false);
   await command("/pi-child", ["Enable"]);
-  await command("/pi-child", ["Max launches", "2", null]);
+  await command("/pi-child", ["Child timeout", "25", null]);
+  await command("updated timeout");
+  assertLimits(requests.at(-1), 3, 1, 25);
+  await command("/pi-child", ["Disable"]);
+  await command("/pi-child", ["Enable"]);
+  await command("/pi-child", ["Child timeout", "35792", "Max launches", "2", null]);
   const results = await command("parallel checks");
-  assertLimits(requests.at(-1), 3, 2);
+  assertLimits(requests.at(-1), 3, 2, 25);
   const parents = await readdir(root);
   assert.equal(parents.length, 2);
   const secondDir = join(root, parents.find(name => name !== "parent.test")!);
@@ -212,7 +218,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   }
   await command("/pi-child", ["Max concurrent", "1", null]);
   await command("empty child");
-  assertLimits(requests.at(-1), 1, 2);
+  assertLimits(requests.at(-1), 1, 2, 25);
   const failure = JSON.stringify(requests.at(-1).messages.at(-1));
   assert.match(failure, /Child returned no answer/);
   assert.doesNotMatch(failure, /No project session found/);

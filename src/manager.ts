@@ -1,22 +1,23 @@
 import type { Settings } from "./config.ts";
 
+type Limits = Pick<Settings, "concurrency" | "launches">;
 type State = "queued" | "running" | "completed" | "failed";
 interface Task { name: string; state: State }
 
 export class Manager {
-  limits: Settings;
+  limits: Limits;
   tasks: Task[] = [];
   private running = 0;
   private pending = new Set<() => void>();
   private lifetime = new AbortController();
   private update: () => void;
 
-  constructor(limits: Settings, update: () => void) {
+  constructor(limits: Limits, update: () => void) {
     this.limits = limits;
     this.update = update;
   }
 
-  configure(limits: Settings) {
+  configure(limits: Limits) {
     this.limits = limits;
     this.drain();
     this.update();

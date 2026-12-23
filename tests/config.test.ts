@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { initTheme, ModelSelectorComponent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { available, refresh } from "../src/catalog.ts";
-import { configured, defaults, menu } from "../src/config.ts";
+import { configured, defaults, loadSettings, menu } from "../src/config.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agent: string;
@@ -17,6 +17,13 @@ after(async () => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
   await rm(agent, { recursive: true, force: true });
+});
+
+test("missing, invalid and overflowing timeouts retain the ten-minute default", async () => {
+  for (const timeoutMinutes of [undefined, 0, -1, 1.5, "5", 35_792]) {
+    await writeFile(join(agent, "pi-child.json"), JSON.stringify({ timeoutMinutes }));
+    assert.equal((await loadSettings()).timeoutMinutes, 10);
+  }
 });
 
 test("launch command keeps invalid drafts for correction and cancels without saving", async () => {
