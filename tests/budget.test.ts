@@ -26,7 +26,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   let aliasTarget = "X";
   let delayed = Promise.withResolvers<void>();
   let delayText: string | undefined;
-  const rewriting = Promise.withResolvers<void>();
+  let rewriting = Promise.withResolvers<void>();
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
@@ -251,7 +251,8 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       assert.equal(await older, "queued");
       await enqueueAutomation("alias for X", "X");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["delayed", 2], ["X", 2]]);
+    // Both user markers saw empty; Pi doesn't say which one filled it.
+    assert.deepEqual(deliveries, [["start", 1], ["delayed", 1], ["X", 1]]);
   });
 
   await t.test("a delayed input can queue behind later automation", async () => {
@@ -278,6 +279,37 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       assert.equal(await alias, "queued");
     });
     assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+  });
+
+  await t.test("a refill after clearQueue is not proof of a pending handled user", async () => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    await run(async () => {
+      assert.equal(await session.followUp("X"), "handled");
+      await session.followUp("P");
+      const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      assert.deepEqual(session.clearQueue().followUp, ["P"]);
+      delayed.resolve();
+      assert.equal(await alias, "queued");
+      await session.followUp("Q");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["Q", 1]]);
+  });
+
+  await t.test("a rewritten steer can consume the text match of a still-pending follow-up", async t => {
+    let turn = 0;
+    t.after(automation.on("turn_end", async () => {
+      if (++turn === 1) {
+        assert.equal(await session.steer("X"), "handled");
+        await session.followUp("rewritten");
+        await session.steer("original");
+      } else if (turn === 2) {
+        await enqueueAutomation("alias for X", "X", "steer");
+      }
+    }));
+    await run(async () => {});
+    assert.deepEqual(deliveries, [["start", 1], ["rewritten", 2], ["X", 2], ["rewritten", 2]]);
   });
 
   for (const automate of [false, true]) {
@@ -456,7 +488,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
   // At B, a withdrawn "continue" and a delayed one still waiting behind
-  // automated B are indistinguishable. The first delivery is genuine either way.
+  // automated B are indistinguishable. Neither submission was observed alone.
   handleAutomation = false;
   for (aliasTarget of ["X", "B"]) {
     delayed = Promise.withResolvers<void>();
@@ -473,7 +505,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       delayed.resolve();
       await older;
     });
-    assert.deepEqual(deliveries, [["start", 1], ["continue", 2], ["B", 2], [aliasTarget === "B" ? "continue" : "X", 2]]);
+    assert.deepEqual(deliveries, [["start", 1], ["continue", 1], ["B", 1], [aliasTarget === "B" ? "continue" : "X", 1]]);
   }
   aliasTarget = "X";
 

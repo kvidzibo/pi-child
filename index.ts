@@ -33,7 +33,7 @@ export default function piChild(pi: ExtensionAPI) {
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
   let initialTurn: "prompt" | "steering" | undefined;
-  type QueuedInput = { text: string; user: boolean; queued?: boolean; waitsFor?: number; ambiguous?: boolean };
+  type QueuedInput = { text: string; user: boolean; queuedAt?: number; waitsFor?: number; ambiguous?: boolean };
   let queueStep = 0;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
@@ -218,10 +218,11 @@ export default function piChild(pi: ExtensionAPI) {
         // An empty queue proves withdrawal only for inputs known to have
         // queued. Others could still be in a later extension's async hook.
         queueStep++;
-        if (steer[0]?.queued) steer.shift();
-        if (followUp[0]?.queued) followUp.shift();
+        if (steer[0]?.queuedAt !== undefined) steer.shift();
+        if (followUp[0]?.queuedAt !== undefined) followUp.shift();
       } else if (steer.length + followUp.length === 1) {
-        (steer[0] ?? followUp[0]).queued = true;
+        // Only a sole marker can explain the transition to nonempty.
+        (steer[0] ?? followUp[0]).queuedAt = queueStep;
       }
       // A follow-up must wait behind an already queued message. A steer
       // can jump the queue if that pending message was a follow-up.
@@ -267,19 +268,20 @@ export default function piChild(pi: ExtensionAPI) {
     const step = queueStep++;
     // When the hooks overlap, a matching user could have arrived before
     // the automation. Don't credit its marker again on an identical delivery.
-    if (end === automation && !pending[end].queued) {
+    if (end === automation && pending[end].queuedAt === undefined) {
       const overlap = pending.find((item, i) => i > end && item.user && item.text === text && item.waitsFor !== step);
       if (overlap) overlap.ambiguous = true;
     }
-    if (end !== match || !pending[end].user || pending[end].ambiguous) return;
-    // A message still pending at delivery doesn't establish order: even
-    // with only two inputs, a delayed hook can queue the earlier one last.
-    // If both inputs saw the same pending message, it could have been
-    // withdrawn while the automation was still in a hook. An empty queue
-    // after delivery also leaves that explanation open.
-    const ahead = pending[end].waitsFor !== step && ctx.hasPendingMessages();
-    const ambiguous = pending.some(item => !item.user && (!ahead || item.text === text || item.waitsFor !== step));
-    if (ambiguous) return;
+    const candidate = pending[end];
+    if (end !== match || !candidate.user || candidate.ambiguous) return;
+    if (automation !== -1) {
+      // A refill can hide clearQueue, and hooks can finish out of order.
+      // Require positive evidence for this user, not just a nonempty queue:
+      // it was the sole input observed queued before the automation, with
+      // no intervening delivery or observed drain.
+      if (candidate.queuedAt !== step || candidate.waitsFor === step || !ctx.hasPendingMessages()) return;
+      if (pending.some(item => !item.user && (item.text === text || item.waitsFor !== step))) return;
+    }
     manager.newRequest();
   });
   pi.on("agent_start", (_event, ctx) => {
