@@ -1,5 +1,5 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { duration, overview, timerMark } from "./overview.ts";
+import { duration, overview, statusMark } from "./overview.ts";
 import { footerIcons } from "./footer-icon.ts";
 import type { Manager } from "./manager.ts";
 
@@ -54,10 +54,10 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       const id = running + queued + completed + failed > 1 ? `#${timed.taskId} ` : "";
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
       const time = theme.fg("muted", id + duration(elapsed));
-      parts.push(timerMark + time + timerMark);
+      parts.push(time);
     }
     // Pi collapses repeated ASCII spaces in the footer.
-    ui.setStatus(key, parts.join("\u00a0\u00a0"));
+    ui.setStatus(key, statusMark + parts.join("\u00a0\u00a0") + statusMark);
   }
   paint();
   return {

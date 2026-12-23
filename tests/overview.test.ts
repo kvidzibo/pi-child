@@ -84,14 +84,14 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
   }
   t.after(clear);
 
-  function click(label: string, offset = 0, type: "click" | "press" = "click") {
-    const lines = bottom.render(width).map(stripTerminalSequences);
+  function click(label: string, offset = 0, type: "click" | "press" = "click", columns = width) {
+    const lines = bottom.render(columns).map(stripTerminalSequences);
     const y = lines.findIndex(line => line.includes(label));
     assert.notEqual(y, -1, `footer should display ${label}`);
     const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(label))) + offset;
     return bottom.handleMouse({
       type, button: "left", x, y, screenX: x, screenY: y + 20,
-      width, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
+      width: columns, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
     });
   }
   return {
@@ -110,7 +110,45 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
   };
 }
 
-test("the widget is installed above the editor while closed; only the timer (including its ID) toggles it", t => {
+test("every Pi Child status cell toggles the overview, but adjacent spaces do not", async t => {
+  const { submit, click, overview, statuses } = setup(t);
+  const start = visibleWidth(before) + 1;
+  function checkStatus() {
+    const end = start + visibleWidth(statuses.get("pi-workers")!);
+    assert.notEqual(click(before, start - 1)?.handled, true);
+    assert.notEqual(click(before, end)?.handled, true);
+    for (let x = start; x < end; x++) {
+      assert.equal(click(before, x, "press")?.handled, true);
+      assert.deepEqual(overview(), []);
+      assert.equal(click(before, x)?.handled, true);
+      assert.ok(overview().length);
+      click(before, x);
+      assert.deepEqual(overview(), []);
+    }
+  }
+  checkStatus();
+  const done = submit("done");
+  done.resolve();
+  await done.result;
+  const failed = submit("failed");
+  failed.reject(new Error("failed"));
+  await failed.result;
+  checkStatus();
+  submit("running");
+  submit("queued");
+  checkStatus();
+});
+
+test("a clipped status remains clickable up to the footer ellipsis", t => {
+  const { submit, click, overview } = setup(t);
+  submit("running");
+  const columns = visibleWidth(before) + 1 + 5 + 3;
+  assert.notEqual(click(before, columns - 3, "click", columns)?.handled, true);
+  assert.equal(click(before, columns - 4, "click", columns)?.handled, true);
+  assert.match(overview().join("\n"), /running/);
+});
+
+test("the widget opens above the editor from the timer or its ID, not neighboring statuses", t => {
   const { above, below, overview, submit, click } = setup(t);
   assert.equal(above.children.length, 1);
   assert.equal(below.children.length, 0);

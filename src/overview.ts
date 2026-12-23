@@ -2,8 +2,8 @@ import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-cod
 import { Container, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
 
-// Zero-width delimiters identify our timer even beside identical status text.
-export const timerMark = "\u2062";
+// Zero-width delimiters identify our status even beside identical status text.
+export const statusMark = "\u2062";
 const key = "pi-child-overview";
 
 export function cleanPrompt(text: string) {
@@ -30,10 +30,12 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
       if ((event.type === "press" || event.type === "click") && event.button === "left"
           && bottom.children[0] instanceof FooterComponent) {
         const line = bottom.render(event.width)[event.y];
-        const [before, time, after] = line?.split(timerMark) ?? [];
-        if (time && after !== undefined) {
+        const [before, status, after] = line?.split(statusMark) ?? [];
+        if (status) {
           const start = visibleWidth(before);
-          if (event.x >= start && event.x < start + visibleWidth(time)) {
+          // If Pi clipped our closing mark, exclude the footer’s trailing "...".
+          const end = start + visibleWidth(status) - (after === undefined ? 3 : 0);
+          if (event.x >= start && event.x < end) {
             // Claim the press so fullscreen text selection cannot swallow a rapid second click.
             if (event.type === "press") return { handled: true };
             offset = 0;
