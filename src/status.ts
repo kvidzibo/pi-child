@@ -36,7 +36,10 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
     const values: Partial<Record<BarId, string>> = {};
     const total = running + queued + completed + failed;
-    if (total) values.indicator = icons.render(theme, taskColor, "∴");
+    if (total) {
+      values.indicator = icons.render(theme, taskColor, "∴");
+      values.total = theme.fg(taskColor, String(total));
+    }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
@@ -52,8 +55,8 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     for (const item of layout) {
       const value = values[item.id];
       if (!value || item.format === "off") continue;
-      // Keep the original compact "∴ #4 1:11" group. Pi collapses repeated ASCII spaces.
-      const compact = (previous === "indicator" && (item.id === "taskId" || item.id === "elapsed")) ||
+      // Group the total with the indicator and the ID with the timer. Pi collapses ASCII spaces.
+      const compact = (previous === "indicator" && (item.id === "total" || item.id === "taskId" || item.id === "elapsed")) ||
         (previous === "taskId" && item.id === "elapsed");
       if (previous) text += compact ? " " : "\u00a0\u00a0";
       text += formatItem(item, value);
