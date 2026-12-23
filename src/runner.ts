@@ -55,6 +55,8 @@ export async function sessionUsage(path: string): Promise<ChildUsage> {
 }
 
 function combined(attempts: ChildUsage[]): ChildUsage {
+  // Preflight failure or cancellation before spawn cannot incur model spend.
+  if (!attempts.length) return { cost: 0 };
   const price: Price = {};
   let tokens = 0;
   for (const attempt of attempts) {
@@ -68,15 +70,14 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   signal: AbortSignal, recordUsage: (usage: Promise<ChildUsage>) => void,
   recordContext: (usage: unknown, price: Price) => void,
   monitor: StallMonitor | undefined, controls: ChildControls) {
-  const parentId = ctx.sessionManager.getSessionId();
-  signal.throwIfAborted();
-  // A resumed session's header need not have passed Pi's CLI session ID validation.
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
-    throw new Error("Invalid parent session ID.");
-  }
-  const agentDir = resolve(getAgentDir());
-  const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
   async function prepare(startup: AbortSignal) {
+    const parentId = ctx.sessionManager.getSessionId();
+    // A resumed session's header need not have passed Pi's CLI session ID validation.
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
+      throw new Error("Invalid parent session ID.");
+    }
+    const agentDir = resolve(getAgentDir());
+    const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
     const plan = await launchPlan(events, config.model, cwd, startup).catch(error => {
       if (ctx.hasUI && !startup.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
       throw error;
@@ -85,7 +86,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const endpoint = await untilAborted(endpointFingerprint(ctx, config), startup);
     if (!endpoint) throw new Error("Could not verify the child provider endpoint. Check /pi-child.");
     await untilAborted(mkdir(sessionDir, { recursive: true, mode: 0o700 }), startup);
-    return { plan, endpoint };
+    return { plan, endpoint, agentDir, sessionDir };
   }
 
   // Both attempts share one slot, launch budget, verified route and deadline.
@@ -110,7 +111,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     monitor?.begin(retry, () => expire(startupSafe,
       `Child startup${retry ? " on retry" : ""} timed out after ${monitor.settings.startupTimeout}s before the first turn.` +
       (!startupSafe && monitor.settings.retry && !retry ? " Could not confirm safe replay." : "")));
-    const { plan, endpoint } = prepared ??= await prepare(attemptSignal);
+    const { plan, endpoint, agentDir, sessionDir } = prepared ??= await prepare(attemptSignal);
     attemptSignal.throwIfAborted();
     const sessionId = randomUUID();
     const args = [
@@ -138,7 +139,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
     });
     const live: ChildUsage = {};
-    attempts.push(live);
+    if (child.pid) attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
     }

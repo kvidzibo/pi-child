@@ -64,6 +64,21 @@ test("live costs replace estimates and accumulate across requests, failures and 
   assert.equal(status(), undefined);
 });
 
+test("cancellation before run starts leaves the known branch total complete after restore", async t => {
+  const { manager, bar, status } = setup(t);
+  const abort = new AbortController();
+  manager.submit("paid", undefined, async (_, record) => record(Promise.resolve({ cost: 1.284 })));
+  await manager.collect(true);
+  manager.submit("cancelled", abort.signal, async () => assert.fail("cancelled before run"));
+  abort.abort();
+  await manager.collect(true);
+  const saved = await manager.snapshot();
+  assert.equal(saved.tasks[1].cost, 0);
+  manager.restore(saved);
+  bar.paint();
+  assert.match(status()!, /Σ 2 · ≈\$1\.284\s+#2/);
+});
+
 test("partial prices, legacy data, queued cancellations and zero are distinct", t => {
   const { manager, bar, status } = setup(t);
   const done = { taskId: 1, state: "completed", elapsed: 20, name: "test" };

@@ -271,7 +271,10 @@ export class Manager<T = unknown> {
         this.drain();
         this.update();
       });
-      execution.throwIfAborted();
+      if (execution.aborted) {
+        task.cost = 0; // Cancelled after admission but before run() could start.
+        throw execution.reason;
+      }
       if (stalls.enabled) {
         task.monitor = new StallMonitor(stalls, task.startedAt!, timeoutMinutes, (activity, pending) => {
           task.activity = activity;

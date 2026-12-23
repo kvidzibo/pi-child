@@ -511,6 +511,8 @@ test("automatic parent activation across sessions, background delegation, worker
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
+  assert.deepEqual(failed.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]],
+    "a rejected launch plan never starts a worker and has known zero cost");
   const failures = failed.delivered.join("\n");
   for (const child of failed.launches) assert.ok(failures.includes(child), failures);
   assert.equal([...failures.matchAll(/cannot resolve worker/g)].length, 2);
