@@ -1,10 +1,10 @@
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Manager } from "./manager.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
 const key = "pi-workers";
-// Move one of the three dots clockwise per frame within a single terminal cell.
-const frames = "⡡⠥⠬⢌⢊⢒⡒⡑";
+// Comet traces a 4×4 perimeter. Blank Braille cells keep every frame two columns wide.
+const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀⡀", "⣄⠀", "⡆⠀", "⠇⠀", "⠋⠀", "⠉⠁"];
 
 export function footer(ui: ExtensionUIContext, manager: Manager) {
   let timer: NodeJS.Timeout | undefined;
@@ -22,15 +22,21 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       timer = undefined;
       frame = 0;
     }
+    if (!manager.tasks.length) return ui.setStatus(key, undefined);
+
     const { theme } = ui;
+    const stat = (color: ThemeColor, icon: string, count: number) =>
+      theme.fg(color, theme.bold(icon)) + " " + theme.fg("text", String(count));
     const parts = [
-      manager.tasks.length && theme.fg("accent", theme.bold(running ? frames[frame] : "∴")),
-      running && theme.fg("accent", `${running}/${manager.limits.concurrency}`),
-      queued && theme.fg("warning", `${theme.bold("◕")} ${queued}`),
-      completed && theme.fg("success", `${theme.bold("✔")} ${completed}`),
-      failed && theme.fg("error", `${theme.bold("✘")} ${failed}`),
+      running
+        ? stat("accent", frames[frame], running) + theme.fg("dim", "/" + manager.limits.concurrency)
+        : theme.fg("accent", theme.bold("∴")),
+      queued && stat("warning", "◕", queued),
+      completed && stat("success", "✔", completed),
+      failed && stat("error", "✘", failed),
     ].filter(Boolean);
-    ui.setStatus(key, parts.length ? parts.join("  ") : undefined);
+    // Pi collapses repeated ASCII spaces in the footer.
+    ui.setStatus(key, parts.join("\u00a0\u00a0"));
   }
   return {
     paint,
