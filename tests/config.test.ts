@@ -87,7 +87,10 @@ test("a restricted tool allowlist does not interrupt settings edits", async t =>
   const messages: string[] = [];
   const ctx = {
     hasUI: true,
-    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }] },
+    modelRegistry: {
+      getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }],
+      getRegisteredProviderIds: () => [],
+    },
     ui: {
       select: (_title: string, items: string[]) => {
         const choice = choices.shift();

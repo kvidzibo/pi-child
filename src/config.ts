@@ -18,7 +18,6 @@ export interface Settings {
   timeoutMinutes: number;
 }
 
-export type Configured = Settings & { model: string; thinking: string };
 export const defaults: Settings = { concurrency: 3, launches: 8, timeoutMinutes: 10 };
 
 // Node replaces delays above the signed 32-bit timer limit with a 1 ms delay.
@@ -69,13 +68,22 @@ function modelId(model: Model) {
   return model.provider + "/" + model.id;
 }
 
-function thinkingLevels(ctx: ExtensionContext, id: string | undefined): string[] {
+function childModel(ctx: ExtensionContext, id: string | undefined) {
   const model = available(ctx.modelRegistry).find(m => modelId(m) === id);
-  return model ? getSupportedThinkingLevels(model) : [];
+  const levels: string[] = model ? getSupportedThinkingLevels(model) : [];
+  return { model, levels };
 }
 
-export function configured(ctx: ExtensionContext, settings: Settings): settings is Configured {
-  return !!settings.thinking && thinkingLevels(ctx, settings.model).includes(settings.thinking);
+export type Configured = NonNullable<ReturnType<typeof configured>>;
+
+export function configured(ctx: ExtensionContext, settings: Settings) {
+  if (!settings.thinking) return;
+  const { model, levels } = childModel(ctx, settings.model);
+  if (!model || !levels.includes(settings.thinking)) return;
+  // Snapshot the selected child's route at submission, before the task can queue.
+  const { provider, api, baseUrl } = model;
+  return { model: modelId(model), thinking: settings.thinking, provider, api, baseUrl,
+    requiresProvider: ctx.modelRegistry.getRegisteredProviderIds().includes(provider) };
 }
 
 async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
@@ -174,7 +182,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext, setting
         if (!model) continue;
         next.model = model;
       }
-      const levels = thinkingLevels(ctx, next.model);
+      const { levels } = childModel(ctx, next.model);
       if (!levels.length) {
         ui.notify("Select an available child model first.", "warning");
         continue;

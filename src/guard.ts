@@ -1,12 +1,27 @@
+import { hash } from "node:crypto";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
+
+export async function endpointFingerprint(ctx: ExtensionContext, { provider, api, baseUrl }: Route) {
+  if (!api || typeof baseUrl !== "string") return;
+  try {
+    // Pi can override a model's URL during authentication. Keep both URLs out of the environment and errors.
+    const auth = await ctx.modelRegistry.getProviderAuth(provider);
+    return hash("sha256", JSON.stringify([provider, api, baseUrl, auth?.auth.baseUrl || baseUrl]));
+  } catch {
+    // Pi continues on input handler exceptions. Return an explicit failure instead.
+    return undefined;
+  }
+}
 
 // Explicitly loaded only in the worker, even when the parent used -e.
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
-  pi.on("input", (_, ctx) => {
+  pi.on("input", async (_, ctx) => {
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
     if (expected) {
       let active: string | undefined;
@@ -25,6 +40,11 @@ export default function guard(pi: ExtensionAPI) {
     if (!ctx.model || ctx.model.provider + "/" + ctx.model.id !== process.env.PI_CHILD_MODEL ||
         ctx.thinkingLevel !== process.env.PI_CHILD_THINKING) {
       console.error("Child could not select the exact configured model and thinking level.");
+      return { action: "handled" };
+    }
+    const endpoint = await endpointFingerprint(ctx, ctx.model);
+    if (!endpoint || endpoint !== process.env.PI_CHILD_ENDPOINT) {
+      console.error("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
       return { action: "handled" };
     }
   });

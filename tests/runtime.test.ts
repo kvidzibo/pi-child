@@ -521,7 +521,10 @@ async function delegationFixture(t: TestContext) {
   const { port } = address;
   function provider(path: string, ...models: string[]) {
     return { api: "openai-completions", baseUrl: `http://127.0.0.1:${port}/${path}`, apiKey: "test",
-      models: models.map(id => ({ id })) };
+      models: models.map(id => ({
+        id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 8192,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      })) };
   }
   await writeFile(join(agent, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "parent", retry: { enabled: false },
@@ -543,10 +546,7 @@ test("A10: normal discovery must not fall back when the registered child provide
   // Only the parent's project discovers this registration. The sibling work directory can still select fixture/worker.
   const registered = provider("registered", "parent", "worker");
   await writeFile(join(projectExtensions, "provider.ts"), `export default function (pi) {
-    pi.registerProvider("fixture", ${JSON.stringify({ ...registered, models: registered.models.map(({ id }) => ({
-      id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 8192,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    })) })});
+    pi.registerProvider("fixture", ${JSON.stringify(registered)});
   }`);
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("fallback", "worker") } }));
   await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
@@ -561,6 +561,60 @@ test("A10: normal discovery must not fall back when the registered child provide
   assert.deepEqual(delegation.filter(({ path }) => path?.startsWith("/fallback/"))
     .map(({ path, model }) => [path, model]), [], "the fallback endpoint must receive no delegated request");
   assert.match(messageText(delegation.at(-1)?.messages.at(-1).content), /Child #\d+ failed:.*provider extension.*fixture/);
+});
+
+async function delegateAcrossDirectories(t: TestContext, workerPath: string) {
+  const { agent, work, requests, provider, print } = await delegationFixture(t);
+  const registered = provider("original-route", "parent", "worker");
+  await writeFile(join(agent, "extensions", "provider.ts"), `export default function (pi) {
+    const config = ${JSON.stringify(registered)};
+    // The parent's active model has its own URL; only the configured worker route should matter.
+    config.models[0].baseUrl = ${JSON.stringify(provider("parent").baseUrl)};
+    if (process.cwd() === ${JSON.stringify(work)}) config.baseUrl = ${JSON.stringify(provider(workerPath).baseUrl)};
+    pi.registerProvider("fixture", config);
+  }`);
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+  await print(["--no-approve", "-p", "delegate"]);
+  assert.equal(requests[0]?.path, "/parent/chat/completions");
+  assert.equal(requests.at(-1)?.model, "parent");
+  return {
+    workers: requests.filter(r => r.model === "worker").map(r => r.path),
+    result: messageText(requests.at(-1)?.messages.at(-1).content),
+  };
+}
+
+test("a registered child model changing endpoint across directories fails before any worker request", { timeout: 30000 }, async t => {
+  const { workers, result } = await delegateAcrossDirectories(t, "alternate-route");
+  assert.deepEqual(workers, []);
+  assert.match(result, /Child #\d+ failed:.*endpoint/i);
+  assert.doesNotMatch(result, /127\.0\.0\.1|original-route|alternate-route/);
+});
+
+test("a registered child model keeping its endpoint across directories delivers its answer", { timeout: 30000 }, async t => {
+  const { workers, result } = await delegateAcrossDirectories(t, "original-route");
+  assert.deepEqual(workers, ["/original-route/chat/completions"]);
+  assert.match(result, /worker answer/);
+});
+
+test("a URL override from provider authentication cannot redirect a worker", { timeout: 30000 }, async t => {
+  const { agent, work, requests, provider, print } = await delegationFixture(t);
+  const config = provider("original-route", "parent", "worker");
+  await writeFile(join(agent, "extensions", "provider.ts"), `
+    import { createProvider, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
+    export default function (pi) {
+      const { models, api, baseUrl } = ${JSON.stringify(config)};
+      const url = process.cwd() === ${JSON.stringify(work)} ? ${JSON.stringify(provider("alternate-route").baseUrl)} : baseUrl;
+      pi.registerProvider(createProvider({
+        id: "fixture", baseUrl, api: openAICompletionsApi(),
+        models: models.map(m => ({ ...m, api, baseUrl, provider: "fixture" })),
+        auth: { apiKey: { resolve: async () => ({ auth: { apiKey: "test", baseUrl: url }, source: "fixture" }) } },
+      }));
+    }
+  `);
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+  await print(["--no-approve", "-p", "delegate"]);
+  assert.equal(requests.some(r => r.model === "worker"), false);
+  assert.match(messageText(requests.at(-1)?.messages.at(-1).content), /Child #\d+ failed:.*endpoint/i);
 });
 
 test("A4: a relative agent directory is resolved before the child changes cwd", { timeout: 30000 }, async t => {
