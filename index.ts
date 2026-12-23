@@ -148,8 +148,11 @@ export default function piChild(pi: ExtensionAPI) {
     status?.paint();
   }
 
-  // Finish writing the original branch before /tree switches the active leaf.
-  pi.on("session_before_tree", async () => { await settling; });
+  // /tree may start while an earlier extension is still handling agent_settled.
+  pi.on("session_before_tree", async (_, ctx) => {
+    if (settling) await settling;
+    else if (manager && manager.completed + manager.failed !== savedCount) await finish(false, ctx);
+  });
   pi.on("session_tree", (_event, ctx) => restoreStats(ctx));
 
   function start(ctx: ExtensionContext) {
@@ -274,16 +277,22 @@ export default function piChild(pi: ExtensionAPI) {
     if (count !== savedCount) {
       const leaf = ctx.sessionManager.getLeafId();
       const snapshot = await current.snapshot();
-      if (manager !== current || ctx.sessionManager.getLeafId() !== leaf) return;
+      if (manager !== current) return;
+      // Allow bookkeeping such as /name, but never cross a branch or request.
+      let id = ctx.sessionManager.getLeafId();
+      while (id !== leaf) {
+        const entry = id && ctx.sessionManager.getEntry(id);
+        if (!entry || (entry.type === "message" && entry.message.role === "user")) return;
+        id = entry.parentId;
+      }
       pi.appendEntry(statsKey, snapshot);
       savedCount = count;
     }
   }
-  pi.on("agent_settled", async ({ aborted }, ctx) => {
-    settling = settle(aborted, ctx);
-    try { await settling; }
-    finally { settling = undefined; }
-  });
+  function finish(aborted: boolean, ctx: ExtensionContext) {
+    return settling ??= settle(aborted, ctx).finally(() => { settling = undefined; });
+  }
+  pi.on("agent_settled", ({ aborted }, ctx) => finish(aborted, ctx));
 
   pi.registerCommand("pi-child", {
     description: "Configure child workers and view tasks",

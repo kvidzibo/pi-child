@@ -24,13 +24,19 @@ test("child session stats persist at settlement and survive reload, but not a fr
 
   const requests = t.mock.method(Manager.prototype, "newRequest");
   const errors: string[] = [];
+  let beforeSave: (() => Promise<void>) | undefined;
   const sessionDir = join(dir, "sessions");
   async function createSession() {
     const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
     const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       // Another extension can write bookkeeping between the answer and our snapshot.
-      extensionFactories: [pi => { pi.on("agent_settled", () => { pi.appendEntry("fixture", {}); }); }, piChild] });
+      extensionFactories: [pi => {
+        pi.on("agent_settled", async () => {
+          pi.appendEntry("fixture", {});
+          await beforeSave?.();
+        });
+      }, piChild] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
       sessionManager: SessionManager.create(dir, sessionDir), noTools: "builtin" });
@@ -133,6 +139,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   t.mock.method(clean.manager, "snapshot", () => { saving.resolve(); return snapshot(); });
   const next = prompt(fresh, ["completed"], usage.promise);
   await saving.promise;
+  fresh.setSessionName("Renamed while saving");
   const latest = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
   const navigation = fresh.navigateTree(previous.id);
   await new Promise(resolve => setImmediate(resolve));
@@ -142,4 +149,16 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await fresh.navigateTree(latest.id);
   assert.equal(clean.manager.completed, 2);
   assert.equal(clean.manager.lastFinished?.tokens, 8412);
+
+  // An earlier settlement handler can also navigate before Pi Child starts saving.
+  let third!: string;
+  beforeSave = async () => {
+    third = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!.id;
+    await fresh.navigateTree(previous.id);
+  };
+  await prompt(fresh, ["completed"], Promise.resolve(936));
+  assert.equal(clean.manager.completed, 1);
+  await fresh.navigateTree(third);
+  assert.equal(clean.manager.completed, 3);
+  assert.equal(clean.manager.lastFinished?.tokens, 936);
 });
