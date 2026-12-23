@@ -3,7 +3,7 @@ import type { Manager } from "./manager.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
 const key = "pi-workers";
-const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const frames = "⣾⣽⣻⢿⡿⣟⣯⣷";
 
 export function footer(ui: ExtensionUIContext, manager: Manager) {
   let timer: NodeJS.Timeout | undefined;
@@ -17,11 +17,13 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       clearInterval(timer);
       timer = undefined;
     }
+    const { theme } = ui;
     const parts = [
-      running && ui.theme.fg("accent", frames[frame++ % frames.length] + " ⑂ " + running + "/" + manager.limits.concurrency),
-      queued && ui.theme.fg("warning", "◷ " + queued),
-      completed && ui.theme.fg("success", "✓ " + completed),
-      failed && ui.theme.fg("error", "✗ " + failed),
+      manager.tasks.length && theme.fg("accent", theme.bold("┗┳┛")),
+      running && theme.fg("accent", `${theme.bold(frames[frame++ % frames.length])} ${running}/${manager.limits.concurrency}`),
+      queued && theme.fg("warning", `${theme.bold("◕")} ${queued}`),
+      completed && theme.fg("success", `${theme.bold("✔")} ${completed}`),
+      failed && theme.fg("error", `${theme.bold("✘")} ${failed}`),
     ].filter(Boolean);
     ui.setStatus(key, parts.length ? parts.join("  ") : undefined);
   }
