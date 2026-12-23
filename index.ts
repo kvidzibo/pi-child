@@ -42,9 +42,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (!configured(ctx, config)) throw new Error("Child model or thinking level unavailable. Check /pi-child.");
       const directory = resolve(ctx.cwd, cwd ?? ".");
       const { text, sessionId, sessionFile } = await manager.submit(task, signal, childSignal =>
-        runChild(ctx, config, task, directory, AbortSignal.any([
-          childSignal, AbortSignal.timeout(config.timeoutMinutes * 60_000),
-        ])));
+        runChild(ctx, config, task, directory, childSignal));
       return {
         content: [{ type: "text", text: `${text}\n\nChild session ID: ${sessionId}\nSession file: ${sessionFile}` }],
         details: { model: config.model, thinking: config.thinking, cwd: directory, sessionId, sessionFile },

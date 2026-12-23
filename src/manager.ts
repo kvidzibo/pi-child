@@ -1,6 +1,6 @@
 import type { Settings } from "./config.ts";
 
-type Limits = Pick<Settings, "concurrency" | "launches">;
+type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 interface Task { name: string; state: State }
 
@@ -48,6 +48,8 @@ export class Manager {
     if (this.tasks.length >= this.limits.launches) {
       throw new Error("Child launch limit reached for this user request. Finish without further delegation.");
     }
+    // Keep the submitted timeout, but start its clock only after leaving the queue.
+    const { timeoutMinutes } = this.limits;
     const task: Task = { name, state: "queued" };
     this.tasks.push(task);
     try {
@@ -67,8 +69,9 @@ export class Manager {
         this.update();
       });
       signal.throwIfAborted();
-      const result = await run(signal);
-      signal.throwIfAborted();
+      const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+      const result = await run(execution);
+      execution.throwIfAborted();
       task.state = "completed";
       return result;
     } finally {
