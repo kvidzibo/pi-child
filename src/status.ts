@@ -29,7 +29,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       paint();
     }, 80);
     if (!running) {
-      panel.close();
+      if (timer || !last) panel.close();
       clearInterval(timer);
       timer = undefined;
       frame = 0;
@@ -53,7 +53,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       const id = manager.tasks.length > 1 ? `#${timed.taskId} ` : "";
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
       const time = theme.fg("muted", id + duration(elapsed));
-      parts.push(active ? timerMark + time + timerMark : time);
+      parts.push(timerMark + time + timerMark);
     }
     // Pi collapses repeated ASCII spaces in the footer.
     ui.setStatus(key, parts.join("\u00a0\u00a0"));
