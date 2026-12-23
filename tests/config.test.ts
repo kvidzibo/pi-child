@@ -76,6 +76,38 @@ test("invalid settings stay disabled until explicitly repaired", async t => {
   }
 });
 
+test("a restricted tool allowlist does not interrupt settings edits", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ model: "fixture/worker", thinking: "high" }));
+  const choices = ["Max concurrent", "Max launches"];
+  const messages: string[] = [];
+  const ctx = {
+    hasUI: true,
+    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }] },
+    ui: {
+      select: (_title: string, items: string[]) => {
+        const choice = choices.shift();
+        return choice && items.find(item => item.startsWith(choice));
+      },
+      input: () => "7",
+      notify: (message: string) => messages.push(message),
+    },
+  } as unknown as ExtensionCommandContext;
+  let open!: () => Promise<void>;
+  piChild({
+    on() {}, registerTool() {}, getActiveTools: () => ["read"],
+    registerCommand(_name: string, command: { handler: Function }) {
+      open = () => command.handler("", ctx);
+    },
+  } as unknown as ExtensionAPI);
+  await open();
+  assert.match(messages[0], /allowlist excludes pi_child/);
+  const saved = await loadSettings();
+  assert.equal(saved.concurrency, 7);
+  assert.equal(saved.launches, 7);
+});
+
 test("task selector and notifications omit terminal controls", async () => {
   const expected = "running  ·  red next";
   let opened = false;

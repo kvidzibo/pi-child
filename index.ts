@@ -109,6 +109,12 @@ export default function piChild(pi: ExtensionAPI) {
     pi.registerTool({ ...wait, exposure: "hidden" });
   }
 
+  function warnUnavailable(ctx: ExtensionContext, reason: string) {
+    const message = "Pi Child not enabled: " + reason;
+    if (ctx.hasUI) ctx.ui.notify(message, "warning");
+    else console.error(message);
+  }
+
   function start(ctx: ExtensionContext) {
     pi.registerTool(tool);
     pi.registerTool(wait);
@@ -116,7 +122,7 @@ export default function piChild(pi: ExtensionAPI) {
     const missing = [tool.name, wait.name].find(name => !active.includes(name));
     if (missing) {
       hideTools();
-      throw new Error(`The current tool allowlist excludes ${missing}. Include both pi_child and pi_child_wait.`);
+      return warnUnavailable(ctx, `The current tool allowlist excludes ${missing}. Include both pi_child and pi_child_wait.`);
     }
     manager = new Manager<Answer>(settings, () => status?.paint());
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
@@ -142,9 +148,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (!configured(ctx, settings)) throw new Error("Select an available model and thinking level in /pi-child.");
       start(ctx);
     } catch (error) {
-      const message = "Pi Child not enabled: " + (error as Error).message;
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      else console.error(message);
+      warnUnavailable(ctx, (error as Error).message);
     }
   });
 
