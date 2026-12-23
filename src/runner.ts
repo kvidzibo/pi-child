@@ -10,6 +10,7 @@ import { launchPlan, role, untilAborted, type Events } from "./context.ts";
 import { endpointFingerprint } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import { spawnTask, waitForTask } from "./process.ts";
+import type { StallMonitor } from "./stalls.ts";
 
 const instructions = "You are a Pi child. Complete the assigned task autonomously, including implementation and verification. " +
   "Do not delegate or launch other agents. Report changes, verification results, and blockers concisely.";
@@ -48,13 +49,15 @@ export async function sessionTokens(path: string) {
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void, recordContext: (usage: unknown) => void) {
+  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void, recordContext: (usage: unknown) => void,
+  monitor?: StallMonitor) {
   const parentId = ctx.sessionManager.getSessionId();
   signal.throwIfAborted();
   // A resumed session's header need not have passed Pi's CLI session ID validation.
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
     throw new Error("Invalid parent session ID.");
   }
+  monitor?.begin(false);
   const plan = await launchPlan(events, config.model, cwd, signal).catch(error => {
     if (ctx.hasUI && !signal.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
     throw error;
@@ -66,62 +69,101 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
   await mkdir(sessionDir, { recursive: true, mode: 0o700 });
   signal.throwIfAborted();
-  const sessionId = randomUUID();
-  const args = [
-    "--print", "--session-dir", sessionDir, "--session-id", sessionId,
-    "--model", config.model, "--thinking", config.thinking,
-    "-e", guard,
-    "--append-system-prompt", instructions,
-  ];
-  if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
-  // Do not pass the parent's role or preset verification token to a fresh worker.
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (/^PI_(CHILD_ENABLED|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
-  }
-  const bundled = existsSync(cli);
-  const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
-    cwd,
-    env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
-      PI_CONTEXT_ROLE: plan ? role : undefined, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
-      PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
-      PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
-  });
-  child.on("message", message => {
-    if (message && typeof message === "object" && "type" in message && message.type === "pi-child-context") {
-      recordContext("usage" in message ? message.usage : undefined);
+  // Both attempts share one slot, launch budget, verified route and deadline.
+  // Start the replacement only after the first process has been torn down.
+  const usage: Promise<number | undefined>[] = [];
+  const expired = new Error("Model response exceeded the retry threshold.");
+  async function attempt(retry: boolean) {
+    const controller = new AbortController();
+    const attemptSignal = AbortSignal.any([signal, controller.signal]);
+    attemptSignal.throwIfAborted();
+    const sessionId = randomUUID();
+    const args = [
+      "--print", "--session-dir", sessionDir, "--session-id", sessionId,
+      "--model", config.model, "--thinking", config.thinking,
+      "-e", guard,
+      "--append-system-prompt", instructions,
+    ];
+    if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
+    // Do not pass the parent's role or preset verification token to a fresh worker.
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (/^PI_(CHILD_ENABLED|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
-  });
-  const outputLimit = 50_000;
-  let output = "", diagnostics = "";
-  child.stdout.setEncoding("utf8").on("data", data => {
-    if (output.length <= outputLimit) output = (output + data).slice(0, outputLimit + 1);
-  });
-  child.stderr.setEncoding("utf8").on("data", data => {
-    diagnostics = (diagnostics + data).slice(-4096);
-  });
-  const done = waitForTask(child, signal);
-  // Never parse a task as a CLI flag, @file reference or slash command.
-  child.stdin.on("error", () => {}); // Early CLI exit; report its stderr above.
-  child.stdin.end("Assigned task:\n" + task);
-  const outcome = await done.catch(error => ({ error }));
-  // Match our ID even for a failed run: earlier turns may already have used tokens.
-  const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
-  const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
-    const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
-    return file && join(sessionDir, file.name);
-  });
-  recordTokens(lookup.then(path => path ? sessionTokens(path) : undefined));
-  if ("error" in outcome) throw outcome.error;
-  if (failed) {
-    const { code, termination } = outcome;
-    // Pi warns on stderr when --session-id intentionally creates a fresh session.
-    const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
-    const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
-    throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
+    const bundled = existsSync(cli);
+    const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
+      cwd,
+      env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
+        PI_CONTEXT_ROLE: plan ? role : undefined, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
+        PI_CHILD_MONITOR: monitor ? "1" : undefined,
+        PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
+        PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
+        PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
+    });
+    child.on("message", message => {
+      if (attemptSignal.aborted || !message || typeof message !== "object" || !("type" in message)) return;
+      if (message.type === "pi-child-activity" && monitor && "event" in message) {
+        const event = message.event;
+        if (!event || typeof event !== "object" || !("type" in event)) return;
+        if (event.type === "expired" && monitor.settings.retry && !monitor.toolStarted) {
+          // SIGTERM cleanup can outlast the monitor's IPC grace period.
+          // Disarm the expired phase before waiting for the process to exit.
+          if (retry) monitor.stop();
+          else monitor.begin(true);
+          controller.abort(expired);
+        } else monitor.event(event);
+      } else if (message.type === "pi-child-context") {
+        recordContext("usage" in message ? message.usage : undefined);
+      }
+    });
+    const outputLimit = 50_000;
+    let output = "", diagnostics = "";
+    child.stdout.setEncoding("utf8").on("data", data => {
+      if (output.length <= outputLimit) output = (output + data).slice(0, outputLimit + 1);
+    });
+    child.stderr.setEncoding("utf8").on("data", data => {
+      diagnostics = (diagnostics + data).slice(-4096);
+    });
+    const done = waitForTask(child, attemptSignal);
+    // Never parse a task as a CLI flag, @file reference or slash command.
+    child.stdin.on("error", () => {}); // Early CLI exit; report its stderr above.
+    child.stdin.end("Assigned task:\n" + task);
+    const outcome = await done.catch(error => ({ error }));
+    // Match our ID even for a failed run: earlier turns may already have used tokens.
+    const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
+    const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
+      const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
+      return file && join(sessionDir, file.name);
+    });
+    usage.push(lookup.then(path => path ? sessionTokens(path) : undefined).catch(() => undefined));
+    if ("error" in outcome) throw outcome.error;
+    if (failed) {
+      const { code, termination } = outcome;
+      // Pi warns on stderr when --session-id intentionally creates a fresh session.
+      const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
+      const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
+      throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
+    }
+    const text = output.length > outputLimit ? output.slice(0, outputLimit) + "\n[Child output truncated]" : output.trim();
+    const sessionFile = await lookup;
+    if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
+    return { text, sessionId, sessionFile };
   }
-  const text = output.length > outputLimit ? output.slice(0, outputLimit) + "\n[Child output truncated]" : output.trim();
-  const sessionFile = await lookup;
-  if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
-  return { text, sessionId, sessionFile };
+
+  try {
+    try {
+      return await attempt(false);
+    } catch (error) {
+      if (error !== expired) throw error;
+      signal.throwIfAborted();
+    }
+    try {
+      return await attempt(true);
+    } catch (error) {
+      if (error === expired) throw new Error("Model retry also timed out before tool execution.");
+      throw error;
+    }
+  } finally {
+    recordTokens(Promise.all(usage).then(counts => counts.reduce<number>((sum, n) => sum + (n ?? 0), 0) || undefined));
+  }
 }

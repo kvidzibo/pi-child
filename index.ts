@@ -15,6 +15,7 @@ type Answer = Awaited<ReturnType<typeof runChild>>;
 
 function report(result: Outcome<Answer>) {
   const { taskId } = result;
+  if ("notice" in result) return { content: `Child #${taskId} ${result.notice}`, details: result };
   if ("error" in result) return { content: `Child #${taskId} failed: ${result.error}`, details: result };
   const { text, sessionId, sessionFile } = result.value;
   return {
@@ -61,8 +62,8 @@ export default function piChild(pi: ExtensionAPI) {
       const directory = resolve(ctx.cwd, cwd ?? ".");
       // A nested call's signal can expire when its codemode script returns.
       signal?.throwIfAborted();
-      const taskId = manager.submit(task, ctx.signal, (childSignal, recordTokens, recordContext) =>
-        runChild(pi.events, ctx, config, task, directory, childSignal, recordTokens, recordContext));
+      const taskId = manager.submit(task, ctx.signal, (childSignal, recordTokens, recordContext, monitor) =>
+        runChild(pi.events, ctx, config, task, directory, childSignal, recordTokens, recordContext, monitor));
       return {
         content: [{ type: "text", text: `Child #${taskId} accepted. Its result will arrive automatically.` }],
         details: { taskId, model: config.model, thinking: config.thinking, cwd: directory },
@@ -73,18 +74,23 @@ export default function piChild(pi: ExtensionAPI) {
   const wait: ToolDefinition = {
     name: "pi_child_wait",
     label: "Wait for Pi children",
-    description: "Wait for outstanding children before replying or proceeding with dependent work.",
-    promptSnippet: "Wait for children",
-    parameters: Type.Object({}, { additionalProperties: false }),
+    description: "Wait for outstanding children. Activity notices can return early; wait again before dependent work. " +
+      "Optionally stop one child without waiting for siblings. Stopping does not undo edits.",
+    promptSnippet: "Wait for children or stop one by ID",
+    parameters: Type.Object({
+      cancel: Type.Optional(Type.Integer({ minimum: 1, description: "Stop this child only. Inspect partial work before relaunching." })),
+    }, { additionalProperties: false }),
     executionMode: "sequential",
-    async execute(_id, _args, signal) {
+    async execute(_id, args: { cancel?: number }, signal) {
       const current = manager;
       if (!current) throw new Error("Pi Child is disabled.");
-      const results = (await current.collect(true, signal)).map(report);
+      const batch = args.cancel === undefined ? await current.collect(true, signal) : await current.cancelTask(args.cancel, signal);
+      const results = batch.map(report);
       // Once claimed, results must be delivered even if the signal raced the await.
       if (!results.length) signal?.throwIfAborted();
       if (manager !== current) throw new Error("Pi Child is disabled.");
-      const text = results.map(r => r.content).join("\n\n") || "No outstanding children.";
+      const text = results.map(r => r.content).join("\n\n") ||
+        (current.outstanding ? "Other children still running." : "No outstanding children.");
       return {
         content: [{ type: "text", text }],
         details: results.map(r => r.details),

@@ -83,7 +83,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         if (!open) return [];
         const { theme } = ui;
         const tasks = [
-          ...manager.tasks.filter(t => t.state === "running"),
+          ...manager.tasks.filter(t => t.activity?.warning),
+          ...manager.tasks.filter(t => t.state === "running" && !t.activity?.warning),
           ...manager.tasks.filter(t => t.state === "queued"),
           ...manager.allTasks.filter(t => t.state === "completed" || t.state === "failed").reverse(),
         ];
@@ -106,7 +107,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         }
         const timeWidth = duration(longest).length;
         const tokenWidth = mostTokens.toLocaleString("en-US").length;
-        const separator = "  ·  ";
+        const separator = theme.fg("muted", "  ·  ");
         const lines: string[] = [];
         for (const task of tasks) {
           // One extra line is enough to enable scrolling; don't wrap the entire history.
@@ -118,18 +119,25 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           const elapsed = ms === undefined ? "" : duration(ms).padStart(timeWidth);
           const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
             task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
-          const { context } = task;
-          const stats = [elapsed, tokens].filter(Boolean);
+          const { activity, context } = task;
+          const stats: string[] = [];
+          if (elapsed) stats.push(activity?.warning
+            ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
+          if (tokens) stats.push(theme.fg("muted", tokens));
+          if (activity) {
+            const phase = `${activity.label} ${duration(now - activity.since)}`;
+            stats.push(activity.warning ? theme.fg("warning", `⚠ ${phase}`) : theme.fg("accent", phase));
+          }
           if (context) {
             const { tokens: used, contextWindow } = context;
             const percent = Math.round(100 * used / contextWindow);
-            stats.push(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`);
+            stats.push(theme.fg("muted", `ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
           }
           const usage = separator + stats.join(separator);
-          if (stats.length && statusWidth + usage.length <= contentWidth) {
-            lines.push(inset + truncateToWidth(id, statusWidth, "", true) + theme.fg("muted", usage));
+          if (stats.length && statusWidth + visibleWidth(usage) <= contentWidth) {
+            lines.push(inset + truncateToWidth(id, statusWidth, "", true) + usage);
           } else {
-            const stacked = stats.length ? id + "\n" + theme.fg("muted", stats.join("  ").trimStart()) : id;
+            const stacked = stats.length ? id + "\n" + stats.join("  ") : id;
             for (const line of wrapTextWithAnsi(stacked, contentWidth)) {
               lines.push(truncateToWidth(inset + line, width));
             }

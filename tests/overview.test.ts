@@ -181,6 +181,34 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.deepEqual(overview(), []);
 });
 
+test("a warning leads the overview and distinguishes phase time from total runtime", t => {
+  const { manager, submit, click, overview, advance, above } = setup(t);
+  manager.configure({ ...manager.limits, concurrency: 2 });
+  submit("first");
+  submit("second");
+  const [first, second] = manager.tasks;
+  first.activity = { label: "Model response", since: 4000, warning: false, timeoutMinutes: 10 };
+  second.activity = { label: "Tool: 界", since: 15_000, warning: true, timeoutMinutes: 8 };
+  advance(80_000);
+  assert.deepEqual(overview(), []);
+  assert.equal(click("⚠ #2", 0, "click", 18)?.handled, true, "warning stays clickable in a clipped footer");
+  assert.deepEqual(childRows(overview()), [
+    "#2 ● running · 1:20/8m · ⚠ Tool: 界 1:05 second",
+    "#1 ● running · 1:20 · Model response 1:16 first",
+  ]);
+  for (const columns of [16, 29, 46, 50]) {
+    const lines = above.render(columns);
+    assert.ok(lines.every(line => visibleWidth(line) <= columns));
+    assert.match(lines.map(stripTerminalSequences).join(" ").replace(/\s+/g, " "), /⚠ Tool: 界 1:05/);
+  }
+  second.activity = { ...second.activity, label: "Retry", since: 80_000, warning: false };
+  advance(2000);
+  assert.deepEqual(childRows(overview()), [
+    "#1 ● running · 1:22 · Model response 1:18 first",
+    "#2 ● running · 1:22 · Retry 0:02 second",
+  ]);
+});
+
 test("the prompt starts below the status with only its opening sentence emphasized", t => {
   const { above, submit, click } = setup(t);
   submit("Check src/overview.ts. Preserve the full prompt.");
