@@ -79,8 +79,9 @@ command. For example, with the pi-context 0.19+ CLI on PATH:
 Choose a child model and thinking level first. **Enter runs the command** in
 the current directory with those settings and saves it only if its output is
 valid. This test does not start a child or use a launch. On failure, Pi shows
-the error and reopens your draft. **Esc** cancels. Submit a blank editor to
-restore normal discovery without running anything.
+the error and reopens your draft. In the terminal, **Esc** stops a running
+test and returns to the draft. **Esc** in the editor discards your changes.
+Submit a blank editor to restore normal discovery without running anything.
 
 Each new task runs the saved command again in its own working directory.
 If it fails, Pi shows you the error and returns it to the parent agent.

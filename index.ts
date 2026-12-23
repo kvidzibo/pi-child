@@ -53,7 +53,11 @@ export default function piChild(pi: ExtensionAPI) {
     status = undefined;
   }
 
-  pi.on("session_shutdown", stop);
+  let editing: AbortController | undefined;
+  pi.on("session_shutdown", () => {
+    editing?.abort();
+    stop();
+  });
   pi.on("input", event => {
     if (!manager) return;
     // An idle input may be intercepted or rejected. Never carry its source over to the next input.
@@ -86,29 +90,38 @@ export default function piChild(pi: ExtensionAPI) {
     description: "Configure child workers and enable or disable them for this session",
     async handler(_args, ctx) {
       if (!ctx.hasUI) throw new Error("Use /pi-child in an interactive session.");
-      if (!manager) settings = await loadSettings();
-      await menu(ctx, settings, !!manager, (next, enable) => {
-        settings = next;
-        if (!enable) {
-          if (!manager) return;
-          stop();
-          // Pi cannot unregister a tool. Hidden also withdraws it from codemode.
-          pi.registerTool({ ...tool, exposure: "hidden" });
-          ctx.ui.notify("Pi Child disabled.", "info");
-        } else if (!manager) {
-          manager = new Manager(settings, () => status?.paint());
-          if (ctx.mode === "tui") status = footer(ctx.ui, manager);
-          pi.registerTool(tool);
-          if (!pi.getActiveTools().includes(tool.name)) {
+      if (editing) {
+        ctx.ui.notify("Pi Child settings are already open.", "warning");
+        return;
+      }
+      editing = new AbortController();
+      try {
+        if (!manager) settings = await loadSettings();
+        await menu(ctx, settings, !!manager, (next, enable) => {
+          settings = next;
+          if (!enable) {
+            if (!manager) return;
             stop();
+            // Pi cannot unregister a tool. Hidden also withdraws it from codemode.
             pi.registerTool({ ...tool, exposure: "hidden" });
-            throw new Error("The current tool allowlist excludes pi_child.");
+            ctx.ui.notify("Pi Child disabled.", "info");
+          } else if (!manager) {
+            manager = new Manager(settings, () => status?.paint());
+            if (ctx.mode === "tui") status = footer(ctx.ui, manager);
+            pi.registerTool(tool);
+            if (!pi.getActiveTools().includes(tool.name)) {
+              stop();
+              pi.registerTool({ ...tool, exposure: "hidden" });
+              throw new Error("The current tool allowlist excludes pi_child.");
+            }
+            ctx.ui.notify("Pi Child enabled for this session.", "info");
+          } else {
+            manager.configure(settings);
           }
-          ctx.ui.notify("Pi Child enabled for this session.", "info");
-        } else {
-          manager.configure(settings);
-        }
-      }, () => manager?.tasks.map(t => t.state + "  ·  " + t.name.replace(/\s+/g, " ").slice(0, 120)) ?? []);
+        }, () => manager?.tasks.map(t => t.state + "  ·  " + t.name.replace(/\s+/g, " ").slice(0, 120)) ?? [], editing.signal);
+      } finally {
+        editing = undefined;
+      }
     },
   });
 }

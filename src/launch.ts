@@ -51,17 +51,17 @@ export function workerEnvironment() {
   return env;
 }
 
-export async function launchOptions(config: Configured, cwd: string, signal?: AbortSignal) {
+export async function launchOptions(config: Configured, cwd: string, signal: AbortSignal) {
   if (!config.launchArgsCommand) return { args: [], env: {}, filtered: false };
   const [file, ...args] = config.launchArgsCommand;
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   const output = await new Promise<string>((resolve, reject) => {
     const command = execFile(file, args, {
       cwd, signal, timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
       env: { ...workerEnvironment(), PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
         PI_CODING_AGENT_DIR: getAgentDir(), PI_PACKAGE_DIR: getPackageDir() },
     }, (error, stdout, stderr) => {
-      if (signal?.aborted) return reject(signal.reason);
+      if (signal.aborted) return reject(signal.reason);
       if (!error) return resolve(stdout);
       const detail = stripVTControlCharacters(stderr).trim().slice(-2048);
       let reason = error.code || error.signal || file;
