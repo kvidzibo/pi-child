@@ -155,6 +155,13 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2], ["another follow-up", 3]]);
 
   await run(async () => {
+    await session.followUp("original");
+    session.clearQueue();
+    await enqueueAutomation("alias", "original");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
+
+  await run(async () => {
     await enqueueAutomation("alias for X", "X");
     assert.equal(await session.followUp("X"), "handled");
   });
