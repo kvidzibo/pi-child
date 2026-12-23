@@ -98,8 +98,8 @@ queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime until the next request.
-In Kitty with true color and graphics enabled, the icons fill one footer row
-and the Comet uses larger dots. Other terminals, tmux and screen keep the
+In Kitty with true color and graphics enabled, the footer uses a compact Comet
+next to the running count, a clock for queued tasks, and lighter check and X marks. Other terminals, tmux and screen keep the
 original text icons. Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.

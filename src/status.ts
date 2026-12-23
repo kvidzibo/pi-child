@@ -42,7 +42,9 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
     const parts = [
       running
-        ? stat("accent", frames[frame], running) + theme.fg("dim", "/" + manager.limits.concurrency)
+        // The inset Kitty spinner already has a gap; Braille still needs a space.
+        ? icons.render(theme, "accent", frames[frame], " ") + theme.fg("text", String(running)) +
+          theme.fg("dim", "/" + manager.limits.concurrency)
         : icons.render(theme, "accent", "∴"),
       queued && stat("warning", "◕", queued),
       completed && stat("success", "✔", completed),
