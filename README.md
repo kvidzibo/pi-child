@@ -27,12 +27,12 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 1. Open `/pi-child`. Choose **Model** and a supported **Thinking** level.
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
-3. Select **Enable for this session**. Ask Pi to delegate a self-contained task:
+3. Close the menu and ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
 > summarize any failures. Do not edit files.
 
-While enabled, Pi Child encourages Pi to delegate substantial, independent
+Pi Child encourages Pi to delegate substantial, independent
 subtasks that benefit from running in parallel. You don't need to ask explicitly.
 Pi is instructed to keep simple or tightly coupled work local.
 
@@ -45,26 +45,17 @@ Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
 without changing the parent or Pi's default. RPC uses a plain selection list.
 
 Preferences are saved immediately to `pi-child.json` in Pi's agent directory.
-Pi Child is off by default. Once you've saved a child model and thinking level,
-use either command to enable it for the initial session:
+Once you save a valid model and thinking level, Pi Child starts immediately
+and automatically in every parent session, including after `/new`, `/resume`,
+forks and reloads. Child sessions never load the delegation tools or command.
 
-```sh
-pi --pi-child
-PI_CHILD_ENABLED=1 pi
-```
-
-For print mode, put `-p` between the flag and prompt: `pi --pi-child -p "Use a child to review the tests"`.
+For print mode, use `pi -p "Use a child to review the tests"`.
 If using a tool allowlist, include both `pi_child` and `pi_child_wait`.
 If the saved settings are missing or unusable, Pi warns and continues without
 Pi Child. Open `/pi-child` to repair malformed JSON or an invalid launch
 command. In repair mode, edits stay in memory until you choose **Save repaired
 settings**. Esc leaves the original file untouched. Review the launch command
 before saving: an invalid command is cleared in the draft.
-Enabling is never saved: `/new`, `/resume`, forks and reloads start off.
-
-Until enabled, no child tool or delegation instructions are added to the model.
-Disabling cancels outstanding work and withdraws both tools, including from
-codemode; it cannot erase prior conversation history.
 
 ## Background work
 
@@ -101,7 +92,7 @@ queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime. Completed and failed counts accumulate
-across messages until you disable Pi Child or leave the session.
+across messages until you leave the session.
 
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see each running child’s full prompt and elapsed time above the editor.
@@ -145,7 +136,7 @@ Submit a blank editor to restore normal discovery without running anything.
 
 Each new task runs the saved command again in its own working directory.
 If it fails, Pi shows you the error and returns it to the parent agent.
-You can fix or clear the command without re-enabling Pi Child.
+You can fix or clear the command without restarting Pi.
 
 **Migrating from 0.3:** automatic pi-context integration is gone. Use the
 command above with role `pi-child` to keep your existing agent assignment.

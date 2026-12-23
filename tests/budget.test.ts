@@ -11,7 +11,7 @@ import { Manager } from "../src/manager.ts";
 test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout: 10000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "pi-child-budget-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const [key, value] of Object.entries({ PI_CODING_AGENT_DIR: dir, PI_CHILD_ENABLED: "1", PI_SUBAGENT_DEPTH: "0" })) {
+  for (const [key, value] of Object.entries({ PI_CODING_AGENT_DIR: dir, PI_SUBAGENT_DEPTH: "0" })) {
     const previous = process.env[key];
     process.env[key] = value;
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
