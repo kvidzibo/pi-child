@@ -19,6 +19,30 @@ after(async () => {
   await rm(agent, { recursive: true, force: true });
 });
 
+test("launch command keeps invalid drafts for correction and cancels without saving", async () => {
+  const launchArgsCommand = ["pi-context", "launch", "--role", "pi-child"];
+  const drafts = [JSON.stringify(launchArgsCommand), "bad json", "null", "[]", '[" "]', '["node", 1]', '["x\\u0000"]'];
+  let warnings = 0;
+  const ctx = {
+    ui: {
+      select(_title: string, choices: string[]) {
+        if (drafts.length) return choices.find(choice => choice.startsWith("Launch command"));
+      },
+      editor(_title: string, draft: string) {
+        assert.equal(draft, drafts.shift());
+        return drafts[0];
+      },
+      notify(_message: string, type: string) {
+        assert.equal(type, "warning");
+        warnings++;
+      },
+    },
+  } as unknown as ExtensionContext;
+  await menu(ctx, { ...defaults, launchArgsCommand }, true, () => assert.fail("unexpected save"), () => ["task"]);
+  assert.equal(drafts.length, 0);
+  assert.equal(warnings, 6);
+});
+
 test("refresh includes empty built-ins and new configured providers, and reports batch timeouts", async () => {
   await writeFile(join(agent, "models.json"), `{
     "providers": { // Configured since startup

@@ -20,16 +20,20 @@ function validLimit(n: number) {
   return Number.isSafeInteger(n) && n > 0;
 }
 
+function launchCommand(value: unknown): string[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || !value.length ||
+    !value.every(v => typeof v === "string" && !v.includes("\0")) || !value[0].trim()) {
+    throw new Error("launchArgsCommand must be an array with an executable and optional string arguments.");
+  }
+  return value;
+}
+
 export async function loadSettings(): Promise<Settings> {
   try {
     const raw = JSON.parse(await readFile(join(getAgentDir(), "pi-child.json"), "utf8"));
-    const command = raw?.launchArgsCommand;
-    if (command !== undefined && (!Array.isArray(command) || !command.length ||
-      !command.every(v => typeof v === "string" && !v.includes("\0")) || !command[0].trim())) {
-      throw new Error("launchArgsCommand must be an array with an executable and optional string arguments.");
-    }
     return {
-      launchArgsCommand: command,
+      launchArgsCommand: launchCommand(raw?.launchArgsCommand),
       model: typeof raw?.model === "string" ? raw.model : undefined,
       thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
       concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
@@ -98,6 +102,21 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
+async function editLaunchCommand(ui: ExtensionContext["ui"], next: Settings) {
+  let draft = JSON.stringify(next.launchArgsCommand) ?? "";
+  while (true) {
+    const value = await ui.editor('Launch command · JSON ["executable", "arg", …] · blank to clear', draft);
+    if (value === undefined) return false;
+    draft = value;
+    try {
+      next.launchArgsCommand = launchCommand(value.trim() ? JSON.parse(value) : undefined);
+      return true;
+    } catch (error) {
+      ui.notify(error instanceof SyntaxError ? "Enter a JSON array, not a shell command." : (error as Error).message, "warning");
+    }
+  }
+}
+
 export async function menu(ctx: ExtensionContext, settings: Settings, enabled: boolean,
   change: (next: Settings, enable: boolean) => void, activity: () => string[]) {
   const { ui } = ctx;
@@ -109,6 +128,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       "Thinking                   " + (settings.thinking ?? "Not set"),
       limits[0].padEnd(27) + settings.concurrency,
       limits[1].padEnd(27) + settings.launches,
+      "Launch command             " + (settings.launchArgsCommand ? "Configured" : "Not set"),
     ];
     const tasks = activity();
     if (tasks.length) choices.push("Tasks this request         " + tasks.length);
@@ -124,7 +144,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       change(settings, !enabled);
       return;
     }
-    if (field === 5) {
+    if (field === 6) {
       const selected = await ui.select("Tasks this request", tasks);
       if (selected) ui.notify(selected, "info");
       continue;
@@ -144,6 +164,8 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       const level = await ui.select("Thinking  ·  " + next.model, levels);
       if (!level) continue;
       next.thinking = level;
+    } else if (field === 5) {
+      if (!await editLaunchCommand(ui, next)) continue;
     } else {
       const key = field === 3 ? "concurrency" : "launches";
       const value = await ui.input(limits[field - 3], String(settings[key]));
