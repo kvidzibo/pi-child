@@ -21,6 +21,9 @@ settings, use `pi -e git:github.com/kvidzibo/pi-child` instead.
 
 ## Usage
 
+Choosing a child model? [Compare pass rates, costs and estimated times by thinking level](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md)
+on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
+
 1. Open `/pi-child`. Choose **Model** and a supported **Thinking** level.
 2. Optionally change **Max concurrent children** (3) or **Max launches per request** (8).
 3. Select **Enable for this session**. Ask Pi to delegate a self-contained task:
