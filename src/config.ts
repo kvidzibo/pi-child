@@ -162,8 +162,8 @@ async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: 
   return false;
 }
 
-export async function menu(ctx: ExtensionContext, settings: Settings, enabled: boolean,
-  change: (next: Settings, enable: boolean) => void, activity: () => { state: string; name: string }[],
+export async function menu(ctx: ExtensionContext, settings: Settings,
+  change: (next: Settings) => void, activity: () => { state: string; name: string }[],
   signal = new AbortController().signal, repair = false) {
   const { ui } = ctx;
   const limits = [
@@ -171,10 +171,9 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     ["launches", "Max launches per request"],
     ["timeoutMinutes", "Child timeout (minutes)", maxTimeoutMinutes],
   ] as const;
-  const launchField = 3 + limits.length;
+  const launchField = 2 + limits.length;
   while (!signal.aborted) {
     const choices = [
-      repair ? "Save repaired settings" : enabled ? "Disable for this session" : "Enable for this session",
       "Model                      " + (settings.model ?? "Not set"),
       "Thinking                   " + (settings.thinking ?? "Not set"),
       ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
@@ -182,26 +181,19 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     ];
     const tasks = activity();
     if (tasks.length) choices.push("Tasks this request         " + tasks.length);
-    const choice = await ui.select("Pi Child  ·  " + (enabled ? "On" : "Off"), choices);
+    const saveRepair = "Save repaired settings";
+    const choice = await ui.select("Pi Child", repair ? [saveRepair, ...choices] : choices);
     if (!choice || signal.aborted) return;
-    const field = choices.indexOf(choice);
-    if (field === -1) return;
-    if (field === 0 && repair) {
+    if (repair && choice === saveRepair) {
       await saveSettings(settings);
       if (signal.aborted) return;
-      change(settings, false);
+      change(settings);
       repair = false;
       ui.notify("Pi Child settings saved.", "info");
       continue;
     }
-    if (field === 0) {
-      if (!enabled && !configured(ctx, settings)) {
-        ui.notify("Select an available model and thinking level first.", "warning");
-        continue;
-      }
-      change(settings, !enabled);
-      return;
-    }
+    const field = choices.indexOf(choice);
+    if (field === -1) return;
     if (field === launchField + 1) {
       const summaries = tasks.map(t => t.state + "  ·  " + cleanPrompt(t.name).replace(/\s+/g, " ").slice(0, 120));
       const selected = await ui.select("Tasks this request", summaries);
@@ -209,8 +201,8 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       continue;
     }
     const next = { ...settings };
-    if (field === 1 || field === 2) {
-      if (field === 1) {
+    if (field === 0 || field === 1) {
+      if (field === 0) {
         const model = await selectModel(ctx, settings.model);
         if (!model) continue;
         next.model = model;
@@ -226,7 +218,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     } else if (field === launchField) {
       if (!await editLaunchCommand(ctx, next, signal)) continue;
     } else {
-      const [key, label, max] = limits[field - 3];
+      const [key, label, max] = limits[field - 2];
       const value = await ui.input(label, String(settings[key]));
       if (value === undefined) continue;
       if (!/^\d+$/.test(value.trim()) || !validLimit(Number(value), max)) {
@@ -244,6 +236,6 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     if (signal.aborted) return;
     if (field === launchField && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");
     settings = next;
-    change(next, enabled);
+    change(next);
   }
 }

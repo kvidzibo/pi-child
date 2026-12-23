@@ -134,16 +134,9 @@ export default function piChild(pi: ExtensionAPI) {
       };
     });
     if (ctx.mode === "tui") status = footer(ctx.ui, manager);
-    if (ctx.hasUI) ctx.ui.notify("Pi Child enabled for this session.", "info");
   }
 
-  pi.registerFlag("pi-child", {
-    type: "boolean",
-    description: "Enable Pi Child at startup using saved /pi-child settings",
-  });
-  pi.on("session_start", async (event, ctx) => {
-    if (event.reason !== "startup") return;
-    if (pi.getFlag("pi-child") !== true && process.env.PI_CHILD_ENABLED !== "1") return;
+  pi.on("session_start", async (_event, ctx) => {
     try {
       settings = await loadSettings();
       if (!configured(ctx, settings)) throw new Error("Select an available model and thinking level in /pi-child.");
@@ -238,7 +231,7 @@ export default function piChild(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("pi-child", {
-    description: "Configure child workers and enable or disable them for this session",
+    description: "Configure child workers and view tasks",
     async handler(_args, ctx) {
       if (!ctx.hasUI) throw new Error("Use /pi-child in an interactive session.");
       if (editing) {
@@ -250,17 +243,12 @@ export default function piChild(pi: ExtensionAPI) {
         let repair = false;
         if (!manager) settings = await loadSettings(() => { repair = true; });
         if (repair) ctx.ui.notify("Invalid pi-child.json. Review the settings and choose Save repaired settings to replace it.", "warning");
-        await menu(ctx, settings, !!manager, (next, enable) => {
+        await menu(ctx, settings, next => {
           const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches ||
             next.timeoutMinutes !== settings.timeoutMinutes;
           settings = next;
-          if (!enable) {
-            if (!manager) return;
-            stop();
-            hideTools();
-            ctx.ui.notify("Pi Child disabled.", "info");
-          } else if (!manager) {
-            start(ctx);
+          if (!manager) {
+            if (configured(ctx, settings)) start(ctx);
           } else {
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);

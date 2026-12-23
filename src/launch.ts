@@ -42,7 +42,7 @@ function parsePlan(stdout: string) {
   return { args, env: env as Record<string, string> };
 }
 
-// Startup opt-in belongs to the parent. Only the launch command can assign
+// Strip legacy opt-in and parent context. Only the launch command can assign
 // a new role and verification token to the worker.
 export function workerEnvironment() {
   const env = { ...process.env };
