@@ -28,7 +28,7 @@ function setup(t: TestContext, fg = (_color: string, s: string) => s) {
 
 test("the footer shows live runtime, freezes on completion and survives new requests until disabled", async t => {
   const { manager, bar, status, advance } = setup(t);
-  assert.equal(status(), "∴");
+  assert.equal(status(), undefined);
   const gate = Promise.withResolvers<void>();
   manager.submit("check", undefined, () => gate.promise);
   assert.match(status()!, /^∴ 0:00\s+1\/2$/);
@@ -48,6 +48,13 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   await manager.collect(true);
   manager.newRequest();
   manager.newRequest();
+  assert.match(status()!, /^∴ #2 0:02\s+✔ 1\s+✘ 1$/);
+  const snapshot = manager.snapshot();
+  manager.restore(undefined);
+  bar.paint();
+  assert.equal(status(), undefined);
+  manager.restore(snapshot);
+  bar.paint();
   assert.match(status()!, /^∴ #2 0:02\s+✔ 1\s+✘ 1$/);
   bar.clear();
   assert.equal(status(), undefined);
@@ -72,7 +79,7 @@ test("the timer starts when a queued child gets a slot", async t => {
 
 test("the indicator, ID and timer follow the displayed child's state, not aggregate counts", async t => {
   const { manager, status } = setup(t, (color, text) => `[${color}]${text}`);
-  assert.equal(status(), "[accent]∴");
+  assert.equal(status(), undefined);
   const gate = Promise.withResolvers<void>();
   manager.submit("first", undefined, async () => { throw new Error("failed"); });
   manager.submit("second", undefined, () => gate.promise);
@@ -117,7 +124,7 @@ test("bar settings reorder and label live values, suppress hidden and zero count
   const layout: BarItem[] = defaultBar.map(({ id }) => ({ id, format: "long" }));
   layout.reverse();
   bar.setBar(layout);
-  assert.equal(status(), "∴ Pi Child");
+  assert.equal(status(), undefined);
   const gate = Promise.withResolvers<void>();
   manager.submit("first", undefined, () => gate.promise);
   manager.submit("second", undefined, async () => { throw new Error("failed"); });
