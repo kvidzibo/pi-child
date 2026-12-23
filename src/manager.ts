@@ -16,6 +16,10 @@ interface Task<T> {
 export class Manager<T = unknown> {
   limits: Limits;
   tasks: Task<T>[] = [];
+  // Keep session totals and one timer target without retaining every past prompt.
+  completed = 0;
+  failed = 0;
+  lastFinished?: Task<T>;
   private nextId = 1;
   private launches = 0;
   private running = 0;
@@ -135,9 +139,15 @@ export class Manager<T = unknown> {
     } finally {
       if (task.state !== "queued") {
         task.finishedAt = performance.now();
+        this.lastFinished = task;
         this.running--;
       }
-      if (task.state !== "completed") task.state = "failed";
+      if (task.state === "completed") {
+        this.completed++;
+      } else {
+        task.state = "failed";
+        this.failed++;
+      }
       this.drain();
       this.update();
     }

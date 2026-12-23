@@ -74,6 +74,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         const { theme } = ui;
         const running = manager.tasks.filter(t => t.state === "running");
         const tasks = running.length ? running : manager.tasks.filter(t => t.finishedAt !== undefined);
+        if (!tasks.length && manager.lastFinished) tasks.push(manager.lastFinished);
         const title = running.length ? " Running children" : " Finished children";
         // Keep the editor and timer reachable even with a large concurrency limit.
         const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);

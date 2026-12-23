@@ -100,14 +100,16 @@ while children run and returns to `∴` when they finish. Disabling Pi Child hid
 queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
-footer keeps the last child’s runtime until the next request.
+footer keeps the last child’s runtime. Completed and failed counts accumulate
+across messages until you disable Pi Child or leave the session.
 
 In Pi’s fullscreen mode, click the timer or its child ID in the default
 footer to see each running child’s full prompt and elapsed time above the editor.
 Prompts wrap automatically. Scroll with the mouse wheel to read longer prompts.
 Click again or press Esc to close. The live list closes when all children stop.
 Click the final runtime to review the prompts and final runtimes of all children
-that started during the request, including those that failed.
+that started during the request, including those that failed. If none have
+started in the current request, the timer opens the last finished child.
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
 In Kitty with true color and graphics enabled, the footer uses a compact Comet

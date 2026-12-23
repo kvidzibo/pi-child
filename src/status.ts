@@ -14,22 +14,23 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
   const icons = footerIcons(ui);
   const panel = overview(ui, manager);
   function paint() {
-    const counts = { running: 0, queued: 0, completed: 0, failed: 0 };
+    const { completed, failed, lastFinished } = manager;
+    let running = 0, queued = 0;
     let active: Manager["tasks"][number] | undefined;
-    let last: Manager["tasks"][number] | undefined;
     for (const task of manager.tasks) {
-      counts[task.state]++;
+      if (task.state === "queued") queued++;
       // FIFO admission makes the first running child the longest-running one.
-      if (task.state === "running") active ??= task;
-      if (task.finishedAt !== undefined && task.finishedAt > (last?.finishedAt ?? -1)) last = task;
+      if (task.state === "running") {
+        running++;
+        active ??= task;
+      }
     }
-    const { running, queued, completed, failed } = counts;
     if (running && !timer) timer = setInterval(() => {
       frame = (frame + 1) % frames.length;
       paint();
     }, 80);
     if (!running) {
-      if (timer || !last) panel.close();
+      if (timer || !manager.tasks.length) panel.close();
       clearInterval(timer);
       timer = undefined;
       frame = 0;
@@ -48,9 +49,9 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       completed && stat("success", "✔", completed),
       failed && stat("error", "✘", failed),
     ].filter(Boolean);
-    const timed = active ?? last;
+    const timed = active ?? lastFinished;
     if (timed?.startedAt !== undefined) {
-      const id = manager.tasks.length > 1 ? `#${timed.taskId} ` : "";
+      const id = running + queued + completed + failed > 1 ? `#${timed.taskId} ` : "";
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
       const time = theme.fg("muted", id + duration(elapsed));
       parts.push(timerMark + time + timerMark);
