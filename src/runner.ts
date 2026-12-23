@@ -18,8 +18,8 @@ const cli = join(getPackageDir(), "dist", "bundle", "cli.js");
 
 // Match Pi's /session totals across all turns, not just the final context window.
 export async function sessionTokens(path: string) {
-  // Accounting has its own budget: the worker may already have timed out.
-  const stream = createReadStream(path, { signal: AbortSignal.timeout(2000) });
+  // A worker may already have timed out; its recorded turns are still valid.
+  const stream = createReadStream(path);
   let total = 0;
   try {
     for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {

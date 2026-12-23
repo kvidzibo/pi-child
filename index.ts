@@ -117,7 +117,7 @@ export default function piChild(pi: ExtensionAPI) {
 
   const statsKey = "pi-child-stats";
   let savedCount = 0;
-  let branchVersion = 0;
+  let settling: Promise<void> | undefined;
   function restoreStats(ctx: ExtensionContext) {
     if (!manager || manager.outstanding) return;
     // /tree hides bookkeeping entries. Selecting the final answer branches
@@ -148,10 +148,9 @@ export default function piChild(pi: ExtensionAPI) {
     status?.paint();
   }
 
-  pi.on("session_tree", (_event, ctx) => {
-    branchVersion++;
-    restoreStats(ctx);
-  });
+  // Finish writing the original branch before /tree switches the active leaf.
+  pi.on("session_before_tree", async () => { await settling; });
+  pi.on("session_tree", (_event, ctx) => restoreStats(ctx));
 
   function start(ctx: ExtensionContext) {
     pi.registerTool(tool);
@@ -260,26 +259,30 @@ export default function piChild(pi: ExtensionAPI) {
       ctx.signal?.addEventListener("abort", () => current.abort("Parent run aborted."), { once: true });
     }
   });
-  pi.on("agent_settled", async ({ aborted }) => {
+  async function settle(aborted: boolean, ctx: ExtensionContext) {
     clearInputTracking();
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;
     if (!current) return;
-    const branch = branchVersion;
     const finished = aborted || current.outstanding ? await current.cancel("Parent run ended.") : [];
-    if (manager !== current || branch !== branchVersion) return;
+    if (manager !== current) return;
     for (const result of finished) {
       pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(result) }, { triggerTurn: false });
     }
     const count = current.completed + current.failed;
     if (count !== savedCount) {
+      const leaf = ctx.sessionManager.getLeafId();
       const snapshot = await current.snapshot();
-      // /tree reuses the manager; never save the previous branch's prompts on its new leaf.
-      if (manager !== current || branch !== branchVersion) return;
+      if (manager !== current || ctx.sessionManager.getLeafId() !== leaf) return;
       pi.appendEntry(statsKey, snapshot);
       savedCount = count;
     }
+  }
+  pi.on("agent_settled", async ({ aborted }, ctx) => {
+    settling = settle(aborted, ctx);
+    try { await settling; }
+    finally { settling = undefined; }
   });
 
   pi.registerCommand("pi-child", {

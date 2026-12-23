@@ -57,7 +57,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   }
 
   type ChildManager = Manager<Awaited<ReturnType<typeof runChild>>>;
-  async function prompt(session: AgentSession, outcomes: ("completed" | "failed")[]) {
+  async function prompt(session: AgentSession, outcomes: ("completed" | "failed")[], usage?: Promise<number>) {
     requests.mock.resetCalls();
     let start: { manager: ChildManager; totals: number[]; lastId?: number; ids: number[] } | undefined;
     let beforeSettled: unknown[] | undefined;
@@ -67,7 +67,8 @@ test("child session stats persist at settlement and survive reload, but not a fr
         const manager = requests.mock.calls.at(-1)?.this as ChildManager | undefined;
         assert.ok(manager, "expected a child manager for the user prompt");
         start = { manager, totals: [manager.completed, manager.failed], lastId: manager.lastFinished?.taskId,
-          ids: outcomes.map((outcome, index) => manager.submit(`task ${index + 1}`, undefined, async () => {
+          ids: outcomes.map((outcome, index) => manager.submit(`task ${index + 1}`, undefined, async (_, record) => {
+            if (usage) record(usage);
             if (outcome === "failed") throw new Error("fixture failure");
             return { text: "fixture success", sessionId: "00000000-0000-4000-8000-000000000000",
               sessionFile: join(dir, "child.jsonl") };
@@ -123,4 +124,22 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.deepEqual(clean.totals, [0, 0]);
   assert.equal(clean.lastId, undefined);
   assert.deepEqual(clean.ids, [1]);
+
+  // Move to the first answer while the second snapshot is waiting on its transcript.
+  const previous = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
+  const saving = Promise.withResolvers<void>();
+  const usage = Promise.withResolvers<number>();
+  const snapshot = clean.manager.snapshot.bind(clean.manager);
+  t.mock.method(clean.manager, "snapshot", () => { saving.resolve(); return snapshot(); });
+  const next = prompt(fresh, ["completed"], usage.promise);
+  await saving.promise;
+  const latest = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
+  const navigation = fresh.navigateTree(previous.id);
+  await new Promise(resolve => setImmediate(resolve));
+  usage.resolve(8412);
+  await Promise.all([navigation, next]);
+  assert.equal(clean.manager.completed, 1);
+  await fresh.navigateTree(latest.id);
+  assert.equal(clean.manager.completed, 2);
+  assert.equal(clean.manager.lastFinished?.tokens, 8412);
 });
