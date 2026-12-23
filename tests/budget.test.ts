@@ -23,6 +23,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const resets = t.mock.method(Manager.prototype, "newRequest");
   let automation!: ExtensionAPI;
   let handleAutomation = false;
+  const delayed = Promise.withResolvers<void>();
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
@@ -30,6 +31,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     pi => {
       automation = pi;
       pi.on("input", event => {
+        if (event.text === "delayed") return delayed.promise;
         if (event.source === "extension" && event.text === "alias for duplicate") {
           return { action: "transform", text: "duplicate" };
         }
@@ -199,6 +201,35 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     const count = first === "rpc" ? 2 : 1;
     assert.deepEqual(deliveries, [["start", 1], ["A", count], ["B", second === "rpc" ? count + 1 : count]]);
   }
+
+  // The same visible history as a withdrawn user followed by a rewritten
+  // extension input. Pi never reports which input the later hook handled.
+  handleAutomation = false;
+  await run(async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    await enqueueAutomation("alias for X", "X");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+  handleAutomation = true;
+  await run(async () => {
+    assert.deepEqual(await Promise.all([
+      session.followUp("X"),
+      session.followUp("alias for X", undefined, { source: "extension" }),
+    ]), ["queued", "handled"]);
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+
+  // A later input may still be inside another extension when the first
+  // message leaves an apparently empty queue.
+  const release = session.subscribe(event => {
+    if (event.type === "message_start" && deliveries.at(-1)?.[0] === "release") delayed.resolve();
+  });
+  await run(async () => {
+    await session.followUp("release");
+    void session.followUp("delayed");
+  });
+  release();
+  assert.deepEqual(deliveries, [["start", 1], ["release", 2], ["delayed", 3]]);
 
   resets.mock.resetCalls();
   await session.prompt("original");

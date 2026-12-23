@@ -211,15 +211,13 @@ export default function piChild(pi: ExtensionAPI) {
     const automation = pending.findIndex(item => !item.user &&
       (item.batch >= pending[end].batch || (more && end === pending.length - 1) || item.text === text));
     if (automation !== -1) end = Math.min(end, automation);
-    if (more) {
-      const consumed = steer.splice(0, end + 1).length;
-      followUp.splice(0, end + 1 - consumed);
-    } else {
-      // No future delivery can disambiguate a withdrawn marker from an
-      // earlier batch and a later extension input transformed to its text.
-      steer.length = followUp.length = 0;
-      if (pending.some(item => !item.user && item.batch > pending[end].batch)) return;
-    }
+    // Later inputs may still be inside async hooks, even if Pi's queue is
+    // empty. Only consume candidates through this delivery.
+    const consumed = steer.splice(0, end + 1).length;
+    followUp.splice(0, end + 1 - consumed);
+    // A withdrawn user marker followed by rewritten automation looks
+    // identical to overlapping automation handled by a later hook.
+    if (!more && pending.some(item => !item.user && item.batch > pending[end].batch)) return;
     if (end === match && pending[end].user && !pending.some(item => !item.user && item.text === text)) {
       manager.newRequest();
     }
