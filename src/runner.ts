@@ -6,7 +6,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { launchPlan, role, type Events } from "./context.ts";
+import { launchPlan, role, untilAborted, type Events } from "./context.ts";
+import { endpointFingerprint } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import { spawnTask, waitForTask } from "./process.ts";
 
@@ -54,13 +55,13 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
     throw new Error("Invalid parent session ID.");
   }
-  const provider = config.model.split("/")[0];
-  const requiresProvider = ctx.modelRegistry.getRegisteredProviderIds().includes(provider);
   const plan = await launchPlan(events, config.model, cwd, signal).catch(error => {
     if (ctx.hasUI && !signal.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
     throw error;
   });
   signal.throwIfAborted();
+  const endpoint = await untilAborted(endpointFingerprint(ctx, config), signal);
+  if (!endpoint) throw new Error("Could not verify the child provider endpoint. Check /pi-child.");
   const agentDir = resolve(getAgentDir());
   const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
   await mkdir(sessionDir, { recursive: true, mode: 0o700 });
@@ -84,7 +85,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
       PI_CONTEXT_ROLE: plan ? role : undefined, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
       PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
-      PI_CHILD_PROVIDER: requiresProvider ? provider : undefined },
+      PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
   });
   const outputLimit = 50_000;
   let output = "", diagnostics = "";

@@ -77,6 +77,14 @@ The parent model sees the current concurrency, launch limit and child timeout
 in the tool description, even after you change them in `/pi-child`.
 The tool does not accept model, thinking or limit overrides.
 
+Pi Child pins the configured **child** model’s API and exact base URL when
+the parent accepts a task. At launch, it also checks the base URL resolved
+by provider authentication. If the worker’s directory selects a different
+endpoint, or a required provider extension is missing, the child fails before
+sending the task to the model. Configure the same route in both directories.
+These checks cover the routes Pi reports, not routing inside custom providers
+or virtual models.
+
 Each launch starts a new session. Pi saves child transcripts separately from
 the normal `/resume` list, even if the parent uses `--no-session`. The default path is
 `~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`

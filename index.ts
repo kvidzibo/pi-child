@@ -56,8 +56,8 @@ export default function piChild(pi: ExtensionAPI) {
     async execute(_id, { task, cwd }, signal, _update, ctx) {
       if (!manager) throw new Error("Pi Child is disabled.");
       if (!task.trim()) throw new Error("Provide a non-empty task.");
-      const config = settings;
-      if (!configured(ctx, config)) throw new Error("Child model or thinking level unavailable. Check /pi-child.");
+      const config = configured(ctx, settings);
+      if (!config) throw new Error("Child model or thinking level unavailable. Check /pi-child.");
       const directory = resolve(ctx.cwd, cwd ?? ".");
       // A nested call's signal can expire when its codemode script returns.
       signal?.throwIfAborted();

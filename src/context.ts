@@ -20,18 +20,23 @@ interface Plan {
   extensions?: string[];
 }
 
-export async function launchPlan(events: Events, model: string, cwd: string, signal: AbortSignal) {
-  const pending = request<Plan | undefined>(events, "pi-context:launch-v1", { model, cwd });
-  if (!pending) return;
-  // A slow catalog lookup must not hold the worker slot after cancellation.
+// Slow provider and preset lookups must not hold the worker slot after cancellation.
+export async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal) {
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal.reason);
   signal.addEventListener("abort", abort, { once: true });
   try {
-    const plan = await Promise.race([pending, cancelled.promise]);
-    if (plan !== undefined && !plan?.fingerprint) throw new Error("Missing Pi Context preset fingerprint.");
-    return plan;
+    if (signal.aborted) abort();
+    return await Promise.race([pending, cancelled.promise]);
   } finally {
     signal.removeEventListener("abort", abort);
   }
+}
+
+export async function launchPlan(events: Events, model: string, cwd: string, signal: AbortSignal) {
+  const pending = request<Plan | undefined>(events, "pi-context:launch-v1", { model, cwd });
+  if (!pending) return;
+  const plan = await untilAborted(pending, signal);
+  if (plan !== undefined && !plan?.fingerprint) throw new Error("Missing Pi Context preset fingerprint.");
+  return plan;
 }

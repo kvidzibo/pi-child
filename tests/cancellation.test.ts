@@ -12,7 +12,8 @@ import { Manager } from "../src/manager.ts";
 import { spawnTask, waitForTask } from "../src/process.ts";
 import { runChild } from "../src/runner.ts";
 
-const config = { ...defaults, model: "fixture/worker", thinking: "off" };
+const config = { model: "fixture/worker", thinking: "off", provider: "fixture", requiresProvider: false,
+  api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1" };
 const posix = { skip: process.platform === "win32", timeout: 12_000 };
 
 async function until<T>(check: () => T | Promise<T>, signal: AbortSignal, ms = 5000) {
@@ -138,7 +139,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
     else process.env.PI_OFFLINE = oldOffline;
   });
   await writeFile(join(f.dir, "models.json"), JSON.stringify({ providers: { fixture: {
-    api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", apiKey: "test", models: [{ id: "worker" }],
+    api: config.api, baseUrl: config.baseUrl, apiKey: "test", models: [{ id: "worker" }],
   } } }));
   await writeFile(extension, `
     import { spawn } from "node:child_process";
@@ -151,7 +152,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
     }
   `);
   const ctx = {
-    hasUI: false, modelRegistry: { getRegisteredProviderIds: () => [] }, sessionManager: { getSessionId: () => "test" },
+    hasUI: false, modelRegistry: { getProviderAuth: async () => undefined }, sessionManager: { getSessionId: () => "test" },
   } as unknown as ExtensionContext;
   const events: Pick<ExtensionAPI["events"], "emit"> = {
     emit(channel, payload) {
