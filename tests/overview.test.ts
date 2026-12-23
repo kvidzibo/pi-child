@@ -22,6 +22,8 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
   const originalStatuses = new Map(statuses);
   const above = new Container();
   const editor = new Container();
+  const prompt = Object.assign(new Container(), { getText: () => "", onSubmit() {}, isShowingAutocomplete: (): boolean => false });
+  editor.addChild(prompt);
   const below = new Container();
   const bottom = new Container();
   const builtin = Object.create(FooterComponent.prototype) as FooterComponent & Component;
@@ -93,7 +95,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
     });
   }
   return {
-    tui, above, below, bottom, builtin, originalMouse, manager, click, clear, listeners, statuses, originalStatuses,
+    tui, prompt, editor, above, below, bottom, builtin, originalMouse, manager, click, clear, listeners, statuses, originalStatuses,
     advance(ms: number) {
       now += ms;
       bar.paint();
@@ -176,6 +178,18 @@ test("an open overview tracks running children as queued work starts", async t =
   await manager.collect(true);
   assert.deepEqual(overview(), []);
   assert.notEqual(click(`#${next.id} 0:01`)?.handled, true, "finished timer is inert");
+});
+
+test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {
+  const { prompt, editor, input, submit, click, overview } = setup(t);
+  submit("single child");
+  click("0:00");
+  prompt.isShowingAutocomplete = () => true;
+  assert.equal(input(escape), false);
+  editor.clear();
+  editor.addChild(new Container());
+  assert.equal(input(escape), false);
+  assert.match(overview().join("\n"), /single child/);
 });
 
 test("Escape is consumed only when the overview is open, and clear removes the UI hooks", t => {

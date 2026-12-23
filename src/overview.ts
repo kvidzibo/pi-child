@@ -40,6 +40,13 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
     dock.handleMouse = click;
     const unsubscribe = ui.onTerminalInput(data => {
       if (!open || !matchesKey(data, "escape") || tui.hasOverlay()) return;
+      // Pi swaps the prompt out for non-overlay dialogs. Let them and the
+      // editor's autocomplete menu handle Escape before the overview.
+      const slot = tui.children.at(-3);
+      const prompt = slot instanceof Container && slot.children[0];
+      if (!prompt || !("getText" in prompt) || !("onSubmit" in prompt) || typeof prompt.onSubmit !== "function") return;
+      if ("isShowingAutocomplete" in prompt && typeof prompt.isShowingAutocomplete === "function"
+          && prompt.isShowingAutocomplete()) return;
       open = false;
       tui.requestRender();
       return { consume: true };
