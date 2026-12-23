@@ -46,6 +46,9 @@ Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
 without changing the parent or Pi's default. RPC uses a plain selection list.
 
 Pi Child settings are saved immediately to `pi-child.json` in Pi's agent directory.
+`/pi-child` reads the latest settings when you open it. If another session edits
+the file while the menu is open, unrelated changes are preserved. If an edit
+conflicts or the file needs repair, reopen `/pi-child` to review it.
 Once you save a valid model and thinking level, Pi Child starts immediately
 and automatically in every parent session, including after `/new`, `/resume`,
 forks and reloads. Child sessions never load the delegation tools or command.
@@ -156,8 +159,8 @@ that support launch events can still resolve presets without the menu shortcut.
 Enable Pi Context and the child's provider in user settings. When the preset
 filters extensions, only the selected user extensions and built-ins load
 alongside the child guard. Project extensions are not added as trusted CLI
-paths. If resolution fails or the assigned preset changes or fails to load,
-the child fails before sending the task to the model.
+paths. If multiple responders reply, resolution fails, or the assigned preset
+changes or fails to load, the child fails before sending the task to the model.
 
 **Upgrading to 0.15:** external launch commands are no longer supported.
 If `pi-child.json` contains `launchArgsCommand`, Pi Child stays disabled until

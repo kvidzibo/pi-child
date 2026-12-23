@@ -32,7 +32,7 @@ export default function piChild(pi: ExtensionAPI) {
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
   let startingUserMessage = false;
-  type QueuedInput = { text: string; user: boolean; batch: number };
+  type QueuedInput = { text: string; user: boolean; batch: number; startsBatch: boolean; possiblyDelivered?: boolean };
   let batch = 0;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
@@ -207,8 +207,9 @@ export default function piChild(pi: ExtensionAPI) {
     else {
       // A new empty queue can mean withdrawal, but overlapping input
       // hooks can also both see empty. Keep the candidates until delivery.
-      if (!ctx.hasPendingMessages()) batch++;
-      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", batch });
+      const startsBatch = !ctx.hasPendingMessages();
+      if (startsBatch) batch++;
+      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", batch, startsBatch });
     }
   });
   pi.on("before_agent_start", event => {
@@ -235,21 +236,25 @@ export default function piChild(pi: ExtensionAPI) {
     const pending = [...steer, ...followUp];
     const match = pending.findIndex(item => item.text === text);
     let end = Math.max(0, match);
-    // Never skip possible rewritten automation in the same batch. A
-    // previous batch can be stale after clearQueue, unless Pi still has
-    // deliveries waiting that the matching batch alone cannot explain.
+    // Don't skip possible rewritten automation. Stale markers (clearQueue
+    // or an ambiguous delivery) still count if Pi has more deliveries
+    // waiting than the matching input alone can explain.
     const more = ctx.hasPendingMessages();
-    const automation = pending.findIndex(item => !item.user &&
-      (item.batch >= pending[end].batch || (more && end === pending.length - 1) || item.text === text));
+    const automation = pending.findIndex(item => !item.user && (item.text === text ||
+      (item.batch >= pending[end].batch && (!item.possiblyDelivered || more)) || (more && end === pending.length - 1)));
     if (automation !== -1) end = Math.min(end, automation);
-    // A later batch of automation may have been rewritten to match an
-    // earlier withdrawn user marker. With two candidates and a second
-    // delivery pending, both are accounted for. Only retire an adjacent
-    // automation marker, never unrelated users between the two candidates.
-    const later = pending.findIndex(item => !item.user && item.batch > pending[end].batch);
-    const ambiguous = end === match && pending[end].user && later > end && !(more && pending.length === 2) &&
-      !pending.slice(end + 1, later).some(item => item.user && item.text === text && item.batch === pending[later].batch);
-    if (ambiguous && later === end + 1) end++;
+    // Rewritten automation may match a withdrawn user in an earlier batch.
+    // Within a batch the first input made the queue nonempty, but a later
+    // user may have been handled while that first input was still pending.
+    const candidate = pending[end];
+    const later = pending.findIndex(item => !item.user && (item.batch > candidate.batch ||
+      (item.batch === candidate.batch && !candidate.startsBatch && !item.startsBatch)));
+    // If Pi still has a delivery queued, the last marker can't explain this
+    // one too. An adjacent pair may have produced one message or two.
+    const ambiguous = end === match && candidate.user && later > end && !(more && later === pending.length - 1) &&
+      (candidate.batch === pending[later].batch ||
+        !pending.slice(end + 1, later).some(item => item.user && item.text === text && item.batch === pending[later].batch));
+    if (ambiguous && later === end + 1) pending[later].possiblyDelivered = true;
     // Later inputs may still be inside async hooks, even if Pi's queue is empty.
     const consumed = steer.splice(0, end + 1).length;
     followUp.splice(0, end + 1 - consumed);
@@ -306,12 +311,7 @@ export default function piChild(pi: ExtensionAPI) {
       }
       editing = new AbortController();
       try {
-        let repair = false;
-        if (!manager) settings = await loadSettings(reason => {
-          repair = true;
-          ctx.ui.notify(reason + " Review the settings and choose Save repaired settings to replace pi-child.json.", "warning");
-        });
-        await menu(pi.events, ctx, settings, next => {
+        await menu(pi.events, ctx, next => {
           const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches ||
             next.timeoutMinutes !== settings.timeoutMinutes;
           settings = next;
@@ -322,7 +322,7 @@ export default function piChild(pi: ExtensionAPI) {
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);
           }
-        }, () => manager?.tasks ?? [], editing.signal, repair, items => status?.setBar(items));
+        }, () => manager?.tasks ?? [], editing.signal, items => status?.setBar(items ?? settings.bottomBar));
       } finally {
         editing = undefined;
       }
