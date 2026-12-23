@@ -38,14 +38,24 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const total = running + queued + completed + failed;
     if (total) {
       values.indicator = icons.render(theme, taskColor, "∴");
-      values.total = theme.fg(taskColor, String(total));
+      values.total = theme.fg("muted", "Σ") + " " + theme.fg("text", String(total));
     }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
       values.elapsed = theme.fg(taskColor, duration(elapsed));
     }
-    if (running) values.running = theme.fg("text", String(running)) + theme.fg("dim", "/" + manager.limits.concurrency);
+    if (running) {
+      const limit = manager.limits.concurrency;
+      const ratio = theme.fg("text", String(running)) + theme.fg("dim", "/" + limit);
+      // Keep the meter one cell per slot. Limits can be arbitrarily large
+      // or lowered below the number of children already running.
+      const occupied = Math.min(running, limit);
+      const meter = limit <= 12
+        ? theme.fg("accent", "▪".repeat(occupied)) + theme.fg("dim", "▫".repeat(limit - occupied)) + " "
+        : "";
+      values.running = meter + ratio;
+    }
     if (queued) values.queued = stat("warning", "◕", queued);
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);

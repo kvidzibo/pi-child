@@ -95,17 +95,21 @@ under the active Pi agent directory. Transcripts can contain prompts, file conte
 and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
-The number next to `∴` is the total number of children on the current session
-branch. For example, `∴ 8  #5 1:23  3/3  ◕ 1  ✔ 3  ✘ 1` means eight children:
-three running at a limit of three, one queued, three completed and one failed
-or cancelled. Zero counts are hidden, and the footer stays hidden until the
-first child starts.
+The footer stays hidden until the first child starts. For example,
+`∴ Σ 8  #5 1:23  ▪▪▪ 3/3  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
+session branch: three running at a limit of three, one queued, three completed
+and one failed or cancelled. Zero counts are hidden.
+
+While children run, each filled square represents an occupied slot and each
+outline an available one. For example, `▪▪▪▫▫▫ 3/6` means three of six slots
+are in use. Limits above 12 show only the ratio to keep the footer compact.
 
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
-footer keeps the last child’s runtime. The indicator, total, task ID and timer
-use the theme’s accent while running, then switch to the success or error colour
-for the last child to finish. Completed and failed counts accumulate across
+footer keeps the last child’s runtime. The indicator, task ID and timer use the
+theme’s accent while running, then switch to the success or error colour for
+the last child to finish. The total (Σ) stays neutral, regardless of that
+child’s outcome. Completed and failed counts accumulate across
 messages. After a run with children settles, Pi Child saves the totals,
 finished prompts, runtimes, token counts and final context readings in the
 parent session, outside the model’s context. `/reload` and `/resume` restore
@@ -114,7 +118,7 @@ the current branch’s statistics and continue task numbering. `/new` starts fre
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time and each count. Select a row with ↑/↓ and use ←/→ to
 choose **Off**, **Short** (the default) or **Long** (with a label). For example,
-**Total** can appear as `8` or `8 total`. Use Alt+↑/↓ to move a row. The list
+**Total** can appear as `Σ 8` or `Σ 8 total`. Use Alt+↑/↓ to move a row. The list
 runs from left to right in the footer; hidden rows keep their place.
 The examples show sample values while the footer previews live data.
 Press Enter to save in `pi-child.json` or Esc to discard changes.
