@@ -114,7 +114,9 @@ test("automatic parent activation across sessions, background delegation, worker
         if (PI_CONTEXT_ROLE === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
         if (PI_CONTEXT_ROLE === "pi-child") {
           writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
-          pi.events.on("pi-context:active-v1", ({reply}) => reply(mode() === "changed" ? "changed" : "worker"));
+          for (const fingerprint of JSON.parse(mode())) {
+            pi.events.on("pi-context:active-v1", ({reply}) => reply(fingerprint));
+          }
         }
       } else if (existsSync(marker)) {
         pi.events.on("pi-context:launch-v1", ({role, model, cwd, reply}) => {
@@ -487,7 +489,7 @@ test("automatic parent activation across sessions, background delegation, worker
 
   await writeFile(settingsFile, JSON.stringify(saved));
   const marker = join(dir, "preset-mode");
-  await writeFile(marker, "assigned");
+  await writeFile(marker, JSON.stringify(["worker"]));
   await command("/new");
   await writeFile(join(agent, "extensions", "unwanted.ts"), `
     import { writeFileSync } from "node:fs";
@@ -495,19 +497,25 @@ test("automatic parent activation across sessions, background delegation, worker
     export default function unwanted() {}
   `);
   await command("/pi-child", ["Max launches", "2", null]);
+  const workerRequests = () => requests.filter(r => r.model === "worker").length;
+  const before = workerRequests();
   const planned = await command("parallel checks");
   assert.equal(planned.launches.length, 2);
+  const after = workerRequests();
+  assert.equal(after, before + 2);
   assert.equal([...planned.delivered.join("\n").matchAll(/worker answer/g)].length, 2);
   assert.equal(await readFile(join(dir, "checks"), "utf8"), "xx");
   assert.equal(await readFile(join(dir, "launched"), "utf8"), "worker");
   await assert.rejects(readFile(join(dir, "unwanted")), { code: "ENOENT" });
 
-  await writeFile(marker, "changed");
-  const before = requests.filter(r => r.model === "worker").length;
-  const changed = await command("parallel checks");
-  assert.equal(changed.launches.length, 2);
-  assert.equal([...changed.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2);
-  assert.equal(requests.filter(r => r.model === "worker").length, before);
+  for (const replies of [[], ["changed"], ["changed", "worker"], ["worker", "changed"], ["worker", "worker"]]) {
+    const mode = JSON.stringify(replies);
+    await writeFile(marker, mode);
+    const blocked = await command("parallel checks");
+    assert.equal(blocked.launches.length, 2, mode);
+    assert.equal(workerRequests(), after, mode);
+    assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
+  }
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
@@ -519,17 +527,17 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /cannot resolve worker/);
   assert.equal(errors.length, 2);
   for (const error of errors) assert.match(error, /Pi Child: cannot resolve worker/);
-  assert.equal(requests.filter(r => r.model === "worker").length, before);
+  assert.equal(workerRequests(), after);
   for (const mode of ["filtered-conflict", "failed-conflict"]) {
     await writeFile(marker, mode);
     const conflict = await command("parallel checks");
     assert.equal(conflict.launches.length, 2);
     assert.equal([...conflict.delivered.join("\n").matchAll(/Multiple Pi Context replies/g)].length, 2);
-    assert.equal(requests.filter(r => r.model === "worker").length, before);
+    assert.equal(workerRequests(), after);
   }
   await writeFile(marker, "default");
   await command("parallel checks");
-  assert.equal(requests.filter(r => r.model === "worker").length, before + 2);
+  assert.equal(workerRequests(), after + 2);
   assert.equal(await readFile(join(dir, "unwanted"), "utf8"), "ran", "one undefined reply permits normal discovery");
   await rm(marker);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });
