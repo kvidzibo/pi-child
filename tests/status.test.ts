@@ -123,6 +123,35 @@ test("time follows the oldest running child, then the last to finish", async t =
   assert.match(status()!, /^∴ Σ 3\s+#2 0:06\s+✔ 2\s+✘ 1$/);
 });
 
+test("warnings lead the footer even for a newer child with hidden ID and timer", async t => {
+  const { manager, status, bar, advance } = setup(t);
+  const gate = Promise.withResolvers<void>();
+  manager.submit("first", undefined, () => gate.promise);
+  advance(10_000);
+  manager.submit("second", undefined, () => gate.promise);
+  const [first, second] = manager.tasks;
+  first.activity = { label: "Model response", since: 5000, warning: false, timeoutMinutes: 10 };
+  second.activity = { label: "Tool: bash", since: 10_000, warning: true, timeoutMinutes: 10 };
+  advance(65_000);
+  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}∴ Σ 2${gap}#1 1:15 Model response${gap}▪▪`);
+  bar.setBar([{ id: "running", format: "short" }]);
+  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}▪▪`);
+  bar.setBar(defaultBar.map(item => ({ ...item, format: "off" })));
+  first.activity.warning = true;
+  advance(1000);
+  assert.equal(status(), "⚠ #1 +1 Model response 1:11");
+  first.activity.warning = second.activity.warning = false;
+  bar.paint();
+  assert.equal(status(), undefined);
+  bar.setBar([{ id: "elapsed", format: "long" }]);
+  first.activity.label = "Retry";
+  bar.paint();
+  assert.equal(status(), "Elapsed 1:16 Retry");
+  gate.resolve();
+  await manager.collect(true);
+  assert.equal(status(), "Elapsed 1:06");
+});
+
 test("compact layout separates elapsed, total and capacity and drops idle capacity", async t => {
   const { manager, bar, status, advance } = setup(t);
   bar.setBar([

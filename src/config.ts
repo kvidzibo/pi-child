@@ -8,11 +8,14 @@ import { getAgentDir, ModelSelectorComponent, type ExtensionCommandContext, type
 import { readBar, type BarItem } from "./bar.ts";
 import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
-import { cleanPrompt } from "./overview.ts";
+import { cleanPrompt, duration } from "./overview.ts";
+import { defaultStalls, editStalls, readStalls, type StallSettings } from "./stall-settings.ts";
+import type { Activity } from "./stalls.ts";
 import { assignment, type Events } from "./context.ts";
 
 export interface Settings {
   bottomBar?: BarItem[];
+  stalls?: StallSettings;
   model?: string;
   thinking?: string;
   concurrency: number;
@@ -51,8 +54,10 @@ function parseSettings(source: string | undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
   }
   const bottomBar = readBar(raw?.bottomBar);
+  const stalls = readStalls(raw?.stalls);
   const settings: Settings = {
     ...(bottomBar && { bottomBar }),
+    ...(stalls && { stalls }),
     model: typeof raw?.model === "string" ? raw.model : undefined,
     thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
     concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
@@ -152,8 +157,25 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
+interface TaskSummary {
+  state: string;
+  name: string;
+  activity?: Activity;
+}
+
+function taskSummary({ state, name, activity }: TaskSummary) {
+  const parts = [state];
+  if (activity) {
+    const { label, since, warning, timeoutMinutes } = activity;
+    const phase = `${label} ${duration(performance.now() - since)}`;
+    parts.push(warning ? `⚠ ${phase} (${timeoutMinutes}m timeout)` : phase);
+  }
+  parts.push(cleanPrompt(name).replace(/\s+/g, " ").slice(0, 120));
+  return parts.join("  ·  ");
+}
+
 export async function menu(events: Events, ctx: ExtensionCommandContext,
-  change: (next: Settings) => void, activity: () => { state: string; name: string }[],
+  change: (next: Settings) => void, activity: () => TaskSummary[],
   signal = new AbortController().signal, preview: (items?: BarItem[]) => void = () => {}) {
   const { ui } = ctx;
   const file = join(getAgentDir(), "pi-child.json");
@@ -172,6 +194,12 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     base = saved;
     settings = saved.settings;
     change(settings);
+    return true;
+  }
+  async function apply(patch: Partial<Settings>) {
+    if (signal.aborted) return false;
+    if (!base.repair) return save(patch);
+    settings = { ...settings, ...patch };
     return true;
   }
   const limits = [
@@ -194,6 +222,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       "Thinking                   " + (settings.thinking ?? "Not set"),
       ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
     ];
+    const stallsField = choices.push("Stall detection            " + ((settings.stalls ?? defaultStalls).enabled ? "On" : "Off")) - 1;
     const contextField = preset === undefined ? -1 : choices.push("Pi Context                 " + preset) - 1;
     const barField = choices.length;
     if (ctx.mode === "tui") choices.push("Bottom bar                 " + (settings.bottomBar ? "Custom" : "Default"));
@@ -210,14 +239,21 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     }
     const field = choices.indexOf(choice);
     if (field === -1) return;
+    if (field === stallsField) {
+      if (!await editStalls(ui, settings.stalls, signal, stalls => apply({ stalls }))) return;
+      continue;
+    }
     if (field === contextField) {
       await contextPreset(true);
       continue;
     }
     if (field === tasksField) {
-      const summaries = tasks.map(t => t.state + "  ·  " + cleanPrompt(t.name).replace(/\s+/g, " ").slice(0, 120));
+      const current = activity();
+      if (!current.length) continue;
+      const summaries = current.map(taskSummary);
       const selected = await ui.select("Tasks this request", summaries);
-      if (selected) ui.notify(selected, "info");
+      const task = selected && current[summaries.indexOf(selected)];
+      if (task) ui.notify(taskSummary(task), "info");
       continue;
     }
     const patch: Partial<Settings> = {};
@@ -255,8 +291,6 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       }
       patch[key] = Number(value);
     }
-    if (signal.aborted) return;
-    if (base.repair) settings = { ...settings, ...patch };
-    else if (!await save(patch)) return;
+    if (!await apply(patch)) return;
   }
 }

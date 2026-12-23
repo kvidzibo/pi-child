@@ -45,9 +45,10 @@ const span = (pieces: Piece[]) => pieces.reduce((n, p) => n + visibleWidth(typeo
 const gap = (n: number) => " ".repeat(Math.max(0, n));
 
 function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: boolean, width: number,
-  top: string, stacked: string, context: string): Piece[][] {
+  top: string, stacked: string, usageWidth: number): Piece[][] {
   const count = (calls(task) + (task.toolCalls === 1 ? " " : "")).padStart(14);
-  const prefix = top + theme.fg("muted", gap(20 - context.length + (context ? 0 : separator.length)) + separator)
+  // Reserve a context column while usage is unknown; a phase label can use that space.
+  const prefix = top + theme.fg("muted", gap(usageWidth - visibleWidth(top)) + separator)
     + count + "    ";
   const requested = theme.fg("warning", "Wrap-up requested");
   const control = (op: Action["op"], label: string, compact: string) =>
@@ -126,8 +127,12 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
       return !("isShowingAutocomplete" in prompt && typeof prompt.isShowingAutocomplete === "function"
         && prompt.isShowingAutocomplete());
     }
+    function runningTasks() {
+      return manager.tasks.filter(t => t.state === "running")
+        .sort((a, b) => Number(!!b.activity?.warning) - Number(!!a.activity?.warning));
+    }
     function choose(step = 0) {
-      const list = manager.tasks.filter(actionable);
+      const list = runningTasks().filter(actionable);
       if (!list.length) return;
       const visible = hits.find(hit => hit.task && list.includes(hit.task));
       const index = focus ? list.indexOf(focus.task) : -1;
@@ -245,7 +250,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           announce([`#${finished.taskId} ${finished.killed ? "killed" : "wrapped up"}`, calls(finished),
             ...(started ? [`#${started.taskId} started`] : [])].join(separator));
         }
-        running = manager.tasks.filter(t => t.state === "running");
+        running = runningTasks();
         queued = manager.tasks.filter(t => t.state === "queued");
         if (focus && (!running.includes(focus.task) || !actionable(focus.task) || !available())) focus = undefined;
         const tasks = [
@@ -288,32 +293,45 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         let focusedStart: number | undefined;
         const timeWidth = duration(longest).length;
         const tokenWidth = mostTokens.toLocaleString("en-US").length;
-        for (const task of tasks) {
-          // One extra line is enough to enable scrolling; don't wrap the entire history.
-          if (lines.length) lines.push(divider);
-          if (lines.length > offset + size && (!focus || focusedStart !== undefined)) break;
-          if (focus?.task === task) focusedStart = lines.length;
+        function metadata(task: Task) {
           const [color, icon] = states[task.state];
           const id = muted(`#${task.taskId}`) + "  " + theme.fg(color, `${icon} ${task.state}`);
           const ms = elapsedMs(task);
           const elapsed = ms === undefined ? "" : duration(ms).padStart(timeWidth);
           const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
             task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
-          const { context } = task;
-          const stats = [elapsed, tokens].filter(Boolean);
-          let ctx = "";
+          const { activity, context } = task;
+          const stats: string[] = [];
+          if (elapsed) stats.push(activity?.warning
+            ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
+          if (tokens) stats.push(theme.fg("muted", tokens));
+          if (activity) {
+            const phase = `${activity.label} ${duration(now - activity.since)}`;
+            stats.push(activity.warning ? theme.fg("warning", `⚠ ${phase}`) : theme.fg("accent", phase));
+          }
           if (context) {
             const { tokens: used, contextWindow } = context;
             const percent = Math.round(100 * used / contextWindow);
-            ctx = `ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`;
-            stats.push(ctx);
+            stats.push(muted(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
           }
-          const usage = stats.length ? separator + stats.join(separator) : "";
-          const top = usage ? truncateToWidth(id, statusWidth, "", true) + muted(usage) : id;
-          const stacked = visibleWidth(top) <= contentWidth || !usage ? top : id + "\n" + muted(stats.join("  ").trimStart());
+          const usage = stats.length ? muted(separator) + stats.join(muted(separator)) : "";
+          const top = usage ? truncateToWidth(id, statusWidth, "", true) + usage : id;
+          const stacked = visibleWidth(top) <= contentWidth || !usage ? top : id + "\n" + stats.join("  ");
+          return { id, color, stats, top, stacked };
+        }
+        // Keep counts and actions aligned even when phases and context lengths differ.
+        const live = running.map(metadata);
+        const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
+          statusWidth + timeWidth + 2 * separator.length + 20);
+        for (const [i, task] of tasks.entries()) {
+          // One extra line is enough to enable scrolling; don't wrap the entire history.
+          if (lines.length) lines.push(divider);
+          if (lines.length > offset + size && (!focus || focusedStart !== undefined)) break;
+          if (focus?.task === task) focusedStart = lines.length;
+          const { id, color, stats, top, stacked } = live[i] ?? metadata(task);
           if (task.state === "running") {
             const decision = deciding() && focus?.task === task;
-            for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, ctx)) {
+            for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth)) {
               let line = "";
               for (const p of pieces) {
                 line += typeof p === "string" ? p : button({ task, op: p.op }, p.label, visibleWidth(line));
@@ -329,7 +347,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
               const space = contentWidth - visibleWidth(id + end);
               if (space > 0) row(id + gap(space) + end);
               else { row(id); row(end); }
-              if (stats.length) row(muted(stats.join("  ").trimStart()));
+              if (stats.length) row(stats.join("  "));
             }
           }
 

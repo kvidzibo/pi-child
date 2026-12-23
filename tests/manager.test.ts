@@ -101,14 +101,11 @@ test("wrap-up is one-shot, preserves live calls and can finish normally across a
   const update = t.mock.fn();
   const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, update);
   const finish = Promise.withResolvers<string>();
-  const id = manager.submit("wrap", t.signal, async (signal, _, __, controls) => {
+  const id = manager.submit("wrap", t.signal, async (signal, _, __, _monitor, controls) => {
     // A request can arrive as soon as the running row is visible, before worker startup.
     assert.ok(controls.wrapUp.aborted);
     assert.ok(!signal.aborted);
-    controls.recordToolCalls(4);
-    controls.recordToolCalls(2);
-    controls.recordToolCalls(4.5);
-    controls.recordToolCalls(Infinity);
+    controls.toolStarted();
     return finish.promise;
   });
   assert.equal(manager.kill(id), false);
@@ -117,14 +114,14 @@ test("wrap-up is one-shot, preserves live calls and can finish normally across a
   update.mock.resetCalls();
   assert.equal(manager.requestWrapUp(id), false);
   await setImmediate();
-  assert.equal(manager.tasks[0].toolCalls, 4);
-  assert.equal(update.mock.callCount(), 1, "only a valid increase triggers a repaint");
+  assert.equal(manager.tasks[0].toolCalls, 1);
+  assert.equal(update.mock.callCount(), 1, "one update for each tool start");
   finish.resolve("partial progress");
   assert.deepEqual(await manager.collect(true), [{ taskId: id, value: "partial progress" }]);
   assert.equal(manager.kill(id), false);
   const snapshot = await manager.snapshot();
   manager.restore(snapshot);
-  assert.equal(manager.tasks[0].toolCalls, 4);
+  assert.equal(manager.tasks[0].toolCalls, 1);
   assert.equal(manager.tasks[0].wrapRequested, true);
   manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], toolCalls: -1 }] });
   assert.equal(manager.tasks[0].toolCalls, undefined);
@@ -134,9 +131,9 @@ test("killing a requested child delivers one failure, preserves siblings and adm
   const manager = new Manager({ concurrency: 2, launches: 3, timeoutMinutes: 1 }, () => {});
   const stop = Promise.withResolvers<void>();
   const sibling = Promise.withResolvers<string>();
-  const id = manager.submit("stop", t.signal, async (signal, _, __, controls) => {
-    controls.recordToolCalls(1);
-    controls.wrapUp.addEventListener("abort", () => controls.recordToolCalls(2));
+  const id = manager.submit("stop", t.signal, async (signal, _, __, _monitor, controls) => {
+    controls.toolStarted();
+    controls.wrapUp.addEventListener("abort", controls.toolStarted);
     signal.addEventListener("abort", () => stop.resolve());
     await stop.promise;
     return "too late";
