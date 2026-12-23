@@ -1,12 +1,13 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { duration, overview, statusMark } from "./overview.ts";
+import { defaultBar, formatItem, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
 import type { Manager } from "./manager.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
 const key = "pi-workers";
 
-export function footer(ui: ExtensionUIContext, manager: Manager) {
+export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem[] = defaultBar) {
   let timer: NodeJS.Timeout | undefined;
   const icons = footerIcons(ui);
   const panel = overview(ui, manager);
@@ -32,26 +33,41 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
     const { theme } = ui;
     const stat = (color: ThemeColor, icon: string, count: number) =>
       icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
-    let label = icons.render(theme, "accent", "∴");
     const timed = active ?? lastFinished;
+    const values: Partial<Record<BarId, string>> = {};
     if (timed?.startedAt !== undefined) {
-      const id = running + queued + completed + failed > 1 ? `#${timed.taskId} ` : "";
+      if (running + queued + completed + failed > 1) values.taskId = theme.fg("muted", "#" + timed.taskId);
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
-      label += " " + theme.fg("muted", id + duration(elapsed));
+      values.elapsed = theme.fg("muted", duration(elapsed));
     }
-    const parts = [
-      label,
-      running && theme.fg("text", String(running)) + theme.fg("dim", "/" + manager.limits.concurrency),
-      queued && stat("warning", "◕", queued),
-      completed && stat("success", "✔", completed),
-      failed && stat("error", "✘", failed),
-    ].filter(Boolean);
-    // Pi collapses repeated ASCII spaces in the footer.
-    ui.setStatus(key, statusMark + parts.join("\u00a0\u00a0") + statusMark);
+    if (running) values.running = theme.fg("text", String(running)) + theme.fg("dim", "/" + manager.limits.concurrency);
+    if (queued) values.queued = stat("warning", "◕", queued);
+    if (completed) values.completed = stat("success", "✔", completed);
+    if (failed) values.failed = stat("error", "✘", failed);
+    values.indicator = icons.render(theme, "accent", "∴");
+
+    let text = "";
+    let previous: BarId | undefined;
+    for (const item of layout) {
+      const value = values[item.id];
+      if (!value || item.format === "off") continue;
+      // Keep the original compact "∴ #4 1:11" group. Pi collapses repeated ASCII spaces.
+      const compact = (previous === "indicator" && (item.id === "taskId" || item.id === "elapsed")) ||
+        (previous === "taskId" && item.id === "elapsed");
+      if (previous) text += compact ? " " : "\u00a0\u00a0";
+      text += formatItem(item, value);
+      previous = item.id;
+    }
+    if (!text) panel.close();
+    ui.setStatus(key, text ? statusMark + text + statusMark : undefined);
   }
   paint();
   return {
     paint,
+    setBar(items: BarItem[] = defaultBar) {
+      layout = items;
+      paint();
+    },
     clear() {
       clearInterval(timer);
       ui.setStatus(key, undefined);

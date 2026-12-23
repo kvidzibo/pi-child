@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { defaultBar, type BarItem } from "../src/bar.ts";
 import { Manager } from "../src/manager.ts";
 import { footer } from "../src/status.ts";
 
@@ -93,4 +94,28 @@ test("time follows the oldest running child, then the last to finish", async t =
   await manager.collect(true);
   advance(5000);
   assert.match(status()!, /^∴ #2 0:06\s+✔ 2\s+✘ 1$/);
+});
+
+test("bar settings reorder and label live values, suppress hidden and zero counts and restore defaults", async t => {
+  const { manager, bar, status, advance } = setup(t);
+  const layout: BarItem[] = defaultBar.map(({ id }) => ({ id, format: "long" }));
+  layout.reverse();
+  bar.setBar(layout);
+  assert.equal(status(), "∴ Pi Child");
+  const gate = Promise.withResolvers<void>();
+  manager.submit("first", undefined, () => gate.promise);
+  manager.submit("second", undefined, async () => { throw new Error("failed"); });
+  manager.submit("queued", undefined, async () => {});
+  advance(71_000);
+  assert.match(status()!, /^◕ 1 queued\s+2\/2 running\s+Elapsed 1:11\s+Task #1\s+∴ Pi Child$/);
+  await manager.tasks[1].result;
+  await manager.tasks[2].result;
+  bar.setBar(layout.map(item => item.id === "elapsed" ? { ...item, format: "off" } : item));
+  assert.match(status()!, /^✘ 1 failed\s+✔ 1 completed\s+1\/2 running\s+Task #1\s+∴ Pi Child$/);
+  bar.setBar(layout.map(({ id }) => ({ id, format: "off" })));
+  gate.resolve();
+  await manager.collect(true);
+  assert.equal(status(), undefined);
+  bar.setBar();
+  assert.match(status()!, /^∴ #1 1:11\s+✔ 2\s+✘ 1$/);
 });

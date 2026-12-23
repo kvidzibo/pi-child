@@ -7,6 +7,7 @@ import { initTheme, ModelSelectorComponent, type ExtensionAPI, type ExtensionCom
   type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
+import { defaultBar } from "../src/bar.ts";
 import { configured, defaults, loadSettings, menu } from "../src/config.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -409,4 +410,22 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
 
   await menu(ctx, { ...defaults, model: "fixture/child" }, () => assert.fail("cancelled"), () => []);
   assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
+});
+
+test("bottom bar preferences round trip and invalid layouts don't break other settings", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const layout = [...defaultBar].reverse();
+  const save = async (bottomBar: unknown) => {
+    await writeFile(file, JSON.stringify({ bottomBar, concurrency: 7 }));
+    const settings = await loadSettings();
+    assert.equal(settings.concurrency, 7);
+    return settings.bottomBar;
+  };
+  assert.deepEqual(await save(layout), layout);
+  for (const invalid of [null, [], layout.slice(1), [layout[1], ...layout.slice(1)],
+    [{ id: "unknown", format: "short" }, ...layout.slice(1)],
+    [{ ...layout[0], format: "invalid" }, ...layout.slice(1)]]) {
+    assert.equal(await save(invalid), undefined);
+  }
 });
