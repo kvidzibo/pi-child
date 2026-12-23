@@ -311,9 +311,9 @@ test("automatic parent activation across sessions, background delegation, worker
   const settingsFile = join(agent, "pi-child.json");
   const initial = JSON.parse(await readFile(settingsFile, "utf8"));
   assert.equal(initial.launches, 8);
-  await command("/pi-child", ["Stall detection", "Tool notification", "200", "Notify parent", null, null]);
+  await command("/pi-child", ["Stall detection", "Default command timeout", "90", "Tool notification", "200", "Notify parent", null, null]);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).stalls,
-    { ...defaultStalls, toolNotify: 200, notifyParent: false });
+    { ...defaultStalls, commandTimeout: 90, toolNotify: 200, notifyParent: false });
   await command("/pi-child", ["Stall detection", "Restore defaults", null, null]);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), initial);
   await writeFile(settingsFile, JSON.stringify({ ...initial, launches: 1 }));
@@ -586,6 +586,59 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   return { agent, parent, work, requests, provider, print };
 }
 
+for (const timeout of [undefined, 1, 0]) {
+  test(`child shell timeouts with commandTimeout=${timeout} let the worker continue`, { timeout: 30000 },
+    t => checkCommandTimeout(t, timeout));
+}
+
+async function checkCommandTimeout(t: TestContext, commandTimeout: number | undefined) {
+  // Exercise a real default timeout at 1s and an explicit shorter timeout otherwise.
+  const steps = [
+    ["bash", { command: "printf started >> result; sleep 5; printf late >> result", timeout: commandTimeout === 1 ? undefined : 1 }],
+    ["bash", { command: "printf continued >> result" }],
+    ["codemode", { code: `return await Promise.all([
+      tools.bash({command: "printf nested"}), tools.bash({command: "printf explicit", timeout: 240})
+    ])` }],
+  ] as const;
+  let turn = 0;
+  const { agent, work, requests, provider, print } = await delegationFixture(t, (res, model) => {
+    if (model !== "worker") return false;
+    const step = steps[turn++];
+    if (!step) return false;
+    const [name, args] = step;
+    complete(res, model, "", [{ id: "step_" + turn, index: 0, type: "function",
+      function: { name, arguments: JSON.stringify(args) } }]);
+    return true;
+  });
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "parent",
+    defaultTools: ["+codemode"], retry: { enabled: false } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off",
+    stalls: { enabled: false, commandTimeout } }));
+  // Observe effective arguments after execution without making the suite wait a minute.
+  await writeFile(join(agent, "extensions", "observe.ts"), `
+    import { appendFileSync } from "node:fs";
+    export default function(pi) {
+      pi.on("tool_result", ({ toolName, input, parentToolCallId }) => {
+        if (toolName === "bash") appendFileSync("timeouts", (parentToolCallId ? "nested:" : "direct:") + input.timeout + "\\n");
+      });
+    }
+  `);
+  const { stderr } = await print(["--no-approve", "-p", "delegate"]);
+  const workers = requests.filter(r => r.model === "worker");
+  assert.equal(workers.length, 4, stderr);
+  assert.match(messageText(workers[1].messages.at(-1).content), /Command timed out after 1 second/);
+  const prompt = JSON.stringify(workers[1].messages);
+  assert.match(prompt, /Do not retry unchanged/);
+  const seconds = commandTimeout ?? 60;
+  assert.ok(prompt.includes(seconds ? `Shell commands default to ${seconds}s` : "Shell commands have no default timeout"));
+  assert.equal(await readFile(join(work, "result"), "utf8"), "startedcontinued");
+  assert.deepEqual((await readFile(join(work, "timeouts"), "utf8")).trim().split("\n").sort(), [
+    "direct:1", `direct:${seconds || undefined}`, "nested:240", `nested:${seconds || undefined}`,
+  ].sort());
+  assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
+}
+
 test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {
   let wrapUp = new AbortController();
   let calls = 0;
@@ -611,7 +664,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   function run(requiresProvider = false) {
     return runChild({ emit() {} }, ctx, { model: "fixture/worker", provider: "fixture", requiresProvider,
       api: route.api, baseUrl: route.baseUrl, thinking: "off" }, "do work", work, t.signal, () => {}, () => {}, undefined,
-      { wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
+      { commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
   }
   function steering(index: number) {
     return requests[index].messages.filter(m => messageText(m.content).includes("Wrap up now"));
@@ -766,7 +819,7 @@ async function stalledDelegation(t: TestContext, scenario: "recover" | "exhaust"
     workerRequests++;
     if (workerRequests === 1 && scenario === "after tool") {
       complete(res, model, "", [{ id: "slow_tool", index: 0, type: "function",
-        function: { name: "bash", arguments: JSON.stringify({ command: "printf done >> result; sleep 3" }) } }]);
+        function: { name: "bash", arguments: JSON.stringify({ command: "printf done >> result; sleep 3", timeout: 240 }) } }]);
     } else if (workerRequests === 1 || (workerRequests === 2 && scenario !== "recover")) {
       streams.push(res);
       slowStream(res);

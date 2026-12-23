@@ -55,6 +55,17 @@ export default function guard(pi: ExtensionAPI) {
     if (requested) return { message: wrapUp };
   });
 
+  // Pi's native shell timeout stops the command, not the worker. This also
+  // covers nested calls (e.g. codemode) and is independent of stall notices.
+  const commandTimeout = Number(process.env.PI_CHILD_COMMAND_TIMEOUT);
+  if (commandTimeout > 0) {
+    pi.on("tool_call", event => {
+      if (event.toolName === "bash" || event.toolName === "powershell") {
+        event.input.timeout ??= commandTimeout;
+      }
+    });
+  }
+
   const report = (type: string, id?: string, label?: string) => {
     if (process.connected) process.send?.({ type: "pi-child-activity", event: { type, id, label } }, () => {});
   };
