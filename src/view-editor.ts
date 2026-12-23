@@ -1,0 +1,127 @@
+import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { defaultView, type View } from "./view.ts";
+
+const fields = [
+  ["completed", "Completed"], ["failed", "Failed"], ["queued", "Queued"],
+  ["prompt", "Prompt"], ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
+  ["toolCalls", "Tool calls", "6 tool calls"], ["context", "Context", "ctx 18.5k/128k (14%)"],
+  ["tokens", "Tokens", "131,920 tokens"],
+] as const;
+const prompts = ["full", "twoLines", "lead"] as const;
+type Counts = Record<"completed" | "failed" | "queued", number>;
+type Result = "save" | "cancel" | "changed" | undefined;
+
+export class ViewEditor {
+  view: View;
+  private selected = 0;
+  private hits: { x: number; end: number; y: number; id: string }[] = [];
+
+  constructor(current: View) {
+    this.view = { ...current };
+  }
+
+  private choice(key: keyof View) {
+    return key === "prompt" ? prompts.indexOf(this.view.prompt) : Number(!this.view[key]);
+  }
+
+  private change(row: number, index?: number): Result {
+    this.selected = row;
+    const key = fields[row][0];
+    const length = key === "prompt" ? prompts.length : 2;
+    index ??= (this.choice(key) + 1) % length;
+    if (index < 0 || index >= length || index === this.choice(key)) return;
+    if (key === "prompt") this.view.prompt = prompts[index];
+    else this.view[key] = !index;
+    return "changed";
+  }
+
+  input(data: string): Result {
+    if (matchesKey(data, "enter")) return "save";
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) return "cancel";
+    if (matchesKey(data, "r")) return this.activate("reset");
+    if (matchesKey(data, "space")) return this.change(this.selected);
+    const step = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1 : 0;
+    const side = matchesKey(data, "left") ? -1 : matchesKey(data, "right") ? 1 : 0;
+    if (side) return this.change(this.selected, this.choice(fields[this.selected][0]) + side);
+    this.selected = (this.selected + step + fields.length) % fields.length;
+  }
+
+  hit(x: number, y: number) {
+    return this.hits.find(h => y === h.y && x >= h.x && x < h.end)?.id;
+  }
+
+  activate(id: string): Result {
+    if (id === "save" || id === "cancel") return id;
+    if (id === "reset") {
+      this.view = { ...defaultView };
+      this.selected = 0;
+      return "changed";
+    }
+    const [row, choice] = id.split(":").map(Number);
+    return this.change(row, choice);
+  }
+
+  // Full layout: nine settings, two section headings, divider, title,
+  // three spacers and help. Short terminals drop headings and spacers first.
+  height(available: number) {
+    return available >= 17 ? 17 : Math.min(available, fields.length + 2);
+  }
+
+  render(theme: ExtensionUIContext["theme"], width: number, height: number, counts: Counts, scrollable: boolean) {
+    const lines: string[] = [];
+    this.hits = [];
+    const full = height >= 17;
+    const muted = (s: string) => theme.fg("muted", s);
+    const fit = (s: string, n = width, pad = false) => truncateToWidth(s, n, "…", pad);
+    const hit = (id: string, x: number, text: string) => {
+      this.hits.push({ id, x, end: x + visibleWidth(text), y: lines.length });
+      return text;
+    };
+    if (full) lines.push(theme.fg("dim", "─".repeat(width)));
+    if (height >= 2) {
+      const title = theme.bold("Children") + theme.fg("accent", "  ·  View");
+      const actions = width >= 63 ? ["R  defaults", "Enter  save", "Esc  cancel"] : ["R reset", "↵ save", "Esc cancel"];
+      const start = width - actions.join("   ").length;
+      const buttons = start > visibleWidth(title) ? actions.map((label, i) => {
+        const x = start + actions.slice(0, i).join("   ").length + (i ? 3 : 0);
+        return theme.fg(i === 1 ? "accent" : "muted", hit(["reset", "save", "cancel"][i], x, label));
+      }).join("   ") : "";
+      lines.push(buttons ? fit(title, start, true) + buttons : fit("View  ↵ save Esc cancel"));
+    }
+
+    const help = height >= 4;
+    const rows = Math.min(fields.length, height - lines.length - Number(help));
+    const offset = Math.max(0, this.selected - rows + 1);
+    const compact = width < 37;
+    const cell = width >= 48 ? 10 : 7;
+    const labelWidth = compact ? Math.max(0, Math.min(18, width - 7)) : Math.min(18, width - 3 * cell);
+    for (let i = offset; i < offset + rows; i++) {
+      const [key, label, sample] = fields[i];
+      if (full && key === "completed") lines.push("", fit(theme.bold("List") + muted("   Running children and warnings are always shown.")));
+      if (full && key === "prompt") lines.push("", fit(theme.bold("Details") + muted("   ID and status stay visible.")));
+      const active = i === this.selected;
+      const selected = this.choice(key);
+      const names = key === "prompt" ? ["Full", "2 lines", "Lead"] : ["Show", "Hide"];
+      const prefix = (active ? "→ " : "  ") + label;
+      let line = hit(String(i), 0, theme.fg(active ? "accent" : "text", fit(prefix, labelWidth, true)));
+      for (const [j, name] of names.entries()) {
+        if (compact && j !== selected) continue;
+        const text = compact ? name : (" " + name).padEnd(cell);
+        const value = j === selected ? theme.bold(theme.fg("accent", text)) : muted(text);
+        line += hit(compact ? String(i) : i + ":" + j, visibleWidth(line),
+          !active && j === selected ? theme.bg("selectedBg", value) : value);
+      }
+      if (width >= 56) {
+        const count = key === "completed" || key === "failed" || key === "queued" ? counts[key] : 0;
+        const example = sample ?? (key === "prompt" ? ["Wrap to width", "Up to two rows", "First sentence"][selected]
+          : count + (count === 1 ? " child" : " children"));
+        line += muted(" ".repeat((3 - names.length) * cell + 2) + example);
+      }
+      lines.push(active ? theme.bg("selectedBg", fit(line, width, true)) : fit(line));
+    }
+    if (full) lines.push("");
+    if (help) lines.push(muted(fit("↑↓ item   ←→ change   Space toggle" + (scrollable ? "   PgUp/PgDn scroll preview" : ""))));
+    return lines;
+  }
+}

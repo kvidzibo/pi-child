@@ -8,7 +8,8 @@ import { initTheme, ModelSelectorComponent, type ExtensionAPI, type ExtensionCom
 import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
-import { configured, defaults, loadSettings, menu } from "../src/config.ts";
+import { defaultView } from "../src/view.ts";
+import { configured, defaults, loadSettings, menu, saveView } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { emit() {} };
@@ -536,6 +537,31 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
 
   await menu(noContext, ctx, () => assert.fail("cancelled"), () => []);
   assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
+});
+
+test("view settings merge unrelated edits and reject conflicting, aborted and unsafe writes", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const controller = new AbortController();
+  const next = { ...defaultView, prompt: "twoLines" as const, completed: false };
+  for (const view of [null, [], {}, { ...next, prompt: "bad" }, { ...next, tokens: "false" }]) {
+    await writeFile(file, JSON.stringify({ view, concurrency: 4 }));
+    assert.equal((await loadSettings()).view, undefined);
+  }
+  await writeFile(file, JSON.stringify({ concurrency: 4, bottomBar: defaultBar, other: 1 }));
+  assert.ok(await saveView(defaultView, next, controller.signal));
+  assert.deepEqual((await loadSettings()).view, next);
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(saved.other, 1);
+  assert.equal(saved.concurrency, 4);
+  assert.deepEqual(saved.bottomBar, defaultBar);
+  assert.equal(await saveView(defaultView, defaultView, controller.signal), false);
+  controller.abort();
+  assert.equal(await saveView(next, defaultView, controller.signal), false);
+  assert.deepEqual((await loadSettings()).view, next);
+  await writeFile(file, "{");
+  assert.equal(await saveView(defaultView, next, new AbortController().signal), false);
+  assert.equal(await readFile(file, "utf8"), "{");
 });
 
 test("bottom bar preferences round trip and invalid layouts don't break other settings", async t => {
