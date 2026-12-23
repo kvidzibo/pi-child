@@ -4,7 +4,7 @@ import type { Settings } from "./config.ts";
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
-type Run<T> = (signal: AbortSignal, recordTokens: (tokens: number) => void) => Promise<T>;
+type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void) => Promise<T>;
 interface Task<T> {
   taskId: number;
   name: string;
@@ -149,6 +149,7 @@ export class Manager<T = unknown> {
   private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>) {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
     const { timeoutMinutes } = this.limits;
+    let usage: Promise<number | undefined> | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
@@ -168,7 +169,7 @@ export class Manager<T = unknown> {
       });
       signal.throwIfAborted();
       const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
-      const result = await run(execution, tokens => { task.tokens = tokens; });
+      const result = await run(execution, tokens => { usage = tokens; });
       execution.throwIfAborted();
       task.state = "completed";
       return result;
@@ -186,6 +187,11 @@ export class Manager<T = unknown> {
       }
       this.drain();
       this.update();
+      // Settle the execution and free its slot before waiting for optional stats.
+      if (usage) {
+        task.tokens = await usage.catch(() => undefined);
+        this.update();
+      }
     }
   }
 }

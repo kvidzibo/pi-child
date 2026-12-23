@@ -262,11 +262,11 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   const { manager, advance, above, click } = setup(t);
   manager.submit("Check the session restore logic", undefined, async (_, record) => {
     advance(83_000);
-    record(8412);
+    record(Promise.resolve(8412));
   });
   manager.submit("Trace a timeout in the child runner", undefined, async (_, record) => {
     advance(601_000);
-    record(18760);
+    record(Promise.resolve(18760));
     throw new Error("failed after a turn");
   });
   await manager.collect(true);

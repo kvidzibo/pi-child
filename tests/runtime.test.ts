@@ -52,13 +52,13 @@ test("child totals include cached, tool and summary usage once and omit unavaila
     { type: "usage", usage },
   ];
   const transcript = entries.map(e => JSON.stringify(e)).join("\n");
-  assert.equal(await sessionTokens(path, t.signal), undefined);
+  assert.equal(await sessionTokens(path), undefined);
   await writeFile(path, transcript);
-  assert.equal(await sessionTokens(path, t.signal), 500);
+  assert.equal(await sessionTokens(path), 500);
   await writeFile(path, transcript + '\n{"type":');
-  assert.equal(await sessionTokens(path, t.signal), undefined);
+  assert.equal(await sessionTokens(path), undefined);
   await writeFile(path, JSON.stringify({ type: "usage", usage: { ...usage, input: -1 } }));
-  assert.equal(await sessionTokens(path, t.signal), undefined);
+  assert.equal(await sessionTokens(path), undefined);
 });
 
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.
@@ -136,6 +136,8 @@ test("automatic parent activation across sessions, background delegation, worker
     let answer = request.model + " answer";
     if (request.model === "worker") {
       if (text.includes("cancel this worker")) {
+        call("read", { path: "missing" });
+      } else if (request.messages.some((m: any) => m.role === "user" && messageText(m.content).includes("cancel this worker"))) {
         abortWorkerStarted.resolve();
         res.once("close", abortWorkerClosed.resolve);
         return; // Only cancellation can close this request.
@@ -397,10 +399,11 @@ test("automatic parent activation across sessions, background delegation, worker
   const cancelled = await command("abort children");
   await abortWorkerClosed.promise;
   assert.equal(cancelled.launches.length, 3);
+  assert.deepEqual(cancelled.totals, [4206, 4206], "include the cancelled worker’s first turn");
   assert.equal(cancelled.delivered.length, 1);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
-  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 2);
+  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 3);
   assert.equal(requests.slice(beforeAbort).filter(r => r.model === "parent").length, 2);
   const empty = await command("empty child");
   assert.equal(empty.launches.length, 1);

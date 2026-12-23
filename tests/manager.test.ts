@@ -31,6 +31,24 @@ test("parallel submissions reserve budget immediately, run in FIFO order, and re
   assert.deepEqual(await manager.collect(true), [{ taskId: 4, value: "d" }]);
 });
 
+test("token accounting after the deadline cannot time out a finished worker or hold its slot", async t => {
+  const timer = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => timer.signal);
+  const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
+  const usage = Promise.withResolvers<number>();
+  manager.submit("first", t.signal, async (_, record) => {
+    record(usage.promise);
+    return "answer";
+  });
+  manager.submit("next", t.signal, async () => "second answer");
+  await setImmediate();
+  timer.abort();
+  assert.equal(manager.completed, 2);
+  usage.resolve(123);
+  assert.deepEqual(await manager.collect(true), [{ taskId: 1, value: "answer" }, { taskId: 2, value: "second answer" }]);
+  assert.equal(manager.tasks[0].tokens, 123);
+});
+
 test("cancelled queue entries never start, disabling stops running and pending tasks", async () => {
   const manager = new Manager({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => {});
   const abort = new AbortController();
