@@ -244,6 +244,17 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
 
+  for (const second of ["B", "alias for duplicate"]) {
+    await run(async () => {
+      await Promise.all([
+        session.followUp("A", undefined, { source: "extension" }),
+        session.followUp(second, undefined, { source: "extension" }),
+      ]);
+      await session.followUp("duplicate");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["A", 1], [second === "B" ? "B" : "duplicate", 1], ["duplicate", 2]]);
+  }
+
   const queueAfterDrain = session.subscribe(event => {
     if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
       void session.followUp("alias for X", undefined, { source: "extension" });

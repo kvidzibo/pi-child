@@ -216,7 +216,7 @@ export default function piChild(pi: ExtensionAPI) {
     // delivery pending, both are accounted for. Only retire an adjacent
     // automation marker, never unrelated users between the two candidates.
     const later = pending.findIndex(item => !item.user && item.batch > pending[end].batch);
-    const ambiguous = later > end && !(more && pending.length === 2) &&
+    const ambiguous = end === match && pending[end].user && later > end && !(more && pending.length === 2) &&
       !pending.slice(end + 1, later).some(item => item.user && item.text === text && item.batch === pending[later].batch);
     if (ambiguous && later === end + 1) end++;
     // Later inputs may still be inside async hooks, even if Pi's queue is empty.
