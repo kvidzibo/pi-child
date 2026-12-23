@@ -88,9 +88,13 @@ test("automatic parent activation across sessions, background delegation, worker
             return reply(Promise.reject(new Error("Wrong launch request")));
           }
           appendFileSync(join(cwd, "checks"), "x");
-          if (mode() === "failed") return reply(Promise.reject(new Error("cannot resolve worker")));
+          if (mode() === "default") return reply(Promise.resolve(undefined));
+          if (mode().startsWith("failed")) return reply(Promise.reject(new Error("cannot resolve worker")));
           reply(Promise.resolve({ fingerprint: "worker",
             extensions: [join(process.env.PI_CODING_AGENT_DIR, "extensions", "z-automation.ts")] }));
+        });
+        pi.events.on("pi-context:launch-v1", ({reply}) => {
+          if (mode().endsWith("conflict")) reply(Promise.resolve(undefined));
         });
       }
       let queue = false;
@@ -200,7 +204,7 @@ test("automatic parent activation across sessions, background delegation, worker
   await writeFile(join(agent, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "parent", defaultTools: ["+codemode"], retry: { enabled: false },
   }));
-  const pi = spawn(process.execPath, [cli, "--mode", "rpc", "--no-session", "--session-id", "parent.test", "--no-approve"], {
+  const pi = spawn(process.execPath, ["--unhandled-rejections=strict", cli, "--mode", "rpc", "--no-session", "--session-id", "parent.test", "--no-approve"], {
     cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1",
       PI_CONTEXT_ROLE: "parent", PI_CONTEXT_FINGERPRINT: "parent-only" },
     stdio: ["pipe", "pipe", "inherit"],
@@ -295,14 +299,29 @@ test("automatic parent activation across sessions, background delegation, worker
 
   await command("before");
   assert.equal(exposed(requests.at(-1)), false);
-  await command("/pi-child", ["Model", "fixture/worker", "high", "Max launches", "1", null]);
-  const saved = JSON.parse(await readFile(join(agent, "pi-child.json"), "utf8"));
+  await command("/pi-child", ["Model", "fixture/worker", "high", null]);
+  const settingsFile = join(agent, "pi-child.json");
+  const initial = JSON.parse(await readFile(settingsFile, "utf8"));
+  assert.equal(initial.launches, 8);
+  await writeFile(settingsFile, JSON.stringify({ ...initial, launches: 1 }));
+  await command("/pi-child", ["Max concurrent", "2", null]);
+  const lowered = JSON.parse(await readFile(settingsFile, "utf8"));
+  assert.deepEqual(lowered, { ...initial, concurrency: 2, launches: 1 });
+
+  const legacy = JSON.stringify({ ...lowered, launchArgsCommand: ["old-command"] });
+  await writeFile(settingsFile, legacy);
+  await command("/pi-child", ["Max concurrent", "3", null]);
+  assert.equal(await readFile(settingsFile, "utf8"), legacy);
+  await command("before repair");
+  assertLimits(requests.at(-1), 2, 1, 10);
+  await command("/pi-child", ["Max concurrent", "3", "Save repaired settings", null]);
+  const saved = JSON.parse(await readFile(settingsFile, "utf8"));
   assert.deepEqual(saved, { model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1, timeoutMinutes: 10 });
   const firstRun = await command("delegate parent-only-context");
   const firstParent = requests.at(-1);
   const [first] = sessionResults(firstParent, "user");
   assert.ok(first, "the codemode child's result must reach the parent as a user-role message");
-  assertLimits(requests[1], 3, 1, 10);
+  assertLimits(firstParent, 3, 1, 10);
   assert.equal(rejected, true);
   assert.match(JSON.stringify(firstParent.messages), /delegate from transformed follow-up/);
   assert.equal(firstRun.launches.length, 1);
@@ -416,7 +435,6 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.doesNotMatch(failure, /No project session found/);
   assert.deepEqual(empty.delivered, [failure]);
 
-  const settingsFile = join(agent, "pi-child.json");
   await writeFile(settingsFile, JSON.stringify(saved));
   const marker = join(dir, "preset-mode");
   await writeFile(marker, "assigned");
@@ -450,6 +468,17 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal(errors.length, 2);
   for (const error of errors) assert.match(error, /Pi Child: cannot resolve worker/);
   assert.equal(requests.filter(r => r.model === "worker").length, before);
+  for (const mode of ["filtered-conflict", "failed-conflict"]) {
+    await writeFile(marker, mode);
+    const conflict = await command("parallel checks");
+    assert.equal(conflict.launches.length, 2);
+    assert.equal([...conflict.delivered.join("\n").matchAll(/Multiple Pi Context replies/g)].length, 2);
+    assert.equal(requests.filter(r => r.model === "worker").length, before);
+  }
+  await writeFile(marker, "default");
+  await command("parallel checks");
+  assert.equal(requests.filter(r => r.model === "worker").length, before + 2);
+  assert.equal(await readFile(join(dir, "unwanted"), "utf8"), "ran", "one undefined reply permits normal discovery");
   await rm(marker);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });
 

@@ -6,9 +6,14 @@ export const role = "pi-child";
 // Pi's event bus is synchronous. No reply means Pi Context isn't loaded;
 // a rejected reply is a real failure, never permission to launch unfiltered.
 function request<T>(events: Events, channel: string, data: object) {
-  let pending: Promise<T> | undefined;
-  events.emit(channel, { role, ...data, reply(result: Promise<T>) { pending = result; } });
-  return pending;
+  const replies: Promise<T>[] = [];
+  events.emit(channel, { role, ...data, reply(result: Promise<T>) { replies.push(result); } });
+  if (replies.length > 1) {
+    // Observe every rejection without waiting for slow responders.
+    void Promise.allSettled(replies);
+    return Promise.reject(new Error(`Multiple Pi Context replies on ${channel}.`));
+  }
+  return replies.at(0);
 }
 
 export function assignment(events: Events, ctx: ExtensionCommandContext, edit: boolean) {

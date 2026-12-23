@@ -35,7 +35,7 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
 test("invalid settings stay disabled until explicitly repaired", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
-  for (const original of ["{", '{"launchArgsCommand":["old-command"],"launches":4}']) {
+  for (const original of ["{", "[]", '{"launchArgsCommand":["old-command"],"launches":4}']) {
     await writeFile(file, original);
     let open!: () => Promise<void>;
     let startup!: () => Promise<void>;
@@ -74,8 +74,64 @@ test("invalid settings stay disabled until explicitly repaired", async t => {
     assert.equal(choices.length, 0);
     const saved = await loadSettings();
     assert.equal(saved.concurrency, 7);
-    assert.equal(saved.launches, original === "{" ? defaults.launches : 4);
+    assert.equal(saved.launches, original.includes("launchArgsCommand") ? 4 : defaults.launches);
     assert.ok(!("launchArgsCommand" in JSON.parse(await readFile(file, "utf8"))));
+  }
+});
+
+test("simultaneous menus preserve independent edits and unrelated keys", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const original = { ...defaults, extra: "untouched" };
+  await writeFile(file, JSON.stringify(original));
+  const ready = Promise.withResolvers<void>();
+  let waiting = 0;
+  async function edit(field: string, value: string) {
+    let selected = false;
+    const ctx = { ui: {
+      select(_title: string, items: string[]) {
+        if (selected) return;
+        selected = true;
+        return items.find(item => item.startsWith(field));
+      },
+      async input() {
+        if (++waiting === 2) ready.resolve();
+        await ready.promise;
+        return value;
+      },
+      notify: assert.fail,
+    } } as unknown as ExtensionCommandContext;
+    await menu(noContext, ctx, () => {}, () => []);
+  }
+  await Promise.all([edit("Max concurrent", "7"), edit("Max launches", "1")]);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { ...original, concurrency: 7, launches: 1 });
+});
+
+test("a conflicting edit or new repair requirement stops an open menu from saving", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const legacy = JSON.stringify({ ...defaults, launchArgsCommand: ["legacy"] });
+  for (const [original, replacement] of [
+    ["{}", JSON.stringify({ concurrency: 2 })],
+    ["{}", legacy],
+    ["{}", "{"],
+    [legacy, "{"],
+  ]) {
+    await writeFile(file, original);
+    const messages: string[] = [];
+    const ctx = { ui: {
+      async select(_title: string, items: string[]) {
+        await writeFile(file, replacement);
+        const choice = items.find(item => item.startsWith(original === legacy ? "Save repaired" : "Max concurrent"));
+        assert.ok(choice);
+        return choice;
+      },
+      input: () => "7",
+      notify: (message: string) => messages.push(message),
+    } } as unknown as ExtensionCommandContext;
+    await menu(noContext, ctx, () => assert.fail("stale edit applied"), () => []);
+    assert.match(messages.at(-1)!, /changed while editing/);
+    assert.equal(await readFile(file, "utf8"), replacement);
   }
 });
 
@@ -132,7 +188,7 @@ test("task selector and notifications omit terminal controls", async () => {
     },
     notify(text: string) { messages.push(text); },
   } } as unknown as ExtensionCommandContext;
-  await menu(noContext, ctx, defaults, () => assert.fail(), () => [
+  await menu(noContext, ctx, () => assert.fail(), () => [
     { state: "running", name: "\x1b[31mred\x1b[0m\n\t\x07next\x7f" },
   ]);
   assert.deepEqual(messages, [expected]);
@@ -305,7 +361,10 @@ test("failed discovery retains missing models alongside seeds until logout or ex
   assert.deepEqual(available(registry), []);
 });
 
-test("child picker uses Pi's scope and accepts models during and after catalog refresh", async () => {
+test("child picker uses Pi's scope and accepts models during and after catalog refresh", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ model: "fixture/child" }));
   initTheme("dark", false);
   const fixture = (id: string, reasoning = false) => ({ provider: "fixture", id, name: id, reasoning });
   const parent = fixture("parent");
@@ -377,7 +436,7 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
     },
   } as unknown as ExtensionCommandContext;
 
-  await menu(noContext, ctx, { ...defaults, model: "fixture/child" }, () => assert.fail("cancelled"), () => []);
+  await menu(noContext, ctx, () => assert.fail("cancelled"), () => []);
   assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
 });
 

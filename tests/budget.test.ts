@@ -181,6 +181,54 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
   }
 
+  // The handled user marker can also precede the rewritten automation
+  // in the same batch. Neither neighboring genuine input should be lost.
+  handleAutomation = false;
+  for (const trailing of [[], ["B"], ["B", "C"]]) {
+    await run(async () => {
+      assert.equal(await session.followUp("first"), "queued");
+      assert.equal(await session.followUp("X"), "handled");
+      await enqueueAutomation("alias for X", "X");
+      for (const text of trailing) assert.equal(await session.followUp(text), "queued");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2], ...trailing.map((text, i) => [text, 3 + i])]);
+  }
+
+  await run(async () => {
+    await session.followUp("first");
+    assert.equal(await session.followUp("X"), "handled");
+    assert.equal(await session.followUp("swallowed"), "handled");
+    await enqueueAutomation("alias for X", "X");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+
+  // If both ambiguous inputs actually reached Pi, the extra delivery
+  // must not spend the next genuine user's marker on rewritten automation.
+  await run(async () => {
+    await session.followUp("first");
+    await session.followUp("second");
+    await enqueueAutomation("alias for duplicate", "duplicate");
+    await session.followUp("duplicate");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 2], ["duplicate", 2], ["duplicate", 3]]);
+
+  // A handled steer can leave the same stale marker ahead of follow-ups.
+  await run(async () => {
+    await session.steer("first");
+    assert.equal(await session.steer("X"), "handled");
+    await enqueueAutomation("alias for X", "X");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+
+  // With only two candidates left and another delivery pending, both
+  // inputs must have made it through the later hook.
+  await run(async () => {
+    await session.followUp("first");
+    await session.followUp("second");
+    await enqueueAutomation("alias for X", "X");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 3], ["X", 3]]);
+
   for (const input of ["duplicate", "alias for duplicate"]) {
     await run(async () => {
       await Promise.all([
@@ -220,12 +268,14 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
   handleAutomation = false;
-  await run(async () => {
-    assert.equal(await session.followUp("X"), "handled");
-    await enqueueAutomation("alias for X", "X");
-    await session.followUp("B");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["B", 2]]);
+  for (const trailing of [["B"], ["B", "C"]]) {
+    await run(async () => {
+      assert.equal(await session.followUp("X"), "handled");
+      await enqueueAutomation("alias for X", "X");
+      for (const text of trailing) await session.followUp(text);
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ...trailing.map((text, i) => [text, 2 + i])]);
+  }
 
   await run(async () => {
     await session.followUp("continue");

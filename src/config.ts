@@ -1,6 +1,8 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import lockfile from "proper-lockfile";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, ModelSelectorComponent, type ExtensionCommandContext, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readBar, type BarItem } from "./bar.ts";
@@ -23,43 +25,72 @@ export const defaults: Settings = { concurrency: 3, launches: 8, timeoutMinutes:
 // Node replaces delays above the signed 32-bit timer limit with a 1 ms delay.
 const maxTimeoutMinutes = Math.floor(0x7fffffff / 60_000);
 
-function validLimit(n: number, max = Number.MAX_SAFE_INTEGER) {
-  return Number.isSafeInteger(n) && n > 0 && n <= max;
+function validLimit(n: unknown, max = Number.MAX_SAFE_INTEGER): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= max;
 }
 
-export async function loadSettings(onInvalid?: (reason: string) => void): Promise<Settings> {
+async function readSource(file: string) {
   try {
-    const raw = JSON.parse(await readFile(join(getAgentDir(), "pi-child.json"), "utf8"));
-    // Don't silently run unfiltered workers when upgrading from a custom launcher.
-    if (raw?.launchArgsCommand !== undefined) {
-      const reason = "Launch commands were removed. Check your preset in /pi-child before saving.";
-      if (!onInvalid) throw new Error(reason);
-      onInvalid(reason);
-    }
-    const bottomBar = readBar(raw?.bottomBar);
-    return {
-      ...(bottomBar && { bottomBar }),
-      model: typeof raw?.model === "string" ? raw.model : undefined,
-      thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
-      concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
-      launches: validLimit(raw?.launches) ? raw.launches : defaults.launches,
-      timeoutMinutes: validLimit(raw?.timeoutMinutes, maxTimeoutMinutes) ? raw.timeoutMinutes : defaults.timeoutMinutes,
-    };
+    return await readFile(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...defaults };
-    if (onInvalid && error instanceof SyntaxError) {
-      onInvalid("Invalid pi-child.json.");
-      return { ...defaults };
-    }
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 
-async function saveSettings(settings: Settings) {
-  const file = join(getAgentDir(), "pi-child.json");
+function parseSettings(source: string | undefined) {
+  let raw: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(source ?? "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) raw = parsed;
+  } catch {
+    // Malformed JSON and non-object documents both require explicit repair.
+  }
+  let repair = raw ? undefined : "Invalid pi-child.json.";
+  // Don't silently run unfiltered workers when upgrading from a custom launcher.
+  if (raw?.launchArgsCommand !== undefined) {
+    repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
+  }
+  const bottomBar = readBar(raw?.bottomBar);
+  const settings: Settings = {
+    ...(bottomBar && { bottomBar }),
+    model: typeof raw?.model === "string" ? raw.model : undefined,
+    thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
+    concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
+    launches: validLimit(raw?.launches) ? raw.launches : defaults.launches,
+    timeoutMinutes: validLimit(raw?.timeoutMinutes, maxTimeoutMinutes) ? raw.timeoutMinutes : defaults.timeoutMinutes,
+  };
+  return { source, raw, settings, repair };
+}
+
+export async function loadSettings(): Promise<Settings> {
+  const { settings, repair } = parseSettings(await readSource(join(getAgentDir(), "pi-child.json")));
+  if (repair) throw new Error(repair);
+  return settings;
+}
+
+async function saveSettings(file: string, base: ReturnType<typeof parseSettings>, patch: Partial<Settings>, signal: AbortSignal) {
+  // Serialize Pi Child writers, but never hold the lock across a dialog.
+  const release = await lockfile.lock(file, { realpath: false, retries: { retries: 5, minTimeout: 20 } });
   const temp = file + "." + randomUUID();
-  await writeFile(temp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
-  await rename(temp, file);
+  try {
+    const current = parseSettings(await readSource(file));
+    if (base.source !== current.source) {
+      // Repair authorizes replacing only the exact file the user reviewed.
+      if (base.repair || current.repair || current.source === undefined) return;
+      const fields = Object.keys(patch) as (keyof Settings)[];
+      if (fields.some(key => !isDeepStrictEqual(base.settings[key], current.settings[key]))) return;
+    }
+    const raw = { ...current.settings, ...current.raw, ...patch, launchArgsCommand: undefined };
+    const source = JSON.stringify(raw, null, 2) + "\n";
+    await writeFile(temp, source, { mode: 0o600 });
+    // An external editor need not honor our lock.
+    if (await readSource(file) !== current.source || signal.aborted) return;
+    await rename(temp, file);
+    return parseSettings(source);
+  } finally {
+    await release();
+    await rm(temp, { force: true });
+  }
 }
 
 type Model = NonNullable<ExtensionContext["model"]>;
@@ -121,11 +152,28 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
-export async function menu(events: Events, ctx: ExtensionCommandContext, settings: Settings,
+export async function menu(events: Events, ctx: ExtensionCommandContext,
   change: (next: Settings) => void, activity: () => { state: string; name: string }[],
-  signal = new AbortController().signal, repair = false,
-  preview: (items?: BarItem[]) => void = () => {}) {
+  signal = new AbortController().signal, preview: (items?: BarItem[]) => void = () => {}) {
   const { ui } = ctx;
+  const file = join(getAgentDir(), "pi-child.json");
+  let base = parseSettings(await readSource(file));
+  let settings = base.settings;
+  if (base.repair) {
+    ui.notify(base.repair + " Review the settings and choose Save repaired settings to replace pi-child.json.", "warning");
+  }
+  async function save(patch: Partial<Settings>) {
+    const saved = await saveSettings(file, base, patch, signal);
+    if (signal.aborted) return false;
+    if (!saved) {
+      ui.notify("pi-child.json changed while editing. Reopen /pi-child to review the new settings.", "warning");
+      return false;
+    }
+    base = saved;
+    settings = saved.settings;
+    change(settings);
+    return true;
+  }
   const limits = [
     ["concurrency", "Max concurrent children"],
     ["launches", "Max launches per request"],
@@ -153,13 +201,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext, setting
     const tasks = activity();
     if (tasks.length) choices.push("Tasks this request         " + tasks.length);
     const saveRepair = "Save repaired settings";
-    const choice = await ui.select("Pi Child", repair ? [saveRepair, ...choices] : choices);
+    const choice = await ui.select("Pi Child", base.repair ? [saveRepair, ...choices] : choices);
     if (!choice || signal.aborted) return;
-    if (repair && choice === saveRepair) {
-      await saveSettings(settings);
-      if (signal.aborted) return;
-      change(settings);
-      repair = false;
+    if (base.repair && choice === saveRepair) {
+      if (!await save(settings)) return;
       ui.notify("Pi Child settings saved.", "info");
       continue;
     }
@@ -175,28 +220,30 @@ export async function menu(events: Events, ctx: ExtensionCommandContext, setting
       if (selected) ui.notify(selected, "info");
       continue;
     }
-    const next = { ...settings };
+    const patch: Partial<Settings> = {};
     if (field === 0 || field === 1) {
+      // Thinking levels are specific to the model. Check both for conflicts.
+      patch.model = settings.model;
       if (field === 0) {
         const model = await selectModel(ctx, settings.model);
         if (!model) continue;
-        next.model = model;
+        patch.model = model;
       }
-      const { levels } = childModel(ctx, next.model);
+      const { levels } = childModel(ctx, patch.model);
       if (!levels.length) {
         ui.notify("Select an available child model first.", "warning");
         continue;
       }
-      const level = await ui.select("Thinking  ·  " + next.model, levels);
+      const level = await ui.select("Thinking  ·  " + patch.model, levels);
       if (!level) continue;
-      next.thinking = level;
+      patch.thinking = level;
     } else if (field === barField) {
       try {
         const layout = await editBar(ui, settings.bottomBar, preview, signal);
         if (!layout) continue;
-        next.bottomBar = layout;
+        patch.bottomBar = layout;
       } finally {
-        if (!signal.aborted) preview(settings.bottomBar);
+        if (!signal.aborted) preview();
       }
     } else {
       const [key, label, max] = limits[field - 2];
@@ -206,16 +253,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext, setting
         ui.notify(max ? `Enter a whole number from 1 to ${max}.` : "Enter a positive whole number.", "warning");
         continue;
       }
-      next[key] = Number(value);
+      patch[key] = Number(value);
     }
     if (signal.aborted) return;
-    if (repair) {
-      settings = next;
-      continue;
-    }
-    await saveSettings(next);
-    if (signal.aborted) return;
-    settings = next;
-    change(next);
+    if (base.repair) settings = { ...settings, ...patch };
+    else if (!await save(patch)) return;
   }
 }
