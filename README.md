@@ -120,14 +120,15 @@ Press Enter to save in `pi-child.json` or Esc to discard changes.
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
 requests. Running and queued children appear first, followed by completed and
-failed children. Each child’s ID and status appear above its full prompt,
-with elapsed time on the right once the child starts. Prompts wrap at up to
-84 columns and stay expanded as children finish. Scroll with the mouse wheel,
-and click the status again or press Esc to close.
+failed children. Each child’s ID and status appear above its full prompt.
+Elapsed time appears beside the status once the child starts, followed by the
+token count when available after completion. In narrow terminals, usage moves
+to the next line. Prompts wrap to the available width, up to 140 columns, and
+stay expanded as children finish. Scroll with the mouse wheel, and click the
+status again or press Esc to close.
 
-Finished children also show token counts when available. Counts include input,
-output, cache reads and cache writes across the child’s session, as in Pi’s
-`/session`.
+Token counts include input, output, cache reads and cache writes across the
+child’s session, as in Pi’s `/session`.
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
 In Kitty with true color and graphics enabled, the footer uses a three-dot icon,

@@ -86,16 +86,23 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         // Keep the editor and timer reachable even with a large concurrency limit.
         const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);
         const now = performance.now();
-        const row = (left: string, right: string) => {
-          const space = width - visibleWidth(right) - 2;
-          if (space < 1) return truncateToWidth(right, width);
-          return truncateToWidth(left, space, "…", true) + " " + right;
-        };
-        // Keep the elapsed times aligned before the right-aligned token counts.
-        const tokenWidth = tasks.reduce((max, task) => Math.max(max, task.tokens ?? 0), 0).toLocaleString("en-US").length;
         const inset = width >= 4 ? " " : "";
-        const contentWidth = Math.max(2, width - 2 * inset.length);
-        const divider = theme.fg("dim", "─".repeat(width));
+        const contentWidth = Math.min(140, Math.max(2, width - 2 * inset.length));
+        const divider = inset + theme.fg("dim", "─".repeat(Math.min(width, contentWidth)));
+
+        // Align usage next to the statuses, independent of the terminal's right edge.
+        const elapsedMs = (task: Manager["tasks"][number]) =>
+          task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt;
+        let statusWidth = 0, longest = 0, mostTokens = 0;
+        for (const task of tasks) {
+          const icon = states[task.state][1];
+          statusWidth = Math.max(statusWidth, visibleWidth(`#${task.taskId}  ${icon} ${task.state}`));
+          longest = Math.max(longest, elapsedMs(task) ?? 0);
+          mostTokens = Math.max(mostTokens, task.tokens ?? 0);
+        }
+        const timeWidth = duration(longest).length;
+        const tokenWidth = mostTokens.toLocaleString("en-US").length;
+        const separator = "  ·  ";
         const lines: string[] = [];
         for (const task of tasks) {
           // One extra line is enough to enable scrolling; don't wrap the entire history.
@@ -103,21 +110,23 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           if (lines.length > offset + size) break;
           const [color, icon] = states[task.state];
           const id = theme.fg("muted", `#${task.taskId}`) + "  " + theme.fg(color, `${icon} ${task.state}`);
-          const elapsed = task.startedAt === undefined ? "" : duration((task.finishedAt ?? now) - task.startedAt);
+          const ms = elapsedMs(task);
+          const elapsed = ms === undefined ? "" : duration(ms).padStart(timeWidth);
           const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
             task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
-          const stats = [elapsed, tokens].filter(Boolean).join("  ");
-          if (stats && visibleWidth(id) + stats.length + 1 <= contentWidth) {
-            lines.push(row(inset + id, theme.fg("muted", stats)));
+          const stats = [elapsed, tokens].filter(Boolean);
+          const usage = separator + stats.join(separator);
+          if (stats.length && statusWidth + usage.length <= contentWidth) {
+            lines.push(inset + truncateToWidth(id, statusWidth, "", true) + theme.fg("muted", usage));
           } else {
-            const stacked = stats ? id + "\n" + theme.fg("muted", stats) : id;
+            const stacked = stats.length ? id + "\n" + theme.fg("muted", stats.join("  ").trimStart()) : id;
             for (const line of wrapTextWithAnsi(stacked, contentWidth)) {
               lines.push(truncateToWidth(inset + line, width));
             }
           }
 
           // Emphasize the opening thought without turning a whole paragraph bold.
-          const prompt = wrapTextWithAnsi(cleanPrompt(task.name), Math.min(84, contentWidth));
+          const prompt = wrapTextWithAnsi(cleanPrompt(task.name), contentWidth);
           const first = prompt.findIndex(line => line.trim());
           if (first >= 0) {
             const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
@@ -128,9 +137,12 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         maxOffset = Math.max(0, lines.length - size);
         offset = Math.min(offset, maxOffset);
         const count = tasks.length + (maxOffset ? "  ↕" : "");
-        return [divider,
-          row(theme.bold(" Children") + theme.fg("accent", `  ${count}`), theme.fg("muted", "Esc  close")), "",
-          ...lines.slice(offset, offset + size)];
+        const title = theme.bold("Children") + theme.fg("accent", `  ${count}`);
+        const close = theme.fg("muted", "Esc  close");
+        const space = contentWidth - visibleWidth(close) - 1;
+        const header = space < 1 ? truncateToWidth(close, width) :
+          inset + truncateToWidth(title, space, "…", true) + " " + close;
+        return [theme.fg("dim", "─".repeat(width)), header, "", ...lines.slice(offset, offset + size)];
       },
     };
   });
