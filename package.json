@@ -1,6 +1,6 @@
 {
   "name": "@kvidzibo/pi-child",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Delegate tasks to fresh Pi subagents with configurable models, concurrency limits and launch budgets.",
   "type": "module",
   "license": "MIT",
@@ -18,6 +18,9 @@
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "prepublishOnly": "npm run check && npm test"
+  },
+  "dependencies": {
+    "signal-exit": "4.1.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.10.0",

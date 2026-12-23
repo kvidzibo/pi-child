@@ -21,7 +21,7 @@ test("launch command rejects malformed or conflicting output", async () => {
 test("launch command accepts extension flags and can be cancelled", async () => {
   const args = ["--my-role", "review", "--no-skills"];
   assert.deepEqual(await command("console.log(JSON.stringify({args:" + JSON.stringify(args) + "}))"),
-    { args, env: {}, filtered: false });
+    { args, env: {} });
   const controller = new AbortController();
   const pending = command("setInterval(() => {}, 1000)", controller.signal);
   controller.abort(new Error("Worker cancelled"));

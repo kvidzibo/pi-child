@@ -31,7 +31,15 @@ export default function piChild(pi: ExtensionAPI) {
   let unsubscribe: (() => void) | undefined;
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
-  const queuedPrompts: string[] = [];
+  let startingUserMessage = false;
+  type QueuedInput = { text: string; user: boolean; batch: number };
+  let batch = 0;
+  const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
+
+  function clearInputTracking() {
+    userPrompt = startingUserMessage = false;
+    queuedInputs.steer.length = queuedInputs.followUp.length = 0;
+  }
 
   const tool: ToolDefinition<typeof parameters> = {
     name: "pi_child",
@@ -82,7 +90,8 @@ export default function piChild(pi: ExtensionAPI) {
       const current = manager;
       if (!current) throw new Error("Pi Child is disabled.");
       const results = (await current.collect(true, signal)).map(report);
-      signal?.throwIfAborted();
+      // Once claimed, results must be delivered even if the signal raced the await.
+      if (!results.length) signal?.throwIfAborted();
       if (manager !== current) throw new Error("Pi Child is disabled.");
       const text = results.map(r => r.content).join("\n\n") || "No outstanding children.";
       return {
@@ -97,8 +106,7 @@ export default function piChild(pi: ExtensionAPI) {
     unsubscribe = undefined;
     const stopped = manager?.cancel("Pi Child disabled.");
     manager = undefined;
-    userPrompt = false;
-    queuedPrompts.length = 0;
+    clearInputTracking();
     status?.clear();
     status = undefined;
     await stopped;
@@ -161,28 +169,62 @@ export default function piChild(pi: ExtensionAPI) {
     editing?.abort();
     return stop();
   });
-  pi.on("input", event => {
+  pi.on("input", (event, ctx) => {
     if (!manager) return;
     // An idle input may be intercepted or rejected. Never carry its source over to the next input.
     if (!event.streamingBehavior) userPrompt = event.source !== "extension";
-    else if (event.source !== "extension") queuedPrompts.push(event.text);
+    else {
+      // A new empty queue can mean withdrawal, but overlapping input
+      // hooks can also both see empty. Keep the candidates until delivery.
+      if (!ctx.hasPendingMessages()) batch++;
+      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", batch });
+    }
   });
   pi.on("before_agent_start", event => {
     // Only a newly accepted run consumes the idle input marker. A rejected RPC
     // prompt during streaming must not give the next follow-up a new budget.
-    if (event.messageType === "user" && userPrompt) manager?.newRequest();
+    startingUserMessage = event.messageType === "user";
+    if (startingUserMessage && userPrompt) manager?.newRequest();
     userPrompt = false;
   });
-  pi.on("message_start", ({ message }) => {
-    if (!manager || message.role !== "user" || !queuedPrompts.length) return;
-    // Pi omits the source on delivery. Only credit a matching user submission:
-    // an automated follow-up may have been rewritten by another extension.
+  pi.on("message_start", ({ message }, ctx) => {
+    if (!manager || message.role !== "user") return;
+    // The run's first user message was already accounted for above, even if
+    // other inputs queued while before_agent_start was running.
+    if (startingUserMessage) {
+      startingUserMessage = false;
+      return;
+    }
+    // Pi drains steering before follow-ups but doesn't report removals
+    // (clearQueue, handled input) or attach source IDs to deliveries.
+    const { steer, followUp } = queuedInputs;
+    if (!steer.length && !followUp.length) return;
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
-    const index = queuedPrompts.indexOf(text);
-    if (index === -1) return;
-    queuedPrompts.splice(index, 1);
-    manager.newRequest();
+    const pending = [...steer, ...followUp];
+    const match = pending.findIndex(item => item.text === text);
+    let end = Math.max(0, match);
+    // Never skip possible rewritten automation in the same batch. A
+    // previous batch can be stale after clearQueue, unless Pi still has
+    // deliveries waiting that the matching batch alone cannot explain.
+    const more = ctx.hasPendingMessages();
+    const automation = pending.findIndex(item => !item.user &&
+      (item.batch >= pending[end].batch || (more && end === pending.length - 1) || item.text === text));
+    if (automation !== -1) end = Math.min(end, automation);
+    // A later batch of automation may have been rewritten to match an
+    // earlier withdrawn user marker. With two candidates and a second
+    // delivery pending, both are accounted for. Only retire an adjacent
+    // automation marker, never unrelated users between the two candidates.
+    const later = pending.findIndex(item => !item.user && item.batch > pending[end].batch);
+    const ambiguous = end === match && pending[end].user && later > end && !(more && pending.length === 2) &&
+      !pending.slice(end + 1, later).some(item => item.user && item.text === text && item.batch === pending[later].batch);
+    if (ambiguous && later === end + 1) end++;
+    // Later inputs may still be inside async hooks, even if Pi's queue is empty.
+    const consumed = steer.splice(0, end + 1).length;
+    followUp.splice(0, end + 1 - consumed);
+    if (!ambiguous && end === match && pending[end].user && !pending.some(item => !item.user && item.text === text)) {
+      manager.newRequest();
+    }
   });
   pi.on("agent_start", (_event, ctx) => {
     // Automatic retries can replace the run signal without settling.
@@ -192,8 +234,7 @@ export default function piChild(pi: ExtensionAPI) {
     }
   });
   pi.on("agent_settled", async ({ aborted }) => {
-    queuedPrompts.length = 0;
-    userPrompt = false;
+    clearInputTracking();
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;
@@ -215,7 +256,9 @@ export default function piChild(pi: ExtensionAPI) {
       }
       editing = new AbortController();
       try {
-        if (!manager) settings = await loadSettings();
+        let repair = false;
+        if (!manager) settings = await loadSettings(() => { repair = true; });
+        if (repair) ctx.ui.notify("Invalid pi-child.json. Review the settings and choose Save repaired settings to replace it.", "warning");
         await menu(ctx, settings, !!manager, (next, enable) => {
           const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches ||
             next.timeoutMinutes !== settings.timeoutMinutes;
@@ -231,7 +274,7 @@ export default function piChild(pi: ExtensionAPI) {
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);
           }
-        }, () => manager?.tasks.map(t => t.state + "  ·  " + t.name.replace(/\s+/g, " ").slice(0, 120)) ?? [], editing.signal);
+        }, () => manager?.tasks ?? [], editing.signal, repair);
       } finally {
         editing = undefined;
       }
