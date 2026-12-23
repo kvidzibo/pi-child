@@ -100,7 +100,8 @@ time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime until the next request.
 
 In Pi’s fullscreen mode, click the live timer or its child ID in the default
-footer to see each running child’s task and elapsed time above the editor.
+footer to see each running child’s full prompt and elapsed time above the editor.
+Prompts wrap automatically. Scroll with the mouse wheel to read longer prompts.
 Click again or press Esc to close. The list closes when all children stop.
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
