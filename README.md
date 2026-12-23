@@ -61,8 +61,10 @@ under the active Pi agent directory. Transcripts can contain prompts, file conte
 and command output. Successful calls return the child session ID and absolute
 path with the answer and in tool details (`sessionId`, `sessionFile`).
 
-`⑂ 2/3  ◷ 1  ✓ 4  ✗ 1` means two running, one queued, four completed and one
-failed or cancelled. Zero counts are hidden. Open `/pi-child` to see task summaries.
+The three-dot Comet spins in the footer while children run and settles into `∴` when they finish.
+`⠈⠉ 3/3  ◕ 1  ✔ 3  ✘ 1` means three running at a limit of three, one queued,
+three completed and one failed or cancelled. Zero counts are hidden.
+Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset counts, not individual model turns. For queued
 input Pi omits the source on delivery, so only a matching user submission resets
