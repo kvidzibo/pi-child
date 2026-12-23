@@ -4,7 +4,19 @@ import type { Settings } from "./config.ts";
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
-type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void) => Promise<T>;
+type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void,
+  recordContext: (usage: unknown) => void) => Promise<T>;
+
+type ChildContext = { tokens: number; contextWindow: number };
+
+// Both worker IPC and saved sessions can contain unrecognised or partial data.
+function readContext(data: unknown) {
+  const usage = data as ChildContext | undefined;
+  if (!usage || !Number.isSafeInteger(usage.tokens) || usage.tokens < 0 ||
+      !Number.isSafeInteger(usage.contextWindow) || usage.contextWindow <= 0) return;
+  return { tokens: usage.tokens, contextWindow: usage.contextWindow };
+}
+
 interface Task<T> {
   taskId: number;
   name: string;
@@ -12,6 +24,7 @@ interface Task<T> {
   startedAt?: number;
   finishedAt?: number;
   tokens?: number;
+  context?: ChildContext;
   accounting?: Promise<void>;
   result?: Promise<Outcome<T>>;
 }
@@ -59,9 +72,9 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) => ({
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, context }) => ({
         taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
-        ...(tokens && { tokens }), ...(!currentIds.has(taskId) && { priorRequest: true }),
+        ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
       })),
     };
   }
@@ -74,11 +87,12 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, name, state, elapsed, tokens } of snapshot?.tasks ?? []) {
+      for (const { taskId, name, state, elapsed, tokens, context } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
+          context: readContext(context),
         });
       }
     }
@@ -191,6 +205,9 @@ export class Manager<T = unknown> {
           task.tokens = tokens;
           this.update();
         }).catch(() => {});
+      }, usage => {
+        task.context = readContext(usage);
+        this.update();
       });
       execution.throwIfAborted();
       task.state = "completed";

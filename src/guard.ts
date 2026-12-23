@@ -21,6 +21,16 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
+  // Use the worker's effective window and Pi's estimate, including trailing tool
+  // results. A null estimate after compaction clears the pre-compaction reading.
+  function reportContext(_event: unknown, ctx: ExtensionContext) {
+    if (!process.connected) return;
+    process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage() }, () => {});
+  }
+  pi.on("turn_end", reportContext);
+  pi.on("session_compact", reportContext);
+  pi.on("agent_settled", reportContext);
+
   pi.on("input", async (_, ctx) => {
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
     if (expected) {

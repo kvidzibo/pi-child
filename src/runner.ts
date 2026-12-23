@@ -48,7 +48,7 @@ export async function sessionTokens(path: string) {
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void) {
+  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void, recordContext: (usage: unknown) => void) {
   const parentId = ctx.sessionManager.getSessionId();
   signal.throwIfAborted();
   // A resumed session's header need not have passed Pi's CLI session ID validation.
@@ -86,6 +86,11 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       PI_CONTEXT_ROLE: plan ? role : undefined, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
       PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
       PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
+  });
+  child.on("message", message => {
+    if (message && typeof message === "object" && "type" in message && message.type === "pi-child-context") {
+      recordContext("usage" in message ? message.usage : undefined);
+    }
   });
   const outputLimit = 50_000;
   let output = "", diagnostics = "";

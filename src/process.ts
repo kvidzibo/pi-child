@@ -7,7 +7,10 @@ const drainMs = 1000;
 
 export function spawnTask(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   // Keep the group addressable even if the direct child exits before its descendants.
-  return spawn(file, args, { ...options, detached: !windows, windowsHide: true });
+  // Keep context updates out of both the answer and the diagnostic stream.
+  return spawn(file, args, {
+    ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc"],
+  }) as ChildProcessWithoutNullStreams;
 }
 
 export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal) {
