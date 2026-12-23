@@ -150,9 +150,9 @@ export default function guard(pi: ExtensionAPI) {
   pi.on("input", async (_, ctx) => {
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
     if (expected) {
-      let active: string | undefined;
-      pi.events.emit("pi-context:active-v1", { reply(id: string) { active = id; } });
-      if (active !== expected) {
+      const replies: string[] = [];
+      pi.events.emit("pi-context:active-v1", { reply(id: string) { replies.push(id); } });
+      if (replies.length !== 1 || replies[0] !== expected) {
         console.error("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
         return { action: "handled" };
       }
