@@ -32,6 +32,38 @@ export class Manager<T = unknown> {
     this.update = update;
   }
 
+  // At settlement every admitted task has contributed exactly one count.
+  // Store durations, not process-relative timestamps or result promises.
+  snapshot() {
+    const tasks = this.tasks.filter(task => task.finishedAt !== undefined);
+    if (!tasks.length && this.lastFinished) tasks.push(this.lastFinished);
+    return {
+      completed: this.completed, failed: this.failed, lastId: this.lastFinished?.taskId,
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt }) =>
+        ({ taskId, name, state, elapsed: finishedAt! - startedAt! })),
+    };
+  }
+
+  restore(data: unknown) {
+    const saved = data as ReturnType<Manager["snapshot"]> | undefined;
+    this.tasks = [];
+    this.lastFinished = undefined;
+    this.completed = this.failed = 0;
+    this.nextId = 1;
+    if (!saved || !Number.isSafeInteger(saved.completed) || saved.completed < 0 ||
+        !Number.isSafeInteger(saved.failed) || saved.failed < 0 || !Array.isArray(saved.tasks)) return;
+    const next = saved.completed + saved.failed + 1;
+    if (!Number.isSafeInteger(next) || !saved.tasks.every(t => t && Number.isSafeInteger(t.taskId) &&
+        t.taskId > 0 && t.taskId < next && typeof t.name === "string" &&
+        (t.state === "completed" || t.state === "failed") && Number.isFinite(t.elapsed) && t.elapsed >= 0)) return;
+    this.completed = saved.completed;
+    this.failed = saved.failed;
+    this.nextId = next;
+    this.tasks = saved.tasks.map(({ taskId, name, state, elapsed }) =>
+      ({ taskId, name, state, startedAt: 0, finishedAt: elapsed }));
+    this.lastFinished = this.tasks.find(t => t.taskId === saved.lastId);
+  }
+
   configure(limits: Limits) {
     this.limits = limits;
     this.drain();
