@@ -23,9 +23,14 @@ export default function piChild(pi: ExtensionAPI) {
   const tool: ToolDefinition<typeof parameters> = {
     name: "pi_child",
     label: "Pi Child",
-    description: "Delegate a self-contained task to an independent Pi worker and wait for its final response. " +
-      "It can read, edit, write and run commands but cannot see this conversation. Include all necessary context. " +
-      "Parallelize independent tasks only; use separate worktrees or disjoint files for implementation.",
+    get description() {
+      return "Delegate a self-contained task to an independent Pi worker and wait for its final response. " +
+        "It can read, edit, write and run commands but cannot see this conversation. Include all necessary context. " +
+        "Parallelize independent tasks only; use separate worktrees or disjoint files for implementation. " +
+        `Max concurrent children: ${settings.concurrency}. Extra calls queue automatically. ` +
+        `Max launches per user request: ${settings.launches}. Queued, failed and cancelled calls count. ` +
+        "The budget does not reset between model turns.";
+    },
     promptSnippet: "Delegate an independent investigation or implementation to a Pi child",
     promptGuidelines: ["Use pi_child for delegation, never shell out to another agent. Verify child results before relying on them."],
     parameters,
@@ -88,6 +93,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (!ctx.hasUI) throw new Error("Use /pi-child in an interactive session.");
       if (!manager) settings = await loadSettings();
       await menu(ctx, settings, !!manager, (next, enable) => {
+        const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches;
         settings = next;
         if (!enable) {
           if (!manager) return;
@@ -107,6 +113,7 @@ export default function piChild(pi: ExtensionAPI) {
           ctx.ui.notify("Pi Child enabled for this session.", "info");
         } else {
           manager.configure(settings);
+          if (limitsChanged) pi.registerTool(tool);
         }
       }, () => manager?.tasks.map(t => t.state + "  ·  " + t.name.replace(/\s+/g, " ").slice(0, 120)) ?? []);
     },
