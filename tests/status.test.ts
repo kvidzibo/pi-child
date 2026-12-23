@@ -13,7 +13,8 @@ test("the idle Comet appears immediately, survives request resets and clears on 
   const manager = new Manager({ concurrency: 3, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
   const bar = footer(ui, manager);
   assert.equal(status, "∴");
-  await manager.submit("check", undefined, async () => {});
+  manager.submit("check", undefined, async () => {});
+  await manager.collect(true);
   assert.match(status, /^∴\s+✔ 1$/);
   manager.newRequest();
   assert.equal(status, "∴");

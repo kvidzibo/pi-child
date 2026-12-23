@@ -10,8 +10,18 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+function messageText(content: any): string {
+  return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
+}
+
+function sessionResults(request: any, role: "user" | "tool") {
+  return request.messages.filter((m: any) => m.role === role).flatMap((m: any) =>
+    [...messageText(m.content).matchAll(/Child session ID: ([^\r\n]+)\r?\nSession file: ([^\r\n]+)/g)]
+      .map(([, sessionId, sessionFile]) => ({ sessionId, sessionFile })));
+}
+
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.
-test("opt-in, codemode delegation, worker isolation, budget and session reset", { timeout: 30000 }, async t => {
+test("opt-in, background delegation, worker isolation, budget and session reset", { timeout: 30000 }, async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-child-test-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const agent = join(dir, "agent");
@@ -44,32 +54,78 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   `);
   const requests: any[] = [];
   let rejected = false;
+  let triedOverBudget = false;
+  let sentPrematureAnswer = false;
+  let askedToWait = false;
+  const workerBlocked = Promise.withResolvers<void>();
+  const finishWorker = Promise.withResolvers<void>();
+  const finishWaitWorkers = Promise.withResolvers<void>();
+  const prematureAnswer = "premature parent answer";
+  const abortWorkerStarted = Promise.withResolvers<void>();
+  const abortWorkerClosed = Promise.withResolvers<void>();
+  t.after(() => { workerBlocked.resolve(); finishWorker.resolve(); finishWaitWorkers.resolve(); });
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
     const request = JSON.parse(body);
     requests.push(request);
     const last = request.messages.at(-1);
-    if (last.role === "user" && JSON.stringify(last.content).includes("parent-only-context")) {
-      sendRpc({ id: "busy", type: "prompt", message: "missing streamingBehavior" });
-    }
+    const text = messageText(last.content);
     const calls: object[] = [];
     function call(name: string, args: object) {
       calls.push({ id: "call_" + requests.length + "_" + calls.length, index: calls.length, type: "function",
         function: { name, arguments: JSON.stringify(args) } });
     }
-    if (last.role === "user" && JSON.stringify(last.content).includes("empty child")) {
-      call("pi_child", { task: "intercepted" });
-    } else if (last.role === "user" && JSON.stringify(last.content).includes("parallel checks")) {
-      call("pi_child", { task: "check one" });
-      call("pi_child", { task: "check two" });
-    } else if (last.role === "user" && request.model === "worker" && JSON.stringify(last.content).includes("implement")) {
-      call("write", { path: "result", content: "implemented" });
-      call("bash", { command: "pi --version" });
-    } else if (last.role === "user" && JSON.stringify(last.content).includes("delegate")) {
-      call("codemode", { code: 'return await tools.pi_child({task: "implement", cwd: "work"})' });
-    } else if (last.role === "tool" && request.model === "parent" && JSON.stringify(last.content).includes("worker answer")) {
-      call("pi_child", { task: "over budget" });
+    let answer = request.model + " answer";
+    if (request.model === "worker") {
+      if (text.includes("cancel this worker")) {
+        abortWorkerStarted.resolve();
+        res.once("close", abortWorkerClosed.resolve);
+        return; // Only cancellation can close this request.
+      }
+      if (last.role === "user" && text.includes("implement")) {
+        call("write", { path: "result", content: "implemented" });
+        call("bash", { command: "pi --version" });
+      } else if (request.messages.some((m: any) => m.role === "user" && messageText(m.content).includes("blocked check"))) {
+        workerBlocked.resolve();
+        await finishWorker.promise;
+      } else if (/check (one|two) with wait/.test(text)) {
+        await finishWaitWorkers.promise;
+      }
+    } else if (last.role === "user") {
+      if (text.includes("parent-only-context")) sendRpc({ id: "busy", type: "prompt", message: "missing streamingBehavior" });
+      if (text === "abort children") {
+        call("pi_child", { task: "finished before abort" });
+        call("pi_child", { task: "cancel this worker" });
+        call("pi_child", { task: "never start" });
+      } else if (text === "empty child") {
+        call("pi_child", { task: "intercepted" });
+      } else if (text.startsWith("parallel checks")) {
+        const suffix = text.endsWith("with wait") ? " with wait" : "";
+        call("pi_child", { task: "check one" + suffix });
+        call("pi_child", { task: "check two" + suffix });
+      } else if (text === "delegate again") {
+        call("pi_child", { task: "implement blocked check", cwd: "work" });
+      } else if (text.includes("delegate")) {
+        call("codemode", { code: 'return await tools.pi_child({task: "implement", cwd: "work"})' });
+      } else if (text.includes("worker answer") && !triedOverBudget) {
+        triedOverBudget = true;
+        call("pi_child", { task: "over budget" });
+      }
+    } else if (last.role === "tool" && /Child #\d+/.test(text)) {
+      const prompt = request.messages.findLast((m: any) => m.role === "user");
+      if (messageText(prompt.content) === "abort children") {
+        await abortWorkerStarted.promise;
+        answer = "abort during join";
+      } else if (messageText(prompt.content) === "delegate again" && !sentPrematureAnswer) {
+        // Neither provider can send its answer until the other has been called.
+        await workerBlocked.promise;
+        sentPrematureAnswer = true;
+        answer = prematureAnswer;
+      } else if (messageText(prompt.content) === "parallel checks with wait" && !askedToWait) {
+        askedToWait = true;
+        call("pi_child_wait", {});
+      }
     }
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     function send(delta: object, finish_reason: string | null = null) {
@@ -77,7 +133,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
         choices: [{ index: 0, delta, finish_reason }] };
       res.write("data: " + JSON.stringify(chunk) + "\n\n");
     }
-    send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: request.model + " answer" }) });
+    send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: answer }) });
     send({}, calls.length ? "tool_calls" : "stop");
     res.end("data: [DONE]\n\n");
   });
@@ -105,7 +161,8 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   const errors: string[] = [];
   const drafts: string[] = [];
   async function command(message: string, answers: (string | null)[] = []) {
-    const results: { sessionId: string; sessionFile: string }[] = [];
+    const launches: string[] = [];
+    const delivered: string[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -126,9 +183,34 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
         sendRpc({ type: "extension_ui_response", id: event.id, value });
       }
       if (event.type === "tool_execution_end" && event.toolName === "pi_child" && !event.isError) {
-        results.push(event.result.details);
+        const { content, details } = event.result;
+        const acknowledgement = messageText(content);
+        const child = /Child #(\d+)/.exec(acknowledgement);
+        assert.ok(child, acknowledgement);
+        assert.equal(String(details.taskId), child[1]);
+        assert.equal(details.sessionId, undefined);
+        assert.equal(details.sessionFile, undefined);
+        assert.doesNotMatch(acknowledgement, /worker answer|Child session ID:|Session file:/);
+        launches.push(child[0]);
       }
+      if (event.type === "entry_appended" && event.entry.type === "custom_message" && event.entry.customType === "pi-child") {
+        delivered.push(messageText(event.entry.content));
+      }
+      if (event.type === "message_end") {
+        const { message } = event;
+        if (message.role === "custom" && message.customType === "pi-child") delivered.push(messageText(message.content));
+        if (message.role === "assistant" && messageText(message.content) === "abort during join") {
+          sendRpc({ type: "abort", id: "cancel" });
+        }
+        // Let the worker finish only after Pi has received the premature final answer.
+        if (message.role === "assistant" && messageText(message.content) === prematureAnswer) finishWorker.resolve();
+      }
+      if (event.type === "tool_execution_start" && event.toolName === "pi_child_wait") finishWaitWorkers.resolve();
       if (event.type === "response") {
+        if (event.id === "cancel") {
+          assert.ok(event.success, event.error);
+          continue;
+        }
         if (event.id === "busy") {
           assert.equal(event.success, false);
           assert.match(event.error, /already processing/);
@@ -141,7 +223,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
       if (event.type === "agent_settled") break;
     }
     assert.equal(answers.length, 0);
-    return results;
+    return { launches, delivered };
   }
   function exposed(request: any) {
     return JSON.stringify([request.tools, request.messages.filter((m: any) => m.role === "system")]).includes("pi_child");
@@ -159,10 +241,17 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   await command("/pi-child", ["Model", "fixture/worker", "high", "Max launches", "1", "Enable"]);
   const saved = JSON.parse(await readFile(join(agent, "pi-child.json"), "utf8"));
   assert.deepEqual(saved, { model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1, timeoutMinutes: 10 });
-  const [first] = await command("delegate parent-only-context");
+  const firstRun = await command("delegate parent-only-context");
+  const firstParent = requests.at(-1);
+  const [first] = sessionResults(firstParent, "user");
+  assert.ok(first, "the codemode child's result must reach the parent as a user-role message");
   assertLimits(requests[1], 3, 1, 10);
   assert.equal(rejected, true);
-  assert.match(JSON.stringify(requests.at(-1).messages), /delegate from transformed follow-up/);
+  assert.match(JSON.stringify(firstParent.messages), /delegate from transformed follow-up/);
+  assert.equal(firstRun.launches.length, 1);
+  const firstDelivery = firstRun.delivered.join("\n");
+  assert.ok(firstDelivery.includes(firstRun.launches[0]));
+  assert.match(firstDelivery, /worker answer/);
   const workers = requests.filter(r => r.model === "worker");
   assert.equal(workers.length, 2);
   assert.equal(workers[0].reasoning_effort, "high");
@@ -170,7 +259,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assert.doesNotMatch(JSON.stringify(workers[0].messages), /parent-only-context/);
   assert.match(JSON.stringify(workers[1].messages), /Nested Pi launches are disabled/);
   assert.equal(await readFile(join(dir, "work", "result"), "utf8"), "implemented");
-  assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /launch limit reached/);
+  assert.match(JSON.stringify(firstParent.messages), /launch limit reached/);
   const root = join(agent, "pi-child", "sessions");
   const firstDir = join(root, "parent.test");
   assert.equal(dirname(first.sessionFile), firstDir);
@@ -183,16 +272,31 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assert.match(transcript, /Assigned task:.*implement/);
   assert.match(transcript, /worker answer/);
   assert.doesNotMatch(transcript, /parent-only-context/);
-  const conversation = JSON.stringify(requests.at(-1).messages);
-  assert.ok(conversation.includes("Child session ID: " + header.id));
-  assert.ok(conversation.includes(JSON.stringify(first.sessionFile).slice(1, -1)));
+  assert.ok(firstDelivery.includes(`Child session ID: ${header.id}\nSession file: ${first.sessionFile}`));
   await command("intercepted");
   const beforeAutomation = requests.length;
   await command("/automate");
   assert.ok(requests.length > beforeAutomation);
   assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /launch limit reached/);
   assert.equal(requests.filter(r => r.model === "worker").length, 2);
-  await command("delegate again");
+  const beforeBlocked = requests.length;
+  const blocked = await command("delegate again");
+  assert.equal(blocked.launches.length, 1);
+  const [blockedChild] = blocked.launches;
+  const blockedRequests = requests.slice(beforeBlocked).filter(r => r.model === "parent");
+  const whileBlocked = blockedRequests.findIndex(r => {
+    const last = r.messages.at(-1);
+    return last.role === "tool" && messageText(last.content).includes(blockedChild);
+  });
+  assert.ok(whileBlocked > 0 && sentPrematureAnswer, "the parent must get a provider call before the worker can finish");
+  const [delivery] = blocked.delivered;
+  assert.ok(delivery?.includes(blockedChild));
+  assert.match(delivery, /worker answer/);
+  assert.ok(blockedRequests.slice(whileBlocked + 1).some(({ messages }) => {
+    const premature = messages.findIndex((m: any) => m.role === "assistant" && messageText(m.content) === prematureAnswer);
+    return premature !== -1 && messages.slice(premature + 1).some((m: any) =>
+      m.role === "user" && messageText(m.content) === delivery);
+  }), "the parent must automatically continue with the worker result after its final answer");
   assert.equal(requests.filter(r => r.model === "worker").length, 4);
   assert.equal((await readdir(firstDir)).length, 2);
   await command("/pi-child", ["Disable"]);
@@ -209,8 +313,22 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   await command("/pi-child", ["Disable"]);
   await command("/pi-child", ["Enable"]);
   await command("/pi-child", ["Child timeout", "35792", "Max launches", "2", null]);
-  const results = await command("parallel checks");
-  assertLimits(requests.at(-1), 3, 2, 25);
+  const waited = await command("parallel checks with wait");
+  assert.equal(waited.launches.length, 2);
+  assert.notEqual(waited.launches[0], waited.launches[1]);
+  assert.deepEqual(waited.delivered, []);
+  const waitRequest = requests.at(-1);
+  assertLimits(waitRequest, 3, 2, 25);
+  const waitResult = waitRequest.messages.at(-1);
+  assert.equal(waitResult.role, "tool");
+  const waitCall = waitRequest.messages.at(-2).tool_calls?.find((c: any) => c.function.name === "pi_child_wait");
+  assert.ok(waitCall);
+  assert.equal(waitResult.tool_call_id, waitCall.id);
+  const waitText = messageText(waitResult.content);
+  for (const child of waited.launches) assert.ok(waitText.includes(child), waitText);
+  assert.equal([...waitText.matchAll(/worker answer/g)].length, 2);
+  assert.deepEqual(sessionResults(waitRequest, "user"), []);
+  const results = sessionResults(waitRequest, "tool");
   const parents = await readdir(root);
   assert.equal(parents.length, 2);
   const secondDir = join(root, parents.find(name => name !== "parent.test")!);
@@ -223,12 +341,27 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     assert.equal(JSON.parse(saved.split("\n")[0]).id, sessionId);
     assert.match(saved, /Assigned task:.*check (one|two)/);
   }
-  await command("/pi-child", ["Max concurrent", "1", null]);
-  await command("empty child");
-  assertLimits(requests.at(-1), 1, 2, 25);
-  const failure = JSON.stringify(requests.at(-1).messages.at(-1));
+  // FIFO concurrency one guarantees the first child has finished by the
+  // time the second is blocked and the parent aborts its automatic join.
+  await command("/pi-child", ["Max concurrent", "1", "Max launches", "3", null]);
+  const beforeAbort = requests.length;
+  const cancelled = await command("abort children");
+  await abortWorkerClosed.promise;
+  assert.equal(cancelled.launches.length, 3);
+  assert.equal(cancelled.delivered.length, 1);
+  assert.match(cancelled.delivered[0], /worker answer/);
+  assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
+  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 2);
+  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "parent").length, 2);
+  const empty = await command("empty child");
+  assert.equal(empty.launches.length, 1);
+  assertLimits(requests.at(-1), 1, 3, 25);
+  assert.equal(requests.at(-1).messages.filter((m: any) => messageText(m.content) === cancelled.delivered[0]).length, 1);
+  const failure = messageText(requests.at(-1).messages.at(-1).content);
+  assert.ok(failure.includes(empty.launches[0]));
   assert.match(failure, /Child returned no answer/);
   assert.doesNotMatch(failure, /No project session found/);
+  assert.deepEqual(empty.delivered, [failure]);
 
   await writeFile(join(agent, "extensions", "unwanted.ts"), `
     import { writeFileSync } from "node:fs";
@@ -266,13 +399,19 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assert.equal(await readFile(join(dir, "checks"), "utf8"), "x");
   await assert.rejects(readFile(join(dir, "launched")), { code: "ENOENT" });
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, launchArgsCommand });
-  assert.equal((await command("parallel checks")).length, 2);
+  const planned = await command("parallel checks");
+  assert.equal(planned.launches.length, 2);
+  assert.equal([...planned.delivered.join("\n").matchAll(/worker answer/g)].length, 2);
   assert.equal(await readFile(join(dir, "checks"), "utf8"), "xxx");
   assert.equal(await readFile(join(dir, "launched"), "utf8"), launchArgsCommand[2]);
   await assert.rejects(readFile(join(dir, "unwanted")), { code: "ENOENT" });
   await writeFile(script, 'console.error("cannot resolve worker"); process.exit(1)');
   const before = requests.filter(r => r.model === "worker").length;
-  assert.equal((await command("parallel checks")).length, 0);
+  const failed = await command("parallel checks");
+  assert.equal(failed.launches.length, 2);
+  const failures = failed.delivered.join("\n");
+  for (const child of failed.launches) assert.ok(failures.includes(child), failures);
+  assert.equal([...failures.matchAll(/cannot resolve worker/g)].length, 2);
   assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /cannot resolve worker/);
   assert.equal(errors.length, 2);
   for (const error of errors) assert.match(error, /Pi Child: Launch command failed.*cannot resolve worker/);
@@ -300,6 +439,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assertLimits(requests[start], 3, 2, 10);
   const children = requests.slice(start).filter(r => r.model === "worker");
   assert.equal(children.length, 2);
+  assert.equal(sessionResults(requests.at(-1), "user").length, 2);
   for (const child of children) {
     assert.equal(child.reasoning_effort, "high");
     assert.equal(exposed(child), false);
@@ -307,6 +447,10 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
 
   const restricted = await print(["--pi-child", "--tools", "read", "-p", "restricted"]);
   assert.match(restricted.stderr, /allowlist excludes pi_child/);
+  assert.equal(exposed(requests.at(-1)), false);
+
+  const partial = await print(["--pi-child", "--tools", "read,pi_child", "-p", "missing wait"]);
+  assert.match(partial.stderr, /allowlist excludes pi_child_wait/);
   assert.equal(exposed(requests.at(-1)), false);
 
   await writeFile(settingsFile, "{}");
