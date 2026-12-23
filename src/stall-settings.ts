@@ -4,6 +4,8 @@ export interface StallSettings {
   enabled: boolean;
   notifyParent: boolean;
   retry: boolean;
+  startupWarn: number;
+  startupTimeout: number;
   modelWarn: number;
   modelRetry: number;
   retryNotify: number;
@@ -17,6 +19,7 @@ export interface StallSettings {
 
 export const defaultStalls: StallSettings = {
   enabled: true, notifyParent: true, retry: true,
+  startupWarn: 30, startupTimeout: 60,
   modelWarn: 60, modelRetry: 120, retryNotify: 60,
   toolWarn: 60, toolNotify: 180, toolEscalate: 600,
   runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
@@ -25,7 +28,9 @@ export const defaultStalls: StallSettings = {
 const labels = {
   enabled: "Enabled",
   notifyParent: "Notify parent",
-  retry: "Retry stalled model",
+  retry: "Retry startup/model stalls",
+  startupWarn: "Startup warning (seconds)",
+  startupTimeout: "Startup timeout (seconds)",
   modelWarn: "Model warning (seconds)",
   modelRetry: "Model retry (seconds)",
   retryNotify: "Retry notification (seconds)",
@@ -38,11 +43,16 @@ const labels = {
 } satisfies Record<keyof StallSettings, string>;
 const groups = [
   ["enabled"], ["notifyParent"], ["retry"],
+  ["startupWarn", "startupTimeout"],
   ["modelWarn", "modelRetry", "retryNotify"],
   ["toolWarn", "toolNotify", "toolEscalate"],
   ["runtimeWarn", "runtimeNotify", "runtimeFinal"],
 ] as const;
 const keys = groups.flat();
+
+function requiresPositive(key: keyof StallSettings) {
+  return key === "startupTimeout" || key === "modelRetry";
+}
 
 function ascending(...values: number[]) {
   const active = values.filter(n => n !== 0);
@@ -54,10 +64,11 @@ function problem(s: StallSettings) {
     const n = s[key];
     if (typeof n !== typeof defaultStalls[key]) return `Invalid value for ${labels[key]}.`;
     if (typeof n === "boolean") continue;
-    const min = key === "modelRetry" ? 1 : 0;
+    const min = requiresPositive(key) ? 1 : 0;
     const max = key.startsWith("runtime") ? 99 : Math.floor(0x7fffffff / 1000);
     if (!Number.isSafeInteger(n) || n < min || n > max) return `Enter a whole number from ${min} to ${max}.`;
   }
+  if (s.startupWarn >= s.startupTimeout) return "Startup warning must be earlier than startup timeout.";
   if (s.modelWarn >= s.modelRetry || s.retryNotify >= s.modelRetry) {
     return "Model warning and retry notification must each be earlier than model retry.";
   }
@@ -107,7 +118,7 @@ export async function editStalls(ui: ExtensionUIContext, initial: StallSettings 
     let value: boolean | number;
     if (typeof current === "boolean") value = !current;
     else {
-      const hint = key === "modelRetry" ? " · positive" : " · 0 disables";
+      const hint = requiresPositive(key) ? " · positive" : " · 0 disables";
       const input = await ui.input(labels[key] + hint, String(current), { signal });
       if (signal.aborted) break;
       if (input === undefined) continue;

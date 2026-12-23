@@ -30,6 +30,7 @@ export class StallMonitor {
   private timer?: NodeJS.Timeout;
   private stopped = false;
   private retrying = false;
+  private startupTimeout?: () => void;
   private tools = new Map<string, Phase>();
   private model?: Phase;
   private idle: Phase;
@@ -47,7 +48,8 @@ export class StallMonitor {
     this.idle = { label: "Starting", since: start, reported: 0 };
   }
 
-  begin(retry: boolean) {
+  begin(retry: boolean, startupTimeout?: () => void) {
+    this.startupTimeout = startupTimeout;
     this.retrying = retry;
     this.model = undefined;
     this.idle = { label: retry ? "Restarting" : "Starting", since: performance.now(), reported: 0 };
@@ -74,8 +76,11 @@ export class StallMonitor {
       this.tools.delete(id);
       this.completed++;
     } else return;
+    const started = !!this.startupTimeout;
+    this.startupTimeout = undefined;
     this.idle = { label: "Between turns", since, reported: 0 };
     this.check();
+    return started;
   }
 
   get hasNotice() { return !!this.pending; }
@@ -92,6 +97,7 @@ export class StallMonitor {
 
   stop() {
     this.stopped = true;
+    this.startupTimeout = undefined;
     clearTimeout(this.timer);
     this.pending = undefined;
   }
@@ -117,7 +123,15 @@ export class StallMonitor {
       due(this.start, budget * s.runtimeNotify / 100) ? s.runtimeNotify : 0;
     let warning = due(this.start, budget * s.runtimeWarn / 100);
     let level = 0;
-    if (tool) {
+    if (this.startupTimeout) {
+      warning ||= due(phase.since, s.startupWarn * 1000);
+      if (due(phase.since, s.startupTimeout * 1000) && remaining > 0) {
+        const expire = this.startupTimeout;
+        this.startupTimeout = undefined;
+        expire();
+        return;
+      }
+    } else if (tool) {
       warning ||= due(phase.since, s.toolWarn * 1000);
       level = due(phase.since, s.toolEscalate * 1000) ? 2 : due(phase.since, s.toolNotify * 1000) ? 1 : 0;
     } else if (this.model) {

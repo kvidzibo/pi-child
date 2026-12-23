@@ -11,6 +11,7 @@ import { launchPlan } from "../src/context.ts";
 import { Manager } from "../src/manager.ts";
 import { spawnTask, waitForTask } from "../src/process.ts";
 import { runChild } from "../src/runner.ts";
+import { defaultStalls } from "../src/stall-settings.ts";
 
 const config = { model: "fixture/worker", thinking: "off", provider: "fixture", requiresProvider: false,
   api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1" };
@@ -123,6 +124,30 @@ test("cancelling a child does not wait for a pending preset lookup", async () =>
   }, config.model, process.cwd(), controller.signal);
   controller.abort(new Error("Lookup cancelled"));
   await assert.rejects(pending, /Lookup cancelled/);
+});
+
+test("the startup deadline includes pending provider checks and respects retry opt-out", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  for (const retry of [true, false]) {
+    let checks = 0;
+    const ctx = { sessionManager: { getSessionId: () => "test" }, modelRegistry: {
+      getProviderAuth: () => { checks++; return new Promise(() => {}); },
+    } } as unknown as ExtensionContext;
+    const manager = new Manager({ ...defaults, stalls: { ...defaultStalls, retry } }, () => {});
+    manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx, config, "test", process.cwd(), ...args));
+    for (let i = 1; i <= (retry ? 2 : 1); i++) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(checks, i);
+      now += 60000;
+      t.mock.timers.tick(60000);
+    }
+    const [result] = await manager.collect(true);
+    assert.ok("error" in result && !result.cancelled);
+    assert.match(result.error, /startup.*timed out after 60s/i);
+    assert.equal(result.error.includes("on retry"), retry);
+  }
 });
 
 test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdout and releases the slot", posix, async t => {
