@@ -182,6 +182,17 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 2]]);
   }
 
+  for (const [first, second] of [["extension", "rpc"], ["rpc", "extension"], ["rpc", "rpc"]] as const) {
+    await run(async () => {
+      await Promise.all([
+        session.followUp("A", undefined, { source: first }),
+        session.followUp("B", undefined, { source: second }),
+      ]);
+    });
+    const count = first === "rpc" ? 2 : 1;
+    assert.deepEqual(deliveries, [["start", 1], ["A", count], ["B", second === "rpc" ? count + 1 : count]]);
+  }
+
   resets.mock.resetCalls();
   await session.prompt("original");
   assert.deepEqual(deliveries.at(-1), ["rewritten", 1]);
