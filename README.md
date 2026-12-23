@@ -100,7 +100,7 @@ and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
 The footer stays hidden until the first child starts. For example,
-`∴ Σ 8 · ≈$1.284  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
+`∴ Σ 8  ≈$1.284  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
 session branch: three running at a limit of three, one queued, three completed
 and one failed or cancelled. Zero counts are hidden.
 
@@ -113,8 +113,7 @@ and models configured with zero rates may not reflect actual charges.
 
 The amount stays hidden until a price is available. **partial** marks a
 known subtotal when some prices are missing, including on older sessions.
-In a tight footer the gaps shrink and the dot disappears before Pi clips
-the right edge.
+In a tight footer the gaps shrink before Pi clips the right edge.
 
 In **Running → Short**, `▪▪▪▫▫▫` means three of six slots are occupied. Each
 square represents one slot up to a limit of 12. For larger limits, 12 squares
