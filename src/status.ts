@@ -7,13 +7,25 @@ const key = "pi-workers";
 // Comet traces a 4×4 perimeter. Blank Braille cells keep every frame two columns wide.
 const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀⡀", "⣄⠀", "⡆⠀", "⠇⠀", "⠋⠀", "⠉⠁"];
 
+function duration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 export function footer(ui: ExtensionUIContext, manager: Manager) {
   let timer: NodeJS.Timeout | undefined;
   let frame = 0;
   const icons = footerIcons(ui);
   function paint() {
     const counts = { running: 0, queued: 0, completed: 0, failed: 0 };
-    for (const task of manager.tasks) counts[task.state]++;
+    let active: Manager["tasks"][number] | undefined;
+    let last: Manager["tasks"][number] | undefined;
+    for (const task of manager.tasks) {
+      counts[task.state]++;
+      // FIFO admission makes the first running child the longest-running one.
+      if (task.state === "running") active ??= task;
+      if (task.finishedAt !== undefined && task.finishedAt > (last?.finishedAt ?? -1)) last = task;
+    }
     const { running, queued, completed, failed } = counts;
     if (running && !timer) timer = setInterval(() => {
       frame = (frame + 1) % frames.length;
@@ -36,6 +48,12 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
       completed && stat("success", "✔", completed),
       failed && stat("error", "✘", failed),
     ].filter(Boolean);
+    const timed = active ?? last;
+    if (timed?.startedAt !== undefined) {
+      const id = manager.tasks.length > 1 ? `#${timed.taskId} ` : "";
+      const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
+      parts.push(theme.fg("muted", id + duration(elapsed)));
+    }
     // Pi collapses repeated ASCII spaces in the footer.
     ui.setStatus(key, parts.join("\u00a0\u00a0"));
   }

@@ -3,7 +3,14 @@ import type { Settings } from "./config.ts";
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
-interface Task<T> { name: string; state: State; result?: Promise<Outcome<T>> }
+interface Task<T> {
+  taskId: number;
+  name: string;
+  state: State;
+  startedAt?: number;
+  finishedAt?: number;
+  result?: Promise<Outcome<T>>;
+}
 
 export class Manager<T = unknown> {
   limits: Limits;
@@ -81,7 +88,7 @@ export class Manager<T = unknown> {
     }
     this.launches++;
     const taskId = this.nextId++;
-    const task: Task<T> = { name, state: "queued" };
+    const task: Task<T> = { taskId, name, state: "queued" };
     this.tasks.push(task);
     task.result = this.execute(task, signal, run).then(
       value => ({ taskId, value }),
@@ -102,6 +109,7 @@ export class Manager<T = unknown> {
         const start = () => {
           signal.removeEventListener("abort", cancel);
           task.state = "running";
+          task.startedAt = performance.now();
           resolve();
         };
         signal.addEventListener("abort", cancel, { once: true });
@@ -116,7 +124,10 @@ export class Manager<T = unknown> {
       task.state = "completed";
       return result;
     } finally {
-      if (task.state !== "queued") this.running--;
+      if (task.state !== "queued") {
+        task.finishedAt = performance.now();
+        this.running--;
+      }
       if (task.state !== "completed") task.state = "failed";
       this.drain();
       this.update();

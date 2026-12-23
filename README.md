@@ -93,8 +93,11 @@ path alongside the answer.
 
 The footer shows `∴` as soon as Pi Child is enabled. The three-dot Comet spins
 while children run and returns to `∴` when they finish. Disabling Pi Child hides it.
-`⠈⠉ 3/3  ◕ 1  ✔ 3  ✘ 1` means three running at a limit of three, one queued,
-three completed and one failed or cancelled. Zero counts are hidden.
+`⠈⠉ 3/3  ◕ 1  ✔ 3  ✘ 1  #5 1:23` means three running at a limit of three, one
+queued, three completed and one failed or cancelled. Zero counts are hidden.
+Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
+time. With just one child, the timer omits the ID. Once all children stop, the
+footer keeps the last child’s runtime until the next request.
 In Kitty with true color and graphics enabled, the icons fill one footer row
 and the Comet uses larger dots. Other terminals, tmux and screen keep the
 original text icons. Open `/pi-child` to see task summaries.
