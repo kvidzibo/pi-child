@@ -25,7 +25,6 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
     if (running && !timer) timer = setInterval(paint, 1000);
     if (!running) {
-      if (timer || !manager.tasks.length) panel.close();
       clearInterval(timer);
       timer = undefined;
     }

@@ -5,6 +5,7 @@ import type { Manager } from "./manager.ts";
 // Zero-width delimiters identify our status even beside identical status text.
 export const statusMark = "\u2062";
 const key = "pi-child-overview";
+const colors = { running: "accent", queued: "warning", completed: "success", failed: "error" } as const;
 
 export function cleanPrompt(text: string) {
   return stripTerminalSequences(text).replace(/\t/g, "    ").replace(/(?![\r\n])\p{Cc}/gu, "");
@@ -74,10 +75,11 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
       render(width) {
         if (!open) return [];
         const { theme } = ui;
-        const running = manager.tasks.filter(t => t.state === "running");
-        const tasks = running.length ? running : manager.tasks.filter(t => t.finishedAt !== undefined);
-        if (!tasks.length && manager.lastFinished) tasks.push(manager.lastFinished);
-        const title = running.length ? " Running children" : " Finished children";
+        const tasks = [
+          ...manager.tasks.filter(t => t.state === "running"),
+          ...manager.tasks.filter(t => t.state === "queued"),
+          ...manager.allTasks.filter(t => t.state === "completed" || t.state === "failed").reverse(),
+        ];
         // Keep the editor and timer reachable even with a large concurrency limit.
         const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);
         const now = performance.now();
@@ -86,12 +88,15 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           if (space < 1) return truncateToWidth(right, width);
           return truncateToWidth(left, space, "…", true) + " " + right;
         };
-        const times = tasks.map(task => duration((task.finishedAt ?? now) - task.startedAt!));
+        const times = tasks.map(task => task.startedAt === undefined ? "" : duration((task.finishedAt ?? now) - task.startedAt));
         const timeWidth = times.reduce((max, time) => Math.max(max, time.length), 0);
-        const lines = tasks.flatMap((task, index) => {
-          const label = ` #${task.taskId}  `;
-          const id = theme.fg("accent", label);
-          const elapsed = theme.fg("muted", times[index]);
+        const lines: string[] = [];
+        for (const [index, task] of tasks.entries()) {
+          // One extra line is enough to enable scrolling; don't wrap the entire history.
+          if (lines.length > offset + size) break;
+          const label = ` #${task.taskId}  ${task.state.padEnd(9)}  `;
+          const id = theme.fg(colors[task.state], label);
+          const elapsed = times[index] ? theme.fg("muted", times[index]) : "";
           const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
             theme.fg("success", task.tokens.toLocaleString("en-US")) + theme.fg("muted", width < 64 ? " tok" : " tokens");
           const stats = tokens ? tokens + "  " + theme.fg("muted", times[index].padStart(timeWidth)) : elapsed;
@@ -99,18 +104,25 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           // Preserve line breaks for wrapping, but never render terminal controls.
           const prompt = cleanPrompt(task.name);
           if (available < (tokens ? 8 : 2)) {
-            const header = tokens && available < 0 ? [row(id, elapsed), truncateToWidth(tokens, width)] : [row(id, stats)];
-            return [...header, ...wrapTextWithAnsi(prompt, Math.max(2, width)).map(line => truncateToWidth(line, width))];
+            if (available >= 0) lines.push(row(id, stats));
+            else {
+              lines.push(truncateToWidth(id, width));
+              if (tokens && visibleWidth(stats) > width) lines.push(truncateToWidth(tokens, width), truncateToWidth(elapsed, width));
+              else if (stats) lines.push(truncateToWidth(stats, width));
+            }
+            for (const line of wrapTextWithAnsi(prompt, Math.max(2, width))) lines.push(truncateToWidth(line, width));
+          } else {
+            const [first, ...rest] = wrapTextWithAnsi(prompt, available);
+            lines.push(row(id + first, stats));
+            const indent = " ".repeat(label.length);
+            for (const line of rest) lines.push(truncateToWidth(indent + line, width));
           }
-          const [first, ...rest] = wrapTextWithAnsi(prompt, available);
-          const indent = " ".repeat(label.length);
-          return [row(id + first, stats), ...rest.map(line => truncateToWidth(indent + line, width))];
-        });
+        }
         maxOffset = Math.max(0, lines.length - size);
         offset = Math.min(offset, maxOffset);
         const count = tasks.length + (maxOffset ? "  ↕" : "");
         return [theme.fg("dim", "─".repeat(width)),
-          row(theme.bold(title) + theme.fg("accent", `  ${count}`), theme.fg("muted", "Esc  close")), "",
+          row(theme.bold(" Children") + theme.fg("accent", `  ${count}`), theme.fg("muted", "Esc  close")), "",
           ...lines.slice(offset, offset + size)];
       },
     };

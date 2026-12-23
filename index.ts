@@ -139,7 +139,9 @@ export default function piChild(pi: ExtensionAPI) {
     }
     const branch = ctx.sessionManager.getBranch();
     const index = branch.findLastIndex(e => snapshots.has(e.id));
-    manager.restore(index < 0 ? undefined : snapshots.get(branch[index].id));
+    // Several entries can point at the same snapshot. Replay only this branch.
+    const history = [...new Set(branch.filter(e => snapshots.has(e.id)).map(e => snapshots.get(e.id)))];
+    manager.restore(history.pop(), history);
     // Requests without children don't write another snapshot.
     if (index >= 0 && branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "user")) {
       manager.newRequest();
@@ -276,7 +278,7 @@ export default function piChild(pi: ExtensionAPI) {
     const count = current.completed + current.failed;
     if (count !== savedCount) {
       const leaf = ctx.sessionManager.getLeafId();
-      const snapshot = await current.snapshot();
+      const snapshot = await current.snapshot(savedCount);
       if (manager !== current) return;
       // Allow bookkeeping such as /name, but never cross a branch or request.
       let id = ctx.sessionManager.getLeafId();

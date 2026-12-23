@@ -16,10 +16,23 @@ interface Task<T> {
   result?: Promise<Outcome<T>>;
 }
 
+function readSnapshot(data: unknown) {
+  const saved = data as Awaited<ReturnType<Manager["snapshot"]>> | undefined;
+  if (!saved || !Number.isSafeInteger(saved.completed) || saved.completed < 0 ||
+      !Number.isSafeInteger(saved.failed) || saved.failed < 0 || !Array.isArray(saved.tasks)) return;
+  const next = saved.completed + saved.failed + 1;
+  if (!Number.isSafeInteger(next) || !saved.tasks.every(t => t && Number.isSafeInteger(t.taskId) &&
+      t.taskId > 0 && t.taskId < next && typeof t.name === "string" &&
+      (t.state === "completed" || t.state === "failed") &&
+      (t.elapsed === null ? t.state === "failed" : Number.isFinite(t.elapsed) && t.elapsed >= 0))) return;
+  return saved;
+}
+
 export class Manager<T = unknown> {
   limits: Limits;
   tasks: Task<T>[] = [];
-  // Keep session totals and one timer target without retaining every past prompt.
+  // The overview spans requests; scheduling and result delivery use only tasks.
+  allTasks: Task<T>[] = [];
   completed = 0;
   failed = 0;
   lastFinished?: Task<T>;
@@ -37,39 +50,38 @@ export class Manager<T = unknown> {
 
   // At settlement every admitted task has contributed exactly one count.
   // Store durations, not process-relative timestamps or result promises.
-  async snapshot() {
-    const tasks = this.tasks.filter(task => task.finishedAt !== undefined);
-    if (!tasks.length && this.lastFinished) tasks.push(this.lastFinished);
+  async snapshot(savedCount = 0) {
+    // Persist each prompt once, including work collected before a steer.
+    const tasks = this.allTasks.filter(t => t.taskId > savedCount && (t.state === "completed" || t.state === "failed"));
     const { completed, failed, lastFinished } = this;
     // Wait for usage only at persistence time, never on the result-delivery path.
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
       tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) =>
-        ({ taskId, name, state, elapsed: finishedAt! - startedAt!, ...(tokens && { tokens }) })),
+        ({ taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt, ...(tokens && { tokens }) })),
     };
   }
 
-  restore(data: unknown) {
-    const saved = data as Awaited<ReturnType<Manager["snapshot"]>> | undefined;
-    this.tasks = [];
-    this.lastFinished = undefined;
-    this.completed = this.failed = 0;
-    this.nextId = 1;
-    if (!saved || !Number.isSafeInteger(saved.completed) || saved.completed < 0 ||
-        !Number.isSafeInteger(saved.failed) || saved.failed < 0 || !Array.isArray(saved.tasks)) return;
-    const next = saved.completed + saved.failed + 1;
-    if (!Number.isSafeInteger(next) || !saved.tasks.every(t => t && Number.isSafeInteger(t.taskId) &&
-        t.taskId > 0 && t.taskId < next && typeof t.name === "string" &&
-        (t.state === "completed" || t.state === "failed") && Number.isFinite(t.elapsed) && t.elapsed >= 0)) return;
-    this.completed = saved.completed;
-    this.failed = saved.failed;
-    this.nextId = next;
-    this.tasks = saved.tasks.map(({ taskId, name, state, elapsed, tokens }) => ({
-      taskId, name, state, startedAt: 0, finishedAt: elapsed,
-      tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
-    }));
-    this.lastFinished = this.tasks.find(t => t.taskId === saved.lastId);
+  restore(data: unknown, earlier: unknown[] = []) {
+    const saved = readSnapshot(data);
+    this.completed = saved?.completed ?? 0;
+    this.failed = saved?.failed ?? 0;
+    this.nextId = this.completed + this.failed + 1;
+    // Older snapshots can repeat the last finished task. Keep one row per ID.
+    const tasks = new Map<number, Task<T>>();
+    for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
+      for (const { taskId, name, state, elapsed, tokens } of snapshot?.tasks ?? []) {
+        if (taskId >= this.nextId) continue;
+        tasks.set(taskId, {
+          taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
+          tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
+        });
+      }
+    }
+    this.allTasks = [...tasks.values()];
+    this.tasks = saved?.tasks.map(t => tasks.get(t.taskId)!) ?? [];
+    this.lastFinished = saved?.lastId === undefined ? undefined : tasks.get(saved.lastId);
   }
 
   configure(limits: Limits) {
@@ -143,6 +155,7 @@ export class Manager<T = unknown> {
     const taskId = this.nextId++;
     const task: Task<T> = { taskId, name, state: "queued" };
     this.tasks.push(task);
+    this.allTasks.push(task);
     task.result = this.execute(task, signal, run);
     return taskId;
   }
