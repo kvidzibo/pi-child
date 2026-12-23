@@ -293,6 +293,8 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assert.equal(exposed(requests.at(-1)), false);
   await print(["--pi-child", "-p", "startup"]);
   assertLimits(requests.at(-1), 3, 2, 10);
+  const system = requests.at(-1).messages.filter((m: any) => m.role === "system");
+  assert.match(JSON.stringify(system), /Proactively use pi_child for substantial, independent subtasks/);
   const start = requests.length;
   await print(["-p", "parallel checks"], "1");
   assertLimits(requests[start], 3, 2, 10);
