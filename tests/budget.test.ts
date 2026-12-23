@@ -26,6 +26,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   let aliasTarget = "X";
   let delayed = Promise.withResolvers<void>();
   let delayText: string | undefined;
+  const rewriting = Promise.withResolvers<void>();
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
@@ -39,6 +40,10 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         }
         if (event.source === "extension" && event.text === "alias for duplicate") {
           return { action: "transform", text: "duplicate" };
+        }
+        if (event.text === "delayed alias") {
+          rewriting.resolve();
+          return delayed.promise.then(() => ({ action: "transform" as const, text: "X" }));
         }
         if (event.text === "alias for X") {
           return handleAutomation ? { action: "handled" } : { action: "transform", text: aliasTarget };
@@ -260,6 +265,44 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     });
     assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["delayed", 1]]);
   });
+
+  await t.test("clearing the queue during a rewrite removes the message ahead of automation", async () => {
+    delayed = Promise.withResolvers<void>();
+    await run(async () => {
+      await session.followUp("P");
+      assert.equal(await session.followUp("X"), "handled");
+      const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      assert.deepEqual(session.clearQueue().followUp, ["P"]);
+      delayed.resolve();
+      assert.equal(await alias, "queued");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+  });
+
+  for (const automate of [false, true]) {
+    await t.test(`overtaken follow-up queues late, automated steer: ${automate}`, async t => {
+      delayed = Promise.withResolvers<void>();
+      let older: Promise<unknown>;
+      t.after(automation.on("message_start", async ({ message }) => {
+        if (message.role !== "user" || typeof message.content === "string" ||
+            !message.content.some(part => part.type === "text" && part.text === "overtook")) return;
+        delayed.resolve();
+        assert.equal(await older, "queued");
+        assert.equal(await session.steer("X"), "handled");
+        if (automate) await enqueueAutomation("alias for X", "X", "steer");
+      }));
+      await run(async () => {
+        older = session.followUp("delayed");
+        await session.followUp("overtook");
+      });
+      // Without automation the late input is identifiable. Otherwise X
+      // could have been genuine with the rewritten steer still to come.
+      assert.deepEqual(deliveries, automate
+        ? [["start", 1], ["overtook", 2], ["X", 2], ["delayed", 2]]
+        : [["start", 1], ["overtook", 2], ["delayed", 3]]);
+    });
+  }
 
   // With another item already pending these histories look identical to Pi
   // Child: either the automation or the user was handled by a later hook.

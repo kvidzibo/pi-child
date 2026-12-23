@@ -236,7 +236,7 @@ export default function piChild(pi: ExtensionAPI) {
     if (initialTurn && userPrompt) manager?.newRequest();
     userPrompt = false;
   });
-  pi.on("message_start", ({ message }) => {
+  pi.on("message_start", ({ message }, ctx) => {
     if (message.role === "assistant") initialTurn = undefined;
     if (!manager || message.role !== "user") return;
     // The initial prompt was accounted for above. Before the first response
@@ -257,8 +257,10 @@ export default function piChild(pi: ExtensionAPI) {
     // neighbor of an automated input may have been handled by a later hook.
     const automation = pending.findIndex(item => !item.user);
     const end = match < 0 ? 0 : automation < 0 ? match : Math.min(match, automation);
-    const consumed = steer.splice(0, end + 1).length;
-    followUp.splice(0, end + 1 - consumed);
+    // A matching delivery can overtake an earlier hook. Retire only its
+    // own marker so the earlier input can still explain queue occupancy.
+    if (end < steer.length) steer.splice(end, 1);
+    else followUp.splice(end - steer.length, 1);
 
     // A nonempty queue observed on input rules out a later submission
     // only until the next delivery, not for the rest of the batch.
@@ -272,7 +274,11 @@ export default function piChild(pi: ExtensionAPI) {
     if (end !== match || !pending[end].user || pending[end].ambiguous) return;
     // A message still pending at delivery doesn't establish order: even
     // with only two inputs, a delayed hook can queue the earlier one last.
-    const ambiguous = pending.some(item => !item.user && (item.text === text || item.waitsFor !== step));
+    // If both inputs saw the same pending message, it could have been
+    // withdrawn while the automation was still in a hook. An empty queue
+    // after delivery also leaves that explanation open.
+    const ahead = pending[end].waitsFor !== step && ctx.hasPendingMessages();
+    const ambiguous = pending.some(item => !item.user && (!ahead || item.text === text || item.waitsFor !== step));
     if (ambiguous) return;
     manager.newRequest();
   });
