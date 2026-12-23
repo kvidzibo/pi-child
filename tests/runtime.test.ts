@@ -10,7 +10,8 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { runChild, sessionTokens } from "../src/runner.ts";
+import { runChild, sessionUsage } from "../src/runner.ts";
+import type { ChildUsage } from "../src/usage.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
 
 function messageText(content: any): string {
@@ -34,6 +35,10 @@ function stream(res: ServerResponse, model: string) {
   };
 }
 
+const workerRates = { input: 2, output: 8, cacheRead: 0, cacheWrite: 0 };
+const toolCost = 2e-6 * 4000 + 8e-6 * 206;
+const answerCost = 2e-6 * 5000 + 8e-6 * 206;
+
 function complete(res: ServerResponse, model: string, answer: string, calls: object[]) {
   const send = stream(res, model);
   send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: answer }) });
@@ -46,11 +51,12 @@ function complete(res: ServerResponse, model: string, answer: string, calls: obj
   res.end("data: [DONE]\n\n");
 }
 
-test("child totals include cached, tool and summary usage once and omit unavailable counts", async t => {
+test("child totals include cached, tool and summary usage once and survive interrupted writes", async t => {
   const dir = await mkdtemp(join(tmpdir(), "pi-child-tokens-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "child.jsonl");
-  const usage = { input: 10, output: 5, cacheRead: 80, cacheWrite: 5, reasoning: 3, cacheWrite1h: 2, totalTokens: 100 };
+  const usage = { input: 10, output: 5, cacheRead: 80, cacheWrite: 5, reasoning: 3, cacheWrite1h: 2, totalTokens: 100,
+    cost: { input: 1, output: 2, total: 0.125 } };
   const entries = [
     { type: "message", message: { role: "assistant", usage } },
     { type: "message", message: { role: "toolResult", usage } },
@@ -60,13 +66,33 @@ test("child totals include cached, tool and summary usage once and omit unavaila
     { type: "usage", usage },
   ];
   const transcript = entries.map(e => JSON.stringify(e)).join("\n");
-  assert.equal(await sessionTokens(path), undefined);
+  assert.deepEqual(await sessionUsage(path), { tokens: undefined, partial: true });
   await writeFile(path, transcript);
-  assert.equal(await sessionTokens(path), 500);
+  assert.deepEqual(await sessionUsage(path), { tokens: 500, cost: 0.625 });
   await writeFile(path, transcript + '\n{"type":');
-  assert.equal(await sessionTokens(path), 500);
-  await writeFile(path, JSON.stringify({ type: "usage", usage: { ...usage, input: -1 } }));
-  assert.equal(await sessionTokens(path), undefined);
+  assert.deepEqual(await sessionUsage(path), { tokens: 500, cost: 0.625, partial: true });
+});
+
+test("session usage validates tokens and prices independently and distinguishes zero from unknown", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-child-usage-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "child.jsonl");
+  async function scan(...turns: (object | undefined)[]) {
+    await writeFile(path, turns.map(usage => JSON.stringify({ type: "message", message: { role: "assistant", usage } })).join("\n"));
+    return sessionUsage(path);
+  }
+  const turn = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0.25 } };
+  assert.deepEqual(await scan(turn, { ...turn, input: -1 }), { tokens: undefined, cost: 0.5 });
+  assert.deepEqual(await scan(turn, undefined), { tokens: 15, cost: 0.25, partial: true });
+  for (const cost of [undefined, { total: -1 }, { total: "1" }]) {
+    assert.deepEqual(await scan(turn, { ...turn, cost }), { tokens: 30, cost: 0.25, partial: true });
+  }
+  const free = { ...turn, cost: { total: 0 } };
+  assert.deepEqual(await scan(free), { tokens: 15, cost: 0 });
+  const placeholder = { ...free, input: 0, output: 0 };
+  assert.deepEqual(await scan(placeholder), { tokens: undefined });
+  assert.deepEqual(await scan({ ...placeholder, cost: { total: 0, totalFromProvider: true } }),
+    { tokens: undefined, cost: 0 });
 });
 
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.
@@ -207,7 +233,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.ok(address && typeof address === "object");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: {
     api: "openai-completions", baseUrl: "http://127.0.0.1:" + address.port + "/v1", apiKey: "test",
-    compat: { supportsReasoningEffort: true }, models: [{ id: "parent" }, { id: "worker", reasoning: true, contextWindow: 64000 }],
+    compat: { supportsReasoningEffort: true }, models: [{ id: "parent" }, { id: "worker", reasoning: true, contextWindow: 64000, cost: workerRates }],
   } } }));
   await writeFile(join(agent, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "parent", defaultTools: ["+codemode"], retry: { enabled: false },
@@ -224,7 +250,7 @@ test("automatic parent activation across sessions, background delegation, worker
   async function command(message: string, answers: (string | null)[] = []) {
     const launches: string[] = [];
     const delivered: string[] = [];
-    let tasks: { tokens?: number; context?: { tokens: number; contextWindow: number } }[] = [];
+    let tasks: (ChildUsage & { context?: { tokens: number; contextWindow: number } })[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -357,7 +383,12 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal(dirname(first.sessionFile), firstDir);
   assert.deepEqual(await readdir(firstDir), [basename(first.sessionFile)]);
   const transcript = await readFile(first.sessionFile, "utf8");
-  const header = JSON.parse(transcript.split("\n")[0]);
+  const entries = transcript.trim().split("\n").map(line => JSON.parse(line));
+  const header = entries[0];
+  const costs = entries.filter(e => e.message?.role === "assistant").map(e => e.message.usage.cost.total);
+  assert.deepEqual(costs, [toolCost, answerCost]);
+  assert.equal(firstRun.tasks[0].cost, costs[0] + costs[1], "count Pi's estimated cost once across live and saved usage");
+  assert.equal(firstRun.tasks[0].partial, undefined);
   assert.equal(header.type, "session");
   assert.equal(header.id, first.sessionId);
   assert.equal(header.cwd, await realpath(join(dir, "work")));
@@ -435,6 +466,8 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal(cancelled.launches.length, 3);
   assert.deepEqual(cancelled.tasks.map(task => task.tokens), [5206, 4206, undefined],
     "include the cancelled worker’s first turn and retain the queued child without usage");
+  assert.deepEqual(cancelled.tasks.map(task => task.cost), [answerCost, toolCost, undefined],
+    "keep the cancelled worker's completed turn without charging the queued child");
   assert.equal(cancelled.tasks[1].context?.contextWindow, 64000, "retain the last reading from the interrupted worker");
   assert.equal(cancelled.tasks[2].context, undefined, "a queued child has no context snapshot");
   assert.equal(cancelled.delivered.length, 1);
@@ -478,6 +511,8 @@ test("automatic parent activation across sessions, background delegation, worker
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
+  assert.deepEqual(failed.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]],
+    "a rejected launch plan never starts a worker and has known zero cost");
   const failures = failed.delivered.join("\n");
   for (const child of failed.launches) assert.ok(failures.includes(child), failures);
   assert.equal([...failures.matchAll(/cannot resolve worker/g)].length, 2);
@@ -657,13 +692,19 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
     else process.env.PI_CODING_AGENT_DIR = oldAgent;
   });
   const route = provider("models", "worker");
+  route.models[0].cost = workerRates;
+  const liveCosts: (number | undefined)[] = [];
+  let finalUsage: Promise<ChildUsage> | undefined;
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: route } }));
   await writeFile(join(work, "file.txt"), "fixture");
   const ctx = { hasUI: false, sessionManager: { getSessionId: () => "controls" },
     modelRegistry: { getProviderAuth: async () => undefined } } as unknown as ExtensionContext;
   function run(requiresProvider = false) {
+    liveCosts.length = 0;
+    finalUsage = undefined;
     return runChild({ emit() {} }, ctx, { model: "fixture/worker", provider: "fixture", requiresProvider,
-      api: route.api, baseUrl: route.baseUrl, thinking: "off" }, "do work", work, t.signal, () => {}, () => {}, undefined,
+      api: route.api, baseUrl: route.baseUrl, thinking: "off" }, "do work", work, t.signal,
+      usage => { finalUsage = usage; }, (_, price) => liveCosts.push(price.cost), undefined,
       { commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
   }
   function steering(index: number) {
@@ -685,6 +726,10 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   assert.equal(steering(1).length, 1);
   assert.equal(calls, 3);
 
+  // The settled event may repeat the last turn's cumulative reading.
+  assert.deepEqual([...new Set(liveCosts)], [toolCost, toolCost + answerCost]);
+  assert.deepEqual(await finalUsage, { tokens: 9412, cost: toolCost + answerCost });
+
   // Losing IPC during startup must not kill or keep the worker alive.
   await writeFile(join(agent, "extensions", "disconnect.ts"), `export default function (pi) {
     pi.on("session_start", () => process.disconnect());
@@ -695,6 +740,8 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   assert.equal(requests.length, 2);
   assert.equal(steering(1).length, 0);
   assert.equal(calls, 3);
+  assert.deepEqual(liveCosts, []);
+  assert.deepEqual(await finalUsage, { tokens: 9412, cost: toolCost + answerCost });
 });
 
 for (const recover of [true, false]) {

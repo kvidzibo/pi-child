@@ -64,6 +64,19 @@ test("shows inline choices and examples and previews only actual format changes"
   assert.notEqual(saved?.[1], current[1]);
 });
 
+test("Cost follows Total by default and can be formatted and moved independently", async () => {
+  const editor = open();
+  editor.press(keys.down, keys.down);
+  assert(editor.plain(68).some(line => /→ Cost\s+Off\s+Short\s+Long\s+≈\$1\.284\s*$/.test(line)));
+  editor.press(keys.right, keys.altUp);
+  assert(editor.plain(68).some(line => line.includes("→ Cost") && line.includes("≈$1.284 cost")));
+  editor.press(keys.left, keys.left);
+  assert(editor.plain(68).some(line => /→ Cost.*—/.test(line)));
+  editor.press("\r");
+  assert.deepEqual(await editor.result, [defaultBar[0], { id: "cost", format: "off" },
+    { id: "total", format: "short" }, ...defaultBar.slice(3)]);
+});
+
 test("moves the selected item with Alt+arrows and fallback keys without wrapping", async () => {
   const editor = open(current);
   editor.press(keys.altUp, keys.altDown, keys.altDown, keys.altDown);

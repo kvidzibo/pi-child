@@ -40,7 +40,7 @@ test("token accounting after the deadline cannot time out a finished worker or h
   const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
   const usage = Promise.withResolvers<number>();
   manager.submit("first", t.signal, async (_, record) => {
-    record(usage.promise);
+    record(usage.promise.then(tokens => ({ tokens, cost: 0.123 })));
     return "answer";
   });
   manager.submit("next", t.signal, async () => "second answer");
@@ -55,13 +55,15 @@ test("token accounting after the deadline cannot time out a finished worker or h
   assert.equal(snapshot.completed, 2);
   assert.equal(snapshot.lastId, 2);
   assert.equal(snapshot.tasks[0].tokens, 123);
+  assert.equal(snapshot.tasks[0].cost, 0.123);
+  assert.deepEqual(manager.allTasks, []);
 });
 
 test("a late parent abort preserves a worker failure while accounting is pending", async () => {
   const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, () => {});
   const usage = Promise.withResolvers<number>();
   manager.submit("failed", undefined, async (_, record) => {
-    record(usage.promise);
+    record(usage.promise.then(tokens => ({ tokens, cost: 0.456 })));
     throw new Error("worker diagnostic");
   });
   await setImmediate();
@@ -69,7 +71,7 @@ test("a late parent abort preserves a worker failure while accounting is pending
     { taskId: 1, error: "worker diagnostic", cancelled: false },
   ]);
   usage.resolve(456);
-  assert.equal((await manager.snapshot()).tasks[0].tokens, 456);
+  assert.partialDeepStrictEqual((await manager.snapshot()).tasks[0], { tokens: 456, cost: 0.456 });
 });
 
 test("cancelled queue entries never start, disabling stops running and pending tasks", async () => {

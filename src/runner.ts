@@ -10,6 +10,7 @@ import { launchPlan, role, untilAborted, type Events } from "./context.ts";
 import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls } from "./manager.ts";
+import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "./usage.ts";
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
@@ -27,47 +28,56 @@ const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
 const cli = join(getPackageDir(), "dist", "bundle", "cli.js");
 
 // Match Pi's /session totals across all turns, not just the final context window.
-export async function sessionTokens(path: string) {
+export async function sessionUsage(path: string): Promise<ChildUsage> {
   // A worker may already have timed out; its recorded turns are still valid.
   const stream = createReadStream(path);
-  let total = 0;
+  const counter = new UsageCounter();
   try {
     for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
       if (!line.trim()) continue;
       let entry: SessionEntry;
       try { entry = JSON.parse(line); }
-      catch { continue; } // An interrupted final write doesn't invalidate earlier turns.
-      let usage;
-      if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult")) {
-        usage = entry.message.usage;
-      } else if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") {
-        usage = entry.usage;
+      catch {
+        // An interrupted write doesn't invalidate earlier turns.
+        counter.price.partial = true;
+        continue;
       }
-      if (!usage) continue;
-      const { input, output, cacheRead, cacheWrite } = usage;
-      if (![input, output, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)) return;
-      total += input + output + cacheRead + cacheWrite;
+      counter.add(entry);
     }
-    if (Number.isSafeInteger(total) && total > 0) return total;
   } catch {
     // Missing or unreadable usage must never turn a child answer into a failure.
+    counter.price.partial = true;
   } finally {
     stream.destroy();
   }
+  const { tokens, price } = counter;
+  return { ...price, tokens: Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined };
+}
+
+function combined(attempts: ChildUsage[]): ChildUsage {
+  // Preflight failure or cancellation before spawn cannot incur model spend.
+  if (!attempts.length) return { cost: 0 };
+  const price: Price = {};
+  let tokens = 0;
+  for (const attempt of attempts) {
+    addPrice(price, attempt);
+    tokens += attempt.tokens ?? 0;
+  }
+  return { ...price, tokens: tokens || undefined };
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void, recordContext: (usage: unknown) => void,
+  signal: AbortSignal, recordUsage: (usage: Promise<ChildUsage>) => void,
+  recordContext: (usage: unknown, price: Price) => void,
   monitor: StallMonitor | undefined, controls: ChildControls) {
-  const parentId = ctx.sessionManager.getSessionId();
-  signal.throwIfAborted();
-  // A resumed session's header need not have passed Pi's CLI session ID validation.
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
-    throw new Error("Invalid parent session ID.");
-  }
-  const agentDir = resolve(getAgentDir());
-  const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
   async function prepare(startup: AbortSignal) {
+    const parentId = ctx.sessionManager.getSessionId();
+    // A resumed session's header need not have passed Pi's CLI session ID validation.
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
+      throw new Error("Invalid parent session ID.");
+    }
+    const agentDir = resolve(getAgentDir());
+    const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
     const plan = await launchPlan(events, config.model, cwd, startup).catch(error => {
       if (ctx.hasUI && !startup.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
       throw error;
@@ -76,13 +86,14 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const endpoint = await untilAborted(endpointFingerprint(ctx, config), startup);
     if (!endpoint) throw new Error("Could not verify the child provider endpoint. Check /pi-child.");
     await untilAborted(mkdir(sessionDir, { recursive: true, mode: 0o700 }), startup);
-    return { plan, endpoint };
+    return { plan, endpoint, agentDir, sessionDir };
   }
 
   // Both attempts share one slot, launch budget, verified route and deadline.
   // Start the replacement only after the first process has been torn down.
   let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
-  const usage: Promise<number | undefined>[] = [];
+  const attempts: ChildUsage[] = [];
+  const scans: Promise<void>[] = [];
   const retryAttempt = new Error("Retry child.");
   async function attempt(retry: boolean) {
     const controller = new AbortController();
@@ -100,7 +111,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     monitor?.begin(retry, () => expire(startupSafe,
       `Child startup${retry ? " on retry" : ""} timed out after ${monitor.settings.startupTimeout}s before the first turn.` +
       (!startupSafe && monitor.settings.retry && !retry ? " Could not confirm safe replay." : "")));
-    const { plan, endpoint } = prepared ??= await prepare(attemptSignal);
+    const { plan, endpoint, agentDir, sessionDir } = prepared ??= await prepare(attemptSignal);
     attemptSignal.throwIfAborted();
     const sessionId = randomUUID();
     const args = [
@@ -127,6 +138,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
         PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
     });
+    const live: ChildUsage = {};
+    if (child.pid) attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
     }
@@ -163,7 +176,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
           });
         }
       } else if (message.type === "pi-child-context") {
-        recordContext("usage" in message ? message.usage : undefined);
+        if ("cost" in message && validCost(message.cost)) live.cost = message.cost;
+        if ("partial" in message && message.partial === true) live.partial = true;
+        recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
     const outputLimit = 50_000;
@@ -186,7 +201,15 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
       return file && join(sessionDir, file.name);
     });
-    usage.push(lookup.then(path => path ? sessionTokens(path) : undefined).catch(() => undefined));
+    // Each scan replaces that attempt's cumulative IPC reading, never adds to it.
+    scans.push(lookup.then(async path => {
+      const saved = path && await sessionUsage(path);
+      if (saved) live.tokens = saved.tokens;
+      if (saved && saved.cost !== undefined && saved.cost >= (live.cost ?? 0)) {
+        live.cost = saved.cost;
+        live.partial = saved.partial;
+      } else live.partial = true;
+    }).catch(() => { live.partial = true; }));
     if ("error" in outcome) throw outcome.error;
     if (failed) {
       const { code, termination } = outcome;
@@ -216,6 +239,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       return await attempt(true);
     }
   } finally {
-    recordTokens(Promise.all(usage).then(counts => counts.reduce<number>((sum, n) => sum + (n ?? 0), 0) || undefined));
+    recordUsage(Promise.all(scans).then(() => combined(attempts)));
   }
 }

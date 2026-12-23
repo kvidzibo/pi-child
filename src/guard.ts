@@ -3,6 +3,7 @@ import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { toolLabel } from "./stalls.ts";
+import { UsageCounter } from "./usage.ts";
 
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
 
@@ -133,9 +134,14 @@ export default function guard(pi: ExtensionAPI) {
   }
   // Use the worker's effective window and Pi's estimate, including trailing tool
   // results. A null estimate after compaction clears the pre-compaction reading.
+  const counter = new UsageCounter();
+  let counted = 0;
   function reportContext(_event: unknown, ctx: ExtensionContext) {
     if (!process.connected) return;
-    process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage() }, () => {});
+    // Worker entries are append-only; compaction changes context, not spend.
+    const entries = ctx.sessionManager.getEntries();
+    while (counted < entries.length) counter.add(entries[counted++]);
+    process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage(), ...counter.price }, () => {});
   }
   pi.on("turn_end", reportContext);
   pi.on("session_compact", reportContext);
