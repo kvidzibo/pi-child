@@ -30,24 +30,24 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   assert.equal(status(), "∴");
   const gate = Promise.withResolvers<void>();
   manager.submit("check", undefined, () => gate.promise);
-  assert.match(status()!, /^⠈⠉ 1\/2\s+0:00$/);
+  assert.match(status()!, /^∴ 0:00\s+1\/2$/);
   advance(62_900);
-  assert.match(status()!, /1\/2\s+1:02$/);
+  assert.match(status()!, /^∴ 1:02\s+1\/2$/);
   manager.newRequest();
   advance(100);
   gate.resolve();
   await manager.collect(true);
   advance(5000);
-  assert.match(status()!, /^∴\s+✔ 1\s+1:03$/);
+  assert.match(status()!, /^∴ 1:03\s+✔ 1$/);
   manager.newRequest();
-  assert.match(status()!, /^∴\s+✔ 1\s+1:03$/);
+  assert.match(status()!, /^∴ 1:03\s+✔ 1$/);
   manager.submit("second", undefined, async () => { throw new Error("failed"); });
-  assert.match(status()!, /1\/2\s+✔ 1\s+#2 0:00$/);
+  assert.match(status()!, /^∴ #2 0:00\s+1\/2\s+✔ 1$/);
   advance(2000);
   await manager.collect(true);
   manager.newRequest();
   manager.newRequest();
-  assert.match(status()!, /^∴\s+✔ 1\s+✘ 1\s+#2 0:02$/);
+  assert.match(status()!, /^∴ #2 0:02\s+✔ 1\s+✘ 1$/);
   bar.clear();
   assert.equal(status(), undefined);
 });
@@ -62,11 +62,11 @@ test("the timer starts when a queued child gets a slot", async t => {
   advance(8000);
   first.resolve();
   await manager.tasks[0].result;
-  assert.match(status()!, /#2 0:00$/);
+  assert.match(status()!, /^∴ #2 0:00\s+1\/1\s+✔ 1$/);
   advance(2500);
   second.resolve();
   await manager.collect(true);
-  assert.match(status()!, /✔ 2\s+#2 0:02$/);
+  assert.match(status()!, /^∴ #2 0:02\s+✔ 2$/);
 });
 
 test("time follows the oldest running child, then the last to finish", async t => {
@@ -79,18 +79,18 @@ test("time follows the oldest running child, then the last to finish", async t =
   manager.submit("second", undefined, () => second.promise);
   manager.submit("third", undefined, () => third.promise);
   advance(3000);
-  assert.match(status()!, /2\/2\s+◕ 1\s+#1 0:05$/);
+  assert.match(status()!, /^∴ #1 0:05\s+2\/2\s+◕ 1$/);
 
   first.resolve();
   await manager.tasks[0].result;
-  assert.match(status()!, /2\/2\s+✔ 1\s+#2 0:03$/);
+  assert.match(status()!, /^∴ #2 0:03\s+2\/2\s+✔ 1$/);
   advance(1000);
   third.resolve();
   await manager.tasks[2].result;
-  assert.match(status()!, /1\/2\s+✔ 2\s+#2 0:04$/);
+  assert.match(status()!, /^∴ #2 0:04\s+1\/2\s+✔ 2$/);
   advance(2000);
   second.reject(new Error("failed"));
   await manager.collect(true);
   advance(5000);
-  assert.match(status()!, /^∴\s+✔ 2\s+✘ 1\s+#2 0:06$/);
+  assert.match(status()!, /^∴ #2 0:06\s+✔ 2\s+✘ 1$/);
 });
