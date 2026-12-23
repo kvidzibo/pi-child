@@ -213,11 +213,11 @@ export default function piChild(pi: ExtensionAPI) {
     if (automation !== -1) end = Math.min(end, automation);
     // A later batch of automation may have been rewritten to match an
     // earlier withdrawn user marker. With two candidates and a second
-    // delivery pending, both are accounted for. Otherwise retire both.
-    if (end === match && pending[end].user && !(more && pending.length === 2)) {
-      const later = pending.findIndex(item => !item.user && item.batch > pending[end].batch);
-      if (later > end) end = later;
-    }
+    // delivery pending, both are accounted for. Only retire an adjacent
+    // automation marker, never unrelated users between the two candidates.
+    const next = pending[end + 1];
+    if (end === match && pending[end].user && !(more && pending.length === 2) &&
+        next && !next.user && next.batch > pending[end].batch) end++;
     // Later inputs may still be inside async hooks, even if Pi's queue is empty.
     const consumed = steer.splice(0, end + 1).length;
     followUp.splice(0, end + 1 - consumed);
