@@ -1,5 +1,5 @@
 import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { Container, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { Container, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
 
 // Zero-width delimiters identify our timer even beside identical status text.
@@ -39,7 +39,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
     };
     dock.handleMouse = click;
     const unsubscribe = ui.onTerminalInput(data => {
-      if (!open || !matchesKey(data, "escape") || tui.hasOverlay()) return;
+      if (!open || isKeyRelease(data) || !matchesKey(data, "escape") || tui.hasOverlay()) return;
       // Pi swaps the prompt out for non-overlay dialogs. Let them and the
       // editor's autocomplete menu handle Escape before the overview.
       const slot = tui.children.at(-3);

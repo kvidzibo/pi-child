@@ -186,6 +186,8 @@ test("Escape stays with dialogs and editor autocomplete while the overview is op
   click("0:00");
   prompt.isShowingAutocomplete = () => true;
   assert.equal(input(escape), false);
+  prompt.isShowingAutocomplete = () => false;
+  assert.equal(input("\x1b[27;1:3u"), false, "Kitty Escape release after dismissing autocomplete");
   editor.clear();
   editor.addChild(new Container());
   assert.equal(input(escape), false);
