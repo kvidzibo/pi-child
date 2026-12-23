@@ -46,7 +46,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
   const widgets = new Map<string, { component: Widget; parent: Container }>();
   const listeners = new Set<TerminalInputHandler>();
   const theme = {
-    bold: (value: string) => value,
+    bold: (value: string) => `\x1b[1m${value}\x1b[22m`,
     fg: (_color: string, value: string) => `\x1b[35m${value}\x1b[39m`,
   } as ExtensionUIContext["theme"];
   const ui = {
@@ -111,7 +111,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
 }
 
 function childRows(lines: string[]) {
-  return lines.slice(3).map(line => line.trim().replace(/\s+/g, " "));
+  return lines.slice(3).join("\n").split(/\n─+\n/).map(row => row.trim().replace(/\s+/g, " "));
 }
 
 test("every Pi Child status cell toggles the overview, but adjacent spaces do not", async t => {
@@ -173,7 +173,7 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.equal(click(timer)?.handled, true, "click on the task ID");
   const text = overview().join("\n");
   assert.match(overview()[1], /^\s*Children  2\b/);
-  assert.deepEqual(childRows(overview()), ["#1 running active child 0:00", "#2 queued queued child"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running 0:00 active child", "#2 ○ queued queued child"]);
 
   assert.equal(click(timer, visibleWidth(timer) - 1, "press")?.handled, true);
   assert.equal(overview().join("\n"), text);
@@ -181,15 +181,37 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.deepEqual(overview(), []);
 });
 
+test("the prompt starts below the status with only its opening sentence emphasized", t => {
+  const { above, submit, click } = setup(t);
+  submit("Check src/overview.ts. Preserve the full prompt.");
+  click("0:00");
+  const lines = above.render(width).slice(3);
+  assert.equal(lines.length, 2);
+  assert.match(stripTerminalSequences(lines[0]), /^ #1  ● running +0:00$/);
+  assert.equal(lines[1], " \x1b[1mCheck src/overview.ts.\x1b[22m Preserve the full prompt.");
+});
+
+test("leading blank lines stay visible without taking the prompt emphasis", t => {
+  const { above, submit, click } = setup(t);
+  submit("\n  \n  Check the footer. Report changes.");
+  click("0:00");
+  const lines = above.render(width).slice(4);
+  assert.equal(lines.length, 3);
+  assert.ok(lines.slice(0, 2).every(line => !line.trim()));
+  assert.equal(lines[2], " \x1b[1m  Check the footer.\x1b[22m Report changes.");
+});
+
 test("full prompts wrap by default and preserve blank lines and indentation", t => {
   const { submit, click, overview } = setup(t);
   submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");
   click("0:00");
   const lines = overview().slice(3);
-  assert.match(lines[0], /#1\s+running\s+first\s+0:00/);
-  assert.equal(lines[1].trim(), "");
-  assert.equal(lines[2], " ".repeat(lines[0].indexOf("first")) + "  indented");
-  assert.equal(lines.slice(3, -1).map(line => line.trim()).join(""), "界".repeat(100));
+  assert.match(lines[0], /^ #1  ● running +0:00$/);
+  assert.equal(lines[1], " first");
+  assert.equal(lines[2].trim(), "");
+  assert.equal(lines[3], "   indented");
+  assert.equal(lines[4], " " + "界".repeat(42));
+  assert.equal(lines.slice(4, -1).map(line => line.trim()).join(""), "界".repeat(100));
   assert.equal(lines.at(-1)?.trim(), "last");
 });
 
@@ -202,7 +224,8 @@ test("a short terminal scrolls by rendered line through all prompts", t => {
   click("#1 0:00");
   const prompts = overview().slice(3);
   const first = prompts.findIndex(line => line.includes("first"));
-  assert.match(prompts[first], /first\s+0:00/);
+  assert.match(prompts[first - 1], /● running\s+0:00$/);
+  assert.equal(prompts[first], " first");
   assert.equal(prompts.slice(first + 1, first + 4).map(line => line.trim()).join(""), "界".repeat(100));
   assert.ok(prompts.some(line => line.includes("second")));
   assert.ok(prompts.some(line => line.includes("third")));
@@ -233,23 +256,23 @@ test("an open overview groups running, queued and finished children through the 
   const next = submit("waiting next");
   click(`#${running.id} 0:00`);
   assert.match(overview()[1], /^\s*Children  4\b/);
-  const finished = ["#1 completed already done 0:00", "#2 failed already failed 0:00"];
-  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 running working now 0:00", "#4 queued waiting next"]);
+  const finished = ["#1 ✓ completed 0:00 already done", "#2 × failed 0:00 already failed"];
+  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running 0:00 working now", "#4 ○ queued waiting next"]);
   assert.deepEqual(childRows(overview()).slice(2).sort(), finished);
   advance(2_000);
-  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 running working now 0:02", "#4 queued waiting next"]);
+  assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running 0:02 working now", "#4 ○ queued waiting next"]);
 
   running.resolve();
   await running.result;
-  finished.push("#3 completed working now 0:02");
-  assert.equal(childRows(overview())[0], "#4 running waiting next 0:00");
+  finished.push("#3 ✓ completed 0:02 working now");
+  assert.equal(childRows(overview())[0], "#4 ● running 0:00 waiting next");
   assert.deepEqual(childRows(overview()).slice(1).sort(), finished);
   advance(1_000);
   next.resolve();
   await manager.collect(true);
   const history = overview();
   assert.match(history[1], /^\s*Children  4\b/);
-  assert.deepEqual(childRows(history).sort(), [...finished, "#4 completed waiting next 0:01"]);
+  assert.deepEqual(childRows(history).sort(), [...finished, "#4 ✓ completed 0:01 waiting next"]);
   advance(10_000);
   assert.deepEqual(overview(), history);
   const finalTimer = `#${next.id} 0:01`;
@@ -270,7 +293,7 @@ test("a child cancelled in the queue fails without an elapsed time", async t => 
   advance(3_000);
   controller.abort();
   await queued.result;
-  assert.deepEqual(childRows(overview()), ["#1 running first 0:03", "#2 failed never started"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running 0:03 first", "#2 × failed never started"]);
 });
 
 test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {
@@ -288,20 +311,24 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   const snapshot = await manager.snapshot();
   const rows = (cols: number) => above.render(cols).map(stripTerminalSequences).slice(3);
   click("#2 10:01");
-  const wide = rows(72).sort();
-  assert.equal(wide.length, 2);
-  assert.match(wide[0], /8,412 tokens   1:23$/);
-  assert.match(wide[1], /18,760 tokens  10:01$/);
-  assert.equal(wide[0].indexOf("tokens"), wide[1].indexOf("tokens"));
-  assert.match(rows(58).join("\n"), /18,760 tok  10:01/);
+  const wide = rows(72);
+  assert.equal(wide.length, 5);
+  assert.match(wide[0], /^ #2  × failed +10:01  18,760 tokens$/);
+  assert.equal(wide[1], " Trace a child runner timeout");
+  assert.equal(wide[2], "─".repeat(72));
+  assert.match(wide[3], /^ #1  ✓ completed +1:23   8,412 tokens$/);
+  assert.equal(wide[4], " Check the session restore logic");
+  assert.equal(wide[0].indexOf("tokens"), wide[3].indexOf("tokens"));
+  assert.equal(wide[0].indexOf(":"), wide[3].indexOf(":"));
+  assert.match(rows(58)[0], /10:01  18,760 tok$/);
   for (const cols of [16, 24, 43, 58, 72]) {
     assert.ok(above.render(cols).every(line => visibleWidth(line) <= cols));
     assert.equal(rows(cols).join("\n").match(/1:23/g)?.length, 1);
   }
   manager.restore(JSON.parse(JSON.stringify(snapshot)));
-  assert.deepEqual(rows(72).sort(), wide);
+  assert.deepEqual(rows(72), wide);
   manager.restore({ ...snapshot, tasks: snapshot.tasks.map(task => ({ ...task, tokens: "bad" })) });
-  assert.match(rows(72).join("\n"), /logic\s+1:23$/m);
+  assert.match(rows(72)[3], /completed +1:23$/);
 });
 
 test("the overview reopens after Escape and keeps prior children across requests", async t => {
@@ -313,7 +340,7 @@ test("the overview reopens after Escape and keeps prior children across requests
   click("0:03");
   const history = overview();
   assert.match(history[1], /^\s*Children  1\b/);
-  assert.deepEqual(childRows(history), ["#1 completed one child 0:03"]);
+  assert.deepEqual(childRows(history), ["#1 ✓ completed 0:03 one child"]);
   assert.equal(input(escape), true);
   assert.deepEqual(overview(), []);
   assert.equal(input(escape), false);
@@ -324,7 +351,7 @@ test("the overview reopens after Escape and keeps prior children across requests
   submit("new child");
   advance(1_000);
   assert.match(overview()[1], /^\s*Children  2\b/);
-  assert.deepEqual(childRows(overview()), ["#2 running new child 0:01", "#1 completed one child 0:03"]);
+  assert.deepEqual(childRows(overview()), ["#2 ● running 0:01 new child", "#1 ✓ completed 0:03 one child"]);
 });
 
 test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {

@@ -5,7 +5,10 @@ import type { Manager } from "./manager.ts";
 // Zero-width delimiters identify our status even beside identical status text.
 export const statusMark = "\u2062";
 const key = "pi-child-overview";
-const colors = { running: "accent", queued: "warning", completed: "success", failed: "error" } as const;
+const states = {
+  running: ["accent", "●"], queued: ["warning", "○"],
+  completed: ["success", "✓"], failed: ["error", "×"],
+} as const;
 
 export function cleanPrompt(text: string) {
   return stripTerminalSequences(text).replace(/\t/g, "    ").replace(/(?![\r\n])\p{Cc}/gu, "");
@@ -88,40 +91,44 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           if (space < 1) return truncateToWidth(right, width);
           return truncateToWidth(left, space, "…", true) + " " + right;
         };
-        const times = tasks.map(task => task.startedAt === undefined ? "" : duration((task.finishedAt ?? now) - task.startedAt));
-        const timeWidth = times.reduce((max, time) => Math.max(max, time.length), 0);
+        // Keep the elapsed times aligned before the right-aligned token counts.
+        const tokenWidth = tasks.reduce((max, task) => Math.max(max, task.tokens ?? 0), 0).toLocaleString("en-US").length;
+        const inset = width >= 4 ? " " : "";
+        const contentWidth = Math.max(2, width - 2 * inset.length);
+        const divider = theme.fg("dim", "─".repeat(width));
         const lines: string[] = [];
-        for (const [index, task] of tasks.entries()) {
+        for (const task of tasks) {
           // One extra line is enough to enable scrolling; don't wrap the entire history.
+          if (lines.length) lines.push(divider);
           if (lines.length > offset + size) break;
-          const label = ` #${task.taskId}  ${task.state.padEnd(9)}  `;
-          const id = theme.fg(colors[task.state], label);
-          const elapsed = times[index] ? theme.fg("muted", times[index]) : "";
+          const [color, icon] = states[task.state];
+          const id = theme.fg("muted", `#${task.taskId}`) + "  " + theme.fg(color, `${icon} ${task.state}`);
+          const elapsed = task.startedAt === undefined ? "" : duration((task.finishedAt ?? now) - task.startedAt);
           const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
-            theme.fg("success", task.tokens.toLocaleString("en-US")) + theme.fg("muted", width < 64 ? " tok" : " tokens");
-          const stats = tokens ? tokens + "  " + theme.fg("muted", times[index].padStart(timeWidth)) : elapsed;
-          const available = width - label.length - visibleWidth(stats) - 2;
-          // Preserve line breaks for wrapping, but never render terminal controls.
-          const prompt = cleanPrompt(task.name);
-          if (available < (tokens ? 8 : 2)) {
-            if (available >= 0) lines.push(row(id, stats));
-            else {
-              lines.push(truncateToWidth(id, width));
-              if (tokens && visibleWidth(stats) > width) lines.push(truncateToWidth(tokens, width), truncateToWidth(elapsed, width));
-              else if (stats) lines.push(truncateToWidth(stats, width));
-            }
-            for (const line of wrapTextWithAnsi(prompt, Math.max(2, width))) lines.push(truncateToWidth(line, width));
+            task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
+          const stats = [elapsed, tokens].filter(Boolean).join("  ");
+          if (stats && visibleWidth(id) + stats.length + 1 <= contentWidth) {
+            lines.push(row(inset + id, theme.fg("muted", stats)));
           } else {
-            const [first, ...rest] = wrapTextWithAnsi(prompt, available);
-            lines.push(row(id + first, stats));
-            const indent = " ".repeat(label.length);
-            for (const line of rest) lines.push(truncateToWidth(indent + line, width));
+            const stacked = stats ? id + "\n" + theme.fg("muted", stats) : id;
+            for (const line of wrapTextWithAnsi(stacked, contentWidth)) {
+              lines.push(truncateToWidth(inset + line, width));
+            }
           }
+
+          // Emphasize the opening thought without turning a whole paragraph bold.
+          const prompt = wrapTextWithAnsi(cleanPrompt(task.name), Math.min(84, contentWidth));
+          const first = prompt.findIndex(line => line.trim());
+          if (first >= 0) {
+            const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
+            prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
+          }
+          for (const line of prompt) lines.push(truncateToWidth(inset + line, width));
         }
         maxOffset = Math.max(0, lines.length - size);
         offset = Math.min(offset, maxOffset);
         const count = tasks.length + (maxOffset ? "  ↕" : "");
-        return [theme.fg("dim", "─".repeat(width)),
+        return [divider,
           row(theme.bold(" Children") + theme.fg("accent", `  ${count}`), theme.fg("muted", "Esc  close")), "",
           ...lines.slice(offset, offset + size)];
       },
