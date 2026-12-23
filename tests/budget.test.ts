@@ -145,6 +145,21 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2]]);
 
+  await run(async () => {
+    await session.followUp("first");
+    await session.followUp("swallowed", undefined, { source: "extension" });
+    await session.followUp("second");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 3]]);
+
+  await run(async () => {
+    await Promise.all([
+      session.followUp("duplicate", undefined, { source: "extension" }),
+      session.followUp("duplicate"),
+    ]);
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 2]]);
+
   resets.mock.resetCalls();
   await session.prompt("original");
   assert.deepEqual(deliveries.at(-1), ["rewritten", 1]);
