@@ -33,14 +33,19 @@ export default function piChild(pi: ExtensionAPI) {
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
   let initialTurn: "prompt" | "steering" | undefined;
-  type QueuedInput = { text: string; user: boolean; queuedAt?: number; waitsFor?: number; ambiguous?: boolean };
-  let queueStep = 0;
-  const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
+  type QueuedInput = {
+    text: string;
+    user: boolean;
+    lane: "steer" | "followUp";
+    head?: "alone" | "confirmed";
+  };
+  const queuedInputs: QueuedInput[] = [];
+  let uncertain = 0;
 
   function clearInputTracking() {
     userPrompt = false;
     initialTurn = undefined;
-    queuedInputs.steer.length = queuedInputs.followUp.length = 0;
+    queuedInputs.length = uncertain = 0;
   }
 
   const tool: ToolDefinition<typeof parameters> = {
@@ -210,25 +215,26 @@ export default function piChild(pi: ExtensionAPI) {
   pi.on("input", (event, ctx) => {
     if (!manager) return;
     // An idle input may be intercepted or rejected. Never carry its source over to the next input.
-    if (!event.streamingBehavior) userPrompt = event.source !== "extension";
-    else {
-      const { steer, followUp } = queuedInputs;
-      const pending = ctx.hasPendingMessages();
-      if (!pending) {
-        // An empty queue proves withdrawal only for inputs known to have
-        // queued. Others could still be in a later extension's async hook.
-        queueStep++;
-        if (steer[0]?.queuedAt !== undefined) steer.shift();
-        if (followUp[0]?.queuedAt !== undefined) followUp.shift();
-      } else if (steer.length + followUp.length === 1) {
-        // Only a sole marker can explain the transition to nonempty.
-        (steer[0] ?? followUp[0]).queuedAt = queueStep;
-      }
-      // A follow-up must wait behind an already queued message. A steer
-      // can jump the queue if that pending message was a follow-up.
-      const waitsFor = pending && (event.streamingBehavior === "followUp" || !followUp.length) ? queueStep : undefined;
-      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", waitsFor });
+    if (!event.streamingBehavior) {
+      userPrompt = event.source !== "extension";
+      return;
     }
+    if (uncertain) {
+      uncertain++;
+      return;
+    }
+    const pending = ctx.hasPendingMessages();
+    const first = queuedInputs[0];
+    if (!pending && first?.head === "confirmed") {
+      // Only a marker previously seen in the queue is known withdrawn.
+      queuedInputs.shift();
+    } else if (pending && queuedInputs.length === 1 && first.head === "alone") {
+      first.head = "confirmed";
+    }
+    queuedInputs.push({
+      text: event.text, user: event.source !== "extension", lane: event.streamingBehavior,
+      head: !pending && !queuedInputs.length ? "alone" : undefined,
+    });
   });
   pi.on("before_agent_start", event => {
     // Only a newly accepted run consumes the idle input marker. A rejected RPC
@@ -240,49 +246,44 @@ export default function piChild(pi: ExtensionAPI) {
   pi.on("message_start", ({ message }, ctx) => {
     if (message.role === "assistant") initialTurn = undefined;
     if (!manager || message.role !== "user") return;
+    // Pi removes queue text on every user message, including a matching
+    // initial prompt. An empty queue seen here isn't proof of withdrawal.
+    const pending = ctx.hasPendingMessages();
+    if (!pending && queuedInputs[0]?.head === "confirmed") queuedInputs[0].head = undefined;
     // The initial prompt was accounted for above. Before the first response
     // Pi can deliver steers, but it cannot have drained any follow-ups yet.
     if (initialTurn === "prompt") {
       initialTurn = "steering";
       return;
     }
-    // Pi drains steering before follow-ups but doesn't report removals
-    // (clearQueue, handled input) or attach source IDs to deliveries.
-    const { steer, followUp } = queuedInputs;
-    const pending = initialTurn === "steering" ? [...steer] : [...steer, ...followUp];
-    if (!pending.length) return;
+    if (uncertain) {
+      uncertain--;
+      return;
+    }
+    const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane === "steer") : queuedInputs;
+    if (!candidates.length) return;
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
-    const match = pending.findIndex(item => item.text === text);
-    // Never skip a possible rewrite on the way to a text match. Either
-    // neighbor of an automated input may have been handled by a later hook.
-    const automation = pending.findIndex(item => !item.user);
-    const end = match < 0 ? 0 : automation < 0 ? match : Math.min(match, automation);
-    // A matching delivery can overtake an earlier hook. Retire only its
-    // own marker so the earlier input can still explain queue occupancy.
-    if (end < steer.length) steer.splice(end, 1);
-    else followUp.splice(end - steer.length, 1);
-
-    // A nonempty queue observed on input rules out a later submission
-    // only until the next delivery, not for the rest of the batch.
-    const step = queueStep++;
-    // When the hooks overlap, a matching user could have arrived before
-    // the automation. Don't credit its marker again on an identical delivery.
-    if (end === automation && pending[end].queuedAt === undefined) {
-      const overlap = pending.find((item, i) => i > end && item.user && item.text === text && item.waitsFor !== step);
-      if (overlap) overlap.ambiguous = true;
+    const first = candidates[0];
+    let delivered = candidates.find(item => item.text === text) ?? first;
+    if (candidates.some(item => item.user !== first.user)) {
+      // Pi reports neither clearQueue nor which async hook finished first.
+      // An isolated FIFO pair proves order if the first was already queued
+      // before the second, and both must have survived withdrawal.
+      if (queuedInputs.length !== 2 || first.head !== "confirmed" ||
+          first.lane !== candidates[1].lane || !pending) {
+        // Never guess which source to retire. Each submission can deliver
+        // at most once. Handled or withdrawn inputs can leave us uncertain
+        // until settlement, even if the queue temporarily looks empty.
+        uncertain = queuedInputs.length - 1;
+        queuedInputs.length = 0;
+        return;
+      }
+      delivered = first;
     }
-    const candidate = pending[end];
-    if (end !== match || !candidate.user || candidate.ambiguous) return;
-    if (automation !== -1) {
-      // A refill can hide clearQueue, and hooks can finish out of order.
-      // Require positive evidence for this user, not just a nonempty queue:
-      // it was the sole input observed queued before the automation, with
-      // no intervening delivery or observed drain.
-      if (candidate.queuedAt !== step || candidate.waitsFor === step || !ctx.hasPendingMessages()) return;
-      if (pending.some(item => !item.user && (item.text === text || item.waitsFor !== step))) return;
-    }
-    manager.newRequest();
+    if (candidates.length > 1) first.head = undefined;
+    queuedInputs.splice(queuedInputs.indexOf(delivered), 1);
+    if (delivered.user && delivered.text === text) manager.newRequest();
   });
   pi.on("agent_start", (_event, ctx) => {
     // Automatic retries can replace the run signal without settling.

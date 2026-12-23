@@ -120,6 +120,10 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.deepEqual(errors, []);
   }
 
+  function sharesBudget(...texts: string[]) {
+    assert.deepEqual(deliveries, ["start", ...texts].map(text => [text, 1]));
+  }
+
   for (const input of ["original", "alias"]) {
     await run(async () => {
       assert.equal(await session.followUp("original", undefined, { source: "rpc" }), "queued");
@@ -158,6 +162,23 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["edited", 2], ["next user", 3]]);
 
+  await t.test("initial prompt can hide a queued copy from pending-message observations", async t => {
+    let queued = false;
+    t.after(automation.on("turn_end", async () => {
+      if (!queued) {
+        queued = true;
+        await session.followUp("Q");
+      }
+    }));
+    await run(async () => {
+      await enqueueAutomation("start", "start");
+      aliasTarget = "start";
+      assert.equal(await session.followUp("start"), "handled");
+      aliasTarget = "X";
+    });
+    sharesBudget("start", "Q");
+  });
+
   // Only an intervening observation of the nonempty queue proves that
   // the automation was withdrawn, rather than still in an input hook.
   for (const observed of [false, true]) {
@@ -168,8 +189,8 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       await session.followUp("genuine resubmission");
       await session.followUp("another follow-up");
     });
-    const count = observed ? 2 : 1;
-    assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", count], ["another follow-up", count + 1]]);
+    if (observed) assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2], ["another follow-up", 3]]);
+    else sharesBudget("genuine resubmission", "another follow-up");
   }
 
   await run(async () => {
@@ -179,43 +200,72 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
 
+  async function checkBudget(name: string, prepare: () => Promise<void>, expected: [string, number][]) {
+    await t.test(name, async t => {
+      const before = session.sessionManager.getBranch().length;
+      const accepted: string[] = [];
+      const ids: number[] = [];
+      // Try to spend the one launch on every delivery, including automated X.
+      t.after(session.subscribe(event => {
+        if (event.type !== "message_start" || event.message.role !== "user") return;
+        const manager = resets.mock.calls[0].this as Manager<unknown>;
+        const text = deliveries.at(-1)![0];
+        try {
+          ids.push(manager.submit(text, undefined, async () => ({ text, sessionId: "fixture", sessionFile: "fixture" })));
+          accepted.push(text);
+        } catch (error) {
+          assert.match((error as Error).message, /launch limit reached/);
+        }
+      }));
+      await run(prepare);
+      assert.deepEqual(accepted, expected.filter(([, count], i) => !i || count > expected[i - 1][1]).map(([text]) => text));
+      assert.deepEqual(deliveries, expected);
+      const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
+        entry.type === "custom_message" && entry.customType === "pi-child" ? [(entry.details as { taskId: number }).taskId] : []);
+      assert.deepEqual(results, ids);
+    });
+  }
+
   for (const [automated, handled] of [["followUp", "steer"], ["followUp", "followUp"], ["steer", "steer"]] as const) {
-    for (const prefix of [false, true]) {
-      await t.test(`${automated} rewritten to handled ${handled} after ${prefix ? 2 : 0} genuine inputs`, async t => {
-        const before = session.sessionManager.getBranch().length;
-        const accepted: string[] = [];
-        const ids: number[] = [];
-        // Try to spend the one launch on every delivery, including automated X.
-        t.after(session.subscribe(event => {
-          if (event.type !== "message_start" || event.message.role !== "user") return;
-          const manager = resets.mock.calls[0].this as Manager<unknown>;
-          const text = deliveries.at(-1)![0];
-          try {
-            ids.push(manager.submit(text, undefined, async () => ({ text, sessionId: "fixture", sessionFile: "fixture" })));
-            accepted.push(text);
-          } catch (error) {
-            assert.match((error as Error).message, /launch limit reached/);
-          }
-        }));
-        await run(async () => {
-          if (prefix) {
-            assert.equal(await session[automated]("first"), "queued");
-            assert.equal(await session[automated]("second"), "queued");
-          }
-          await enqueueAutomation("alias for X", "X", automated);
-          assert.equal(await session[handled]("X"), "handled");
-        });
-        // A delayed second input could have queued behind automation.
-        const count = prefix ? 2 : 1;
-        assert.deepEqual(accepted, ["start", "first", "second"].slice(0, count));
-        assert.deepEqual(deliveries, [
-          ["start", 1], ...(prefix ? [["first", 2], ["second", count]] : []), ["X", count],
-        ]);
-        const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
-          entry.type === "custom_message" && entry.customType === "pi-child" ? [(entry.details as { taskId: number }).taskId] : []);
-        assert.deepEqual(results, ids);
-      });
+    for (const prefix of [[], ["first", "second"]]) {
+      await checkBudget(`${automated} rewritten to handled ${handled} after ${prefix.length} genuine inputs`, async () => {
+        for (const text of prefix) assert.equal(await session[automated](text), "queued");
+        await enqueueAutomation("alias for X", "X", automated);
+        assert.equal(await session[handled]("X"), "handled");
+      }, ["start", ...prefix, "X"].map(text => [text, 1]));
     }
+  }
+
+  await checkBudget("two genuine follow-ups renew the budget independently", async () => {
+    await session.followUp("first");
+    await session.followUp("second");
+  }, [["start", 1], ["first", 2], ["second", 3]]);
+
+  await checkBudget("refill hides withdrawal of the only confirmed user", async () => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    handleAutomation = true;
+    assert.equal(await session.followUp("X"), "queued");
+    handleAutomation = false;
+    const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+    await rewriting.promise;
+    assert.deepEqual(session.clearQueue().followUp, ["X"]);
+    delayed.resolve();
+    assert.equal(await alias, "queued");
+    await session.followUp("Q");
+  }, [["start", 1], ["X", 1], ["Q", 1]]);
+
+  for (const overtaking of [["D"], ["D", "E"]]) {
+    await checkBudget(`delayed automation overtaken by ${overtaking.join(", ")}`, async () => {
+      delayed = Promise.withResolvers<void>();
+      rewriting = Promise.withResolvers<void>();
+      const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      for (const text of overtaking) assert.equal(await session.followUp(text), "queued");
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      assert.equal(await alias, "queued");
+    }, ["start", ...overtaking, "X"].map(text => [text, 1]));
   }
 
   // Both hooks can see an empty queue, without a withdrawal between them.
@@ -240,7 +290,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       await session.followUp("Z");
     });
     // X could also be a genuine steer with automation still due at Y.
-    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["Y", 1], ["Z", 2]]);
+    sharesBudget("X", "Y", "Z");
   });
 
   await t.test("an older delayed hook can fill the queue instead of the latest input", async () => {
@@ -345,12 +395,12 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         handleAutomation ? "handled" : "queued");
       assert.equal(await session.followUp("X"), handleAutomation ? "queued" : "handled");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+    sharesBudget("first", "X");
   }
 
   // Exactly the same markers and deliveries whether X or B was handled.
   // This also holds when overlapping hooks both see an empty queue.
-  // Neither X nor B can safely renew the budget; C is still identifiable.
+  // A handled input leaves the source unresolved even when C arrives.
   handleAutomation = false;
   for (aliasTarget of ["X", "B"]) {
     for (const prefix of [false, true]) {
@@ -370,10 +420,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
           }
           if (trailing) assert.equal(await session.followUp("C"), "queued");
         });
-        const count = prefix ? 2 : 1;
-        assert.deepEqual(deliveries, [
-          ["start", 1], ...(prefix ? [["first", 2]] : []), ["X", count], ["B", count], ...(trailing ? [["C", count + 1]] : []),
-        ]);
+        sharesBudget(...(prefix ? ["first"] : []), "X", "B", ...(trailing ? ["C"] : []));
       }
     }
   }
@@ -386,11 +433,11 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       if (intervening) assert.equal(await session.followUp("swallowed"), "handled");
       await enqueueAutomation("alias for X", "X");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+    sharesBudget("first", "X");
   }
 
   // Identical deliveries alone don't tell us which hook finished first.
-  // A later distinct user input is still identifiable.
+  // A distinct tail submitted in the same batch doesn't prove order either.
   await run(async () => {
     await session.followUp("first");
     await session.followUp("second");
@@ -398,7 +445,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     await session.followUp("duplicate");
     await session.followUp("tail");
   });
-  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 2], ["duplicate", 2], ["duplicate", 2], ["tail", 3]]);
+  sharesBudget("first", "second", "duplicate", "duplicate", "tail");
 
   // A handled steer can leave the same stale marker ahead of follow-ups.
   await run(async () => {
@@ -421,7 +468,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       delayed.resolve();
       assert.equal(await second, "queued");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 2], [aliasTarget, 2]]);
+    sharesBudget("first", "second", aliasTarget);
   }
   aliasTarget = "X";
 
@@ -466,9 +513,22 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         session.followUp("B", undefined, { source: second }),
       ]);
     });
-    const count = first === "rpc" && second === "rpc" ? 2 : 1;
-    assert.deepEqual(deliveries, [["start", 1], ["A", count], ["B", second === "rpc" ? count + 1 : count]]);
+    if (first === "rpc" && second === "rpc") assert.deepEqual(deliveries, [["start", 1], ["A", 2], ["B", 3]]);
+    else sharesBudget("A", "B");
   }
+
+  // Once every ambiguous input has delivered, a new user is identifiable
+  // even before the current run settles.
+  const afterPair = session.subscribe(event => {
+    if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "B") {
+      void session.followUp("fresh");
+    }
+  });
+  await run(async () => {
+    await Promise.all([session.followUp("A", undefined, { source: "extension" }), session.followUp("B")]);
+  });
+  afterPair();
+  assert.deepEqual(deliveries, [["start", 1], ["A", 1], ["B", 1], ["fresh", 2]]);
 
   // The same visible history as a withdrawn user followed by a rewritten
   // extension input. Pi never reports which input the later hook handled.
@@ -525,8 +585,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       ]);
       await session.followUp("duplicate");
     });
-    const distinct = second === "B";
-    assert.deepEqual(deliveries, [["start", 1], ["A", 1], [distinct ? "B" : "duplicate", 1], ["duplicate", distinct ? 2 : 1]]);
+    sharesBudget("A", second === "B" ? "B" : "duplicate", "duplicate");
   }
 
   // A drain doesn't resolve whether X was handled or is still in a hook.
