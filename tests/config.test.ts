@@ -451,6 +451,12 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     return settings.bottomBar;
   };
   assert.deepEqual(await save(layout), layout);
+  assert.deepEqual(await save(defaultBar.filter(item => item.id !== "total")), defaultBar);
+  const legacy = layout.filter(item => item.id !== "total");
+  for (const format of ["short", "long", "off"] as const) {
+    const custom = legacy.map(item => item.id === "indicator" ? { ...item, format } : item);
+    assert.deepEqual(await save(custom), [...custom, { id: "total", format }]);
+  }
   for (const invalid of [null, [], layout.slice(1), [layout[1], ...layout.slice(1)],
     [{ id: "unknown", format: "short" }, ...layout.slice(1)],
     [{ ...layout[0], format: "invalid" }, ...layout.slice(1)]]) {
