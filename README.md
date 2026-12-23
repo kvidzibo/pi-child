@@ -1,12 +1,12 @@
 # pi-child
 
-Delegate a task to a fresh [Pi](https://pi.dev) agent and get its answer back
-in the same turn. Each child can read files, make changes and run tests without
-receiving the parent conversation. You choose the model and set limits on
-concurrent children, launches per request and execution time per child.
+Delegate a task to a fresh [Pi](https://pi.dev) agent in the background.
+The parent can keep working while children read files, make changes or run
+tests. Results come back automatically within the same request. Children
+don't receive the parent conversation.
 
-Use **pi-child** when you want the parent to wait for the result. For named
-roles and background jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
+Use **pi-child** for parallel work that must finish before the parent settles.
+For named roles and independent jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
 
 ## Install
 
@@ -54,16 +54,30 @@ PI_CHILD_ENABLED=1 pi
 ```
 
 For print mode, put `-p` between the flag and prompt: `pi --pi-child -p "Use a child to review the tests"`.
+If using a tool allowlist, include both `pi_child` and `pi_child_wait`.
 If the saved settings are missing or unusable, Pi warns and continues without
 Pi Child. You can still use `/pi-child` to configure or disable it.
 Enabling is never saved: `/new`, `/resume`, forks and reloads start off.
 
 Until enabled, no child tool or delegation instructions are added to the model.
-Disabling cancels outstanding work and withdraws the tool, including from codemode;
-it cannot erase prior conversation history.
+Disabling cancels outstanding work and withdraws both tools, including from
+codemode; it cannot erase prior conversation history.
 
-The only tool is `pi_child({ task, cwd? })`. It waits for a final answer. The child
-runs in a fresh Pi process with normal project instructions, tools and
+## Background work
+
+- `pi_child({ task, cwd? })` returns a task ID as soon as the child is accepted,
+  even if it is queued. **Since 0.9, this is not the child's answer.**
+- At each turn boundary, Pi delivers completed answers and failures to the
+  parent as `pi-child` messages, identified by task ID.
+- `pi_child_wait({})` waits for all outstanding children and returns their
+  results directly instead. Already delivered results aren't repeated.
+
+If the parent answers early, Pi waits for outstanding children and gives the
+parent another turn with their results before settling. Aborting the parent
+or closing the session cancels running and queued children. Answers that
+finished before an abort stay in the session without restarting the parent.
+
+Each child runs in a fresh Pi process with normal project instructions, tools and
 extensions, not the parent's conversation. The default directory is the parent's
 working directory. Use separate worktrees for concurrent edits to the same files.
 The parent model sees the current concurrency, launch limit and child timeout
@@ -74,8 +88,8 @@ Each launch starts a new session. Pi saves child transcripts separately from
 the normal `/resume` list, even if the parent uses `--no-session`. The default path is
 `~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`
 under the active Pi agent directory. Transcripts can contain prompts, file contents
-and command output. Successful calls return the child session ID and absolute
-path with the answer and in tool details (`sessionId`, `sessionFile`).
+and command output. Successful results include the child session ID and absolute
+path alongside the answer.
 
 The footer shows `∴` as soon as Pi Child is enabled. The three-dot Comet spins
 while children run and returns to `∴` when they finish. Disabling Pi Child hides it.
@@ -83,7 +97,8 @@ while children run and returns to `∴` when they finish. Disabling Pi Child hid
 three completed and one failed or cancelled. Zero counts are hidden.
 Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
-calls. New user requests reset counts, not individual model turns. For queued
+calls. New user requests reset the launch budget, not individual model turns.
+Children still running when you steer remain tracked. For queued
 input Pi omits the source on delivery, so only a matching user submission resets
 the budget. A rewritten queued prompt may share the previous budget. Jobs queue
 in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when

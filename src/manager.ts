@@ -2,11 +2,14 @@ import type { Settings } from "./config.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
-interface Task { name: string; state: State }
+export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
+interface Task<T> { name: string; state: State; result?: Promise<Outcome<T>> }
 
-export class Manager {
+export class Manager<T = unknown> {
   limits: Limits;
-  tasks: Task[] = [];
+  tasks: Task<T>[] = [];
+  private nextId = 1;
+  private launches = 0;
   private running = 0;
   private pending = new Set<() => void>();
   private lifetime = new AbortController();
@@ -24,12 +27,40 @@ export class Manager {
   }
 
   newRequest() {
-    this.tasks = [];
+    // Steering can start a fresh budget while earlier children are still running.
+    this.launches = 0;
+    this.tasks = this.tasks.filter(task => task.result);
     this.update();
   }
 
-  stop() {
-    this.lifetime.abort(new Error("Pi Child disabled."));
+  abort(reason: string) {
+    this.lifetime.abort(new Error(reason));
+  }
+
+  async cancel(reason: string) {
+    this.abort(reason);
+    const results = await this.collect(true);
+    this.lifetime = new AbortController();
+    return results.filter(result => !("error" in result && result.cancelled));
+  }
+
+  get outstanding() {
+    return this.tasks.some(task => task.result);
+  }
+
+  async collect(wait: boolean, signal?: AbortSignal) {
+    const selected = this.tasks.filter(task => task.result &&
+      (wait || task.state === "completed" || task.state === "failed"));
+    const results = await Promise.all(selected.map(task => task.result!));
+    // An interrupted wait must not swallow results. Claim completed tasks
+    // synchronously so concurrent waits cannot deliver them twice.
+    if (signal?.aborted) return [];
+    return results.filter((_, index) => {
+      const task = selected[index];
+      if (!task.result) return false;
+      delete task.result;
+      return true;
+    });
   }
 
   private drain() {
@@ -41,17 +72,27 @@ export class Manager {
     }
   }
 
-  async submit<T>(name: string, caller: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) {
+  submit(name: string, caller: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) {
     const signal = caller ? AbortSignal.any([caller, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
     // Reserve at admission, not spawn: a parallel batch must not overbook the budget.
-    if (this.tasks.length >= this.limits.launches) {
+    if (this.launches >= this.limits.launches) {
       throw new Error("Child launch limit reached for this user request. Finish without further delegation.");
     }
+    this.launches++;
+    const taskId = this.nextId++;
+    const task: Task<T> = { name, state: "queued" };
+    this.tasks.push(task);
+    task.result = this.execute(task, signal, run).then(
+      value => ({ taskId, value }),
+      error => ({ taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted }),
+    );
+    return taskId;
+  }
+
+  private async execute(task: Task<T>, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>) {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
     const { timeoutMinutes } = this.limits;
-    const task: Task = { name, state: "queued" };
-    this.tasks.push(task);
     try {
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
