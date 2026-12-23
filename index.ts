@@ -269,7 +269,9 @@ export default function piChild(pi: ExtensionAPI) {
     }
     const count = current.completed + current.failed;
     if (count !== savedCount) {
-      pi.appendEntry(statsKey, current.snapshot());
+      const snapshot = await current.snapshot();
+      if (manager !== current) return;
+      pi.appendEntry(statsKey, snapshot);
       savedCount = count;
     }
   });

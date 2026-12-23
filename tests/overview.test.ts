@@ -270,7 +270,7 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
     throw new Error("failed after a turn");
   });
   await manager.collect(true);
-  const snapshot = manager.snapshot();
+  const snapshot = await manager.snapshot();
   const rows = (cols: number) => above.render(cols).map(stripTerminalSequences).slice(3);
   click("#2 10:01");
   const wide = rows(72);

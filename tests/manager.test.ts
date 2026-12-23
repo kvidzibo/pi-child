@@ -44,9 +44,25 @@ test("token accounting after the deadline cannot time out a finished worker or h
   await setImmediate();
   timer.abort();
   assert.equal(manager.completed, 2);
+  assert.deepEqual(await manager.collect(false), [{ taskId: 1, value: "answer" }, { taskId: 2, value: "second answer" }]);
+  const saved = manager.snapshot();
   usage.resolve(123);
-  assert.deepEqual(await manager.collect(true), [{ taskId: 1, value: "answer" }, { taskId: 2, value: "second answer" }]);
-  assert.equal(manager.tasks[0].tokens, 123);
+  assert.equal((await saved).tasks[0].tokens, 123);
+});
+
+test("a late parent abort preserves a worker failure while accounting is pending", async () => {
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, () => {});
+  const usage = Promise.withResolvers<number>();
+  manager.submit("failed", undefined, async (_, record) => {
+    record(usage.promise);
+    throw new Error("worker diagnostic");
+  });
+  await setImmediate();
+  assert.deepEqual(await manager.cancel("parent aborted"), [
+    { taskId: 1, error: "worker diagnostic", cancelled: false },
+  ]);
+  usage.resolve(456);
+  assert.equal((await manager.snapshot()).tasks[0].tokens, 456);
 });
 
 test("cancelled queue entries never start, disabling stops running and pending tasks", async () => {

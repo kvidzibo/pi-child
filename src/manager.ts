@@ -12,6 +12,7 @@ interface Task<T> {
   startedAt?: number;
   finishedAt?: number;
   tokens?: number;
+  accounting?: Promise<void>;
   result?: Promise<Outcome<T>>;
 }
 
@@ -36,9 +37,11 @@ export class Manager<T = unknown> {
 
   // At settlement every admitted task has contributed exactly one count.
   // Store durations, not process-relative timestamps or result promises.
-  snapshot() {
+  async snapshot() {
     const tasks = this.tasks.filter(task => task.finishedAt !== undefined);
     if (!tasks.length && this.lastFinished) tasks.push(this.lastFinished);
+    // Wait for usage only at persistence time, never on the result-delivery path.
+    await Promise.all(tasks.map(task => task.accounting));
     return {
       completed: this.completed, failed: this.failed, lastId: this.lastFinished?.taskId,
       tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) =>
@@ -47,7 +50,7 @@ export class Manager<T = unknown> {
   }
 
   restore(data: unknown) {
-    const saved = data as ReturnType<Manager["snapshot"]> | undefined;
+    const saved = data as Awaited<ReturnType<Manager["snapshot"]>> | undefined;
     this.tasks = [];
     this.lastFinished = undefined;
     this.completed = this.failed = 0;
@@ -139,17 +142,14 @@ export class Manager<T = unknown> {
     const taskId = this.nextId++;
     const task: Task<T> = { taskId, name, state: "queued" };
     this.tasks.push(task);
-    task.result = this.execute(task, signal, run).then(
-      value => ({ taskId, value }),
-      error => ({ taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted }),
-    );
+    task.result = this.execute(task, signal, run);
     return taskId;
   }
 
-  private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>) {
+  private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>): Promise<Outcome<T>> {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
     const { timeoutMinutes } = this.limits;
-    let usage: Promise<number | undefined> | undefined;
+    const { taskId } = task;
     try {
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
@@ -169,10 +169,17 @@ export class Manager<T = unknown> {
       });
       signal.throwIfAborted();
       const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
-      const result = await run(execution, tokens => { usage = tokens; });
+      const value = await run(execution, usage => {
+        task.accounting = usage.then(tokens => {
+          task.tokens = tokens;
+          this.update();
+        }).catch(() => {});
+      });
       execution.throwIfAborted();
       task.state = "completed";
-      return result;
+      return { taskId, value };
+    } catch (error) {
+      return { taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted };
     } finally {
       if (task.state !== "queued") {
         task.finishedAt = performance.now();
@@ -187,11 +194,6 @@ export class Manager<T = unknown> {
       }
       this.drain();
       this.update();
-      // Settle the execution and free its slot before waiting for optional stats.
-      if (usage) {
-        task.tokens = await usage.catch(() => undefined);
-        this.update();
-      }
     }
   }
 }

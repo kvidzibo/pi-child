@@ -49,7 +49,7 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   manager.newRequest();
   manager.newRequest();
   assert.match(status()!, /^∴ #2 0:02\s+✔ 1\s+✘ 1$/);
-  const snapshot = manager.snapshot();
+  const snapshot = await manager.snapshot();
   manager.restore(undefined);
   bar.paint();
   assert.equal(status(), undefined);
