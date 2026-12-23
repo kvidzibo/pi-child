@@ -101,6 +101,8 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   t.after(() => { pi.kill(); });
   const lines = createInterface({ input: pi.stdout })[Symbol.asyncIterator]();
   const sendRpc = (data: object) => pi.stdin.write(JSON.stringify(data) + "\n");
+  const errors: string[] = [];
+  const drafts: string[] = [];
   async function command(message: string, answers: (string | null)[] = []) {
     const results: { sessionId: string; sessionFile: string }[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
@@ -108,7 +110,11 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
       const line = await lines.next();
       assert.ok(!line.done);
       const event = JSON.parse(line.value);
+      if (event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "error") {
+        errors.push(event.message);
+      }
       if (event.type === "extension_ui_request" && ["select", "input", "editor"].includes(event.method)) {
+        if (event.method === "editor") drafts.push(event.prefill);
         const answer = answers.shift();
         assert.ok(answer !== undefined, JSON.stringify(event));
         if (answer === null) {
@@ -233,6 +239,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     if (PI_CHILD_MODEL !== "fixture/worker" || PI_CHILD_THINKING !== "high" || process.cwd() !== HOME) {
       throw new Error("Wrong launch request");
     }
+    require("node:fs").appendFileSync("checks", "x");
     console.log(JSON.stringify({
       args: ["--no-extensions", "-e", join(PI_CODING_AGENT_DIR, "extensions", "z-automation.ts")],
       env: { PI_CONTEXT_ROLE: process.argv[2] }
@@ -241,15 +248,27 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   await command("/pi-child", ["Max launches", "2", "Enable"]);
   const settingsFile = join(agent, "pi-child.json");
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).launchArgsCommand, ["old-launcher"]);
+  const invalid = JSON.stringify([process.execPath, "-e", 'console.log("invalid")']);
+  const broken = JSON.stringify([process.execPath, "-e", 'console.error("bad role"); process.exit(1)']);
+  await command("/pi-child", ["Launch command", invalid, broken, null, null]);
+  assert.deepEqual(drafts, ['["old-launcher"]', invalid, broken]);
+  assert.match(errors.shift()!, /Not saved.*JSON/);
+  assert.match(errors.shift()!, /Not saved.*bad role/);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).launchArgsCommand, ["old-launcher"]);
   await command("/pi-child", ["Launch command", JSON.stringify(launchArgsCommand), null]);
+  assert.equal(await readFile(join(dir, "checks"), "utf8"), "x");
+  await assert.rejects(readFile(join(dir, "launched")), { code: "ENOENT" });
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, launchArgsCommand });
   assert.equal((await command("parallel checks")).length, 2);
+  assert.equal(await readFile(join(dir, "checks"), "utf8"), "xxx");
   assert.equal(await readFile(join(dir, "launched"), "utf8"), launchArgsCommand[2]);
   await assert.rejects(readFile(join(dir, "unwanted")), { code: "ENOENT" });
   await writeFile(script, 'console.error("cannot resolve worker"); process.exit(1)');
   const before = requests.filter(r => r.model === "worker").length;
   assert.equal((await command("parallel checks")).length, 0);
   assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /cannot resolve worker/);
+  assert.equal(errors.length, 2);
+  for (const error of errors) assert.match(error, /Pi Child: Launch command failed.*cannot resolve worker/);
   assert.equal(requests.filter(r => r.model === "worker").length, before);
   await command("/pi-child", ["Launch command", "", "Disable"]);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });

@@ -2,8 +2,9 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
-import { getAgentDir, ModelSelectorComponent, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { BorderedLoader, getAgentDir, ModelSelectorComponent, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { available, refresh } from "./catalog.ts";
+import { launchOptions } from "./launch.ts";
 
 export interface Settings {
   model?: string;
@@ -102,25 +103,52 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
-async function editLaunchCommand(ui: ExtensionContext["ui"], next: Settings) {
+async function testLaunchCommand(ctx: ExtensionContext, next: Configured, signal: AbortSignal) {
+  const test = async (signal: AbortSignal) => {
+    try {
+      await launchOptions(next, ctx.cwd, signal);
+      return !signal.aborted;
+    } catch (error) {
+      if (!signal.aborted) ctx.ui.notify("Not saved. " + (error as Error).message, "error");
+      return false;
+    }
+  };
+  if (ctx.mode !== "tui") return test(signal);
+  return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
+    const loader = new BorderedLoader(tui, theme, "Testing launch command…");
+    void test(AbortSignal.any([signal, loader.signal])).then(done);
+    return loader;
+  });
+}
+
+async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: AbortSignal) {
+  const { ui } = ctx;
+  if (!configured(ctx, next)) {
+    ui.notify("Select an available model and thinking level before testing a launch command.", "warning");
+    if (!next.launchArgsCommand || !await ui.confirm("Clear launch command?", "Restore normal Pi discovery?")) return false;
+    next.launchArgsCommand = undefined;
+    return true;
+  }
   let draft = JSON.stringify(next.launchArgsCommand) ?? "";
-  while (true) {
-    const value = await ui.editor('Launch command · JSON ["executable", "arg", …] · blank to clear', draft);
+  while (!signal.aborted) {
+    const value = await ui.editor('Launch command · Enter to test and save · JSON ["executable", …] · blank clears', draft);
     if (value === undefined) return false;
     draft = value;
     try {
       next.launchArgsCommand = launchCommand(value.trim() ? JSON.parse(value) : undefined);
-      return true;
     } catch (error) {
       ui.notify(error instanceof SyntaxError ? "Enter a JSON array, not a shell command." : (error as Error).message, "warning");
+      continue;
     }
+    if (!next.launchArgsCommand || await testLaunchCommand(ctx, next, signal)) return true;
   }
+  return false;
 }
 
 export async function menu(ctx: ExtensionContext, settings: Settings, enabled: boolean,
-  change: (next: Settings, enable: boolean) => void, activity: () => string[]) {
+  change: (next: Settings, enable: boolean) => void, activity: () => string[], signal = new AbortController().signal) {
   const { ui } = ctx;
-  while (true) {
+  while (!signal.aborted) {
     const limits = ["Max concurrent children", "Max launches per request"];
     const choices = [
       enabled ? "Disable for this session" : "Enable for this session",
@@ -133,7 +161,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     const tasks = activity();
     if (tasks.length) choices.push("Tasks this request         " + tasks.length);
     const choice = await ui.select("Pi Child  ·  " + (enabled ? "On" : "Off"), choices);
-    if (!choice) return;
+    if (!choice || signal.aborted) return;
     const field = choices.indexOf(choice);
     if (field === -1) return;
     if (field === 0) {
@@ -165,7 +193,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       if (!level) continue;
       next.thinking = level;
     } else if (field === 5) {
-      if (!await editLaunchCommand(ui, next)) continue;
+      if (!await editLaunchCommand(ctx, next, signal)) continue;
     } else {
       const key = field === 3 ? "concurrency" : "launches";
       const value = await ui.input(limits[field - 3], String(settings[key]));
@@ -176,7 +204,10 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       }
       next[key] = Number(value);
     }
+    if (signal.aborted) return;
     await saveSettings(next);
+    if (signal.aborted) return;
+    if (field === 5 && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");
     settings = next;
     change(next, enabled);
   }

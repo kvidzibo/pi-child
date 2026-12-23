@@ -64,7 +64,11 @@ export async function launchOptions(config: Configured, cwd: string, signal: Abo
       if (signal.aborted) return reject(signal.reason);
       if (!error) return resolve(stdout);
       const detail = stripVTControlCharacters(stderr).trim().slice(-2048);
-      reject(new Error("Launch command failed: " + (detail || error.code || error.signal || file)));
+      let reason = error.code || error.signal || file;
+      if (error.killed && error.signal === "SIGKILL") reason = "timed out after 15 seconds";
+      else if (error.code === "ENOENT") reason = "executable or working directory not found";
+      else if (typeof error.code === "number") reason = "exit code " + error.code;
+      reject(new Error("Launch command failed (" + reason + ")" + (detail ? ": " + detail : "")));
     });
     command.stdin?.end();
   });
