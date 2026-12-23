@@ -94,7 +94,10 @@ time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime. The indicator, task ID and timer use the
 theme’s accent while running, then switch to the success or error colour for
 the last child to finish. Completed and failed counts accumulate across
-messages until you leave the session.
+messages. After a run with children settles, Pi Child saves the totals,
+finished task prompts and runtimes in the parent session, outside the model’s
+context. `/reload` and `/resume` restore the current branch’s statistics and
+continue task numbering. `/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time and each count. Select a row with ↑/↓ and use ←/→ to

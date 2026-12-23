@@ -115,6 +115,40 @@ export default function piChild(pi: ExtensionAPI) {
     else console.error(message);
   }
 
+  const statsKey = "pi-child-stats";
+  let savedCount = 0;
+  function restoreStats(ctx: ExtensionContext) {
+    if (!manager || manager.outstanding) return;
+    // /tree hides bookkeeping entries. Selecting the final answer branches
+    // immediately before its snapshot, so associate it with that answer too.
+    const snapshots = new Map<string, unknown>();
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type !== "custom" || entry.customType !== statsKey) continue;
+      snapshots.set(entry.id, entry.data);
+      // Compaction, result messages and other extensions can append entries
+      // between the final answer and settlement. Never cross a user prompt.
+      let id = entry.parentId;
+      while (id && !snapshots.has(id)) {
+        const parent = ctx.sessionManager.getEntry(id);
+        if (!parent || (parent.type === "message" && parent.message.role === "user")) break;
+        snapshots.set(id, entry.data);
+        if (parent.type === "message" && parent.message.role === "assistant") break;
+        id = parent.parentId;
+      }
+    }
+    const branch = ctx.sessionManager.getBranch();
+    const index = branch.findLastIndex(e => snapshots.has(e.id));
+    manager.restore(index < 0 ? undefined : snapshots.get(branch[index].id));
+    // Requests without children don't write another snapshot.
+    if (index >= 0 && branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "user")) {
+      manager.newRequest();
+    }
+    savedCount = manager.completed + manager.failed;
+    status?.paint();
+  }
+
+  pi.on("session_tree", (_event, ctx) => restoreStats(ctx));
+
   function start(ctx: ExtensionContext) {
     pi.registerTool(tool);
     pi.registerTool(wait);
@@ -125,6 +159,7 @@ export default function piChild(pi: ExtensionAPI) {
       return warnUnavailable(ctx, `The current tool allowlist excludes ${missing}. Include both pi_child and pi_child_wait.`);
     }
     manager = new Manager<Answer>(settings, () => status?.paint());
+    restoreStats(ctx);
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
       const current = manager;
       if (!current?.outstanding || event.outcome !== "completed") return;
@@ -226,11 +261,16 @@ export default function piChild(pi: ExtensionAPI) {
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;
-    if (!current || (!aborted && !current.outstanding)) return;
-    const finished = await current.cancel("Parent run ended.");
+    if (!current) return;
+    const finished = aborted || current.outstanding ? await current.cancel("Parent run ended.") : [];
     if (manager !== current) return;
     for (const result of finished) {
       pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(result) }, { triggerTurn: false });
+    }
+    const count = current.completed + current.failed;
+    if (count !== savedCount) {
+      pi.appendEntry(statsKey, current.snapshot());
+      savedCount = count;
     }
   });
 
