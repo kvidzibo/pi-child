@@ -19,7 +19,7 @@ test("parallel submissions reserve budget immediately, run in FIFO order, and re
   assert.throws(extra, /limit reached/);
   await setImmediate();
   assert.deepEqual(order, ["a", "b", "c"]);
-  assert.deepEqual(await manager.collect(false), [{ taskId: 2, error: "failed" }, { taskId: 3, value: "c" }]);
+  assert.deepEqual(await manager.collect(false), [{ taskId: 2, error: "failed", cancelled: false }, { taskId: 3, value: "c" }]);
   assert.equal(manager.outstanding, true);
   gate.resolve("ok");
   assert.deepEqual(await manager.collect(true), [{ taskId: 1, value: "ok" }]);
@@ -44,7 +44,7 @@ test("cancelled queue entries never start, disabling stops running and pending t
   run("remaining");
   abort.abort(new Error("aborted"));
   await setImmediate();
-  assert.deepEqual(await manager.collect(false), [{ taskId: 2, error: "aborted" }]);
+  assert.deepEqual(await manager.collect(false), [{ taskId: 2, error: "aborted", cancelled: true }]);
   await manager.cancel("disabled");
   assert.deepEqual(started, ["running"]);
   assert.ok(manager.tasks.every(t => t.state === "failed"));
@@ -83,7 +83,7 @@ test("each child gets its submitted timeout only when execution starts", async t
   await Promise.resolve();
   assert.deepEqual(delays, [420_000]);
   timers[0].abort(new Error("timed out"));
-  assert.deepEqual(await manager.collect(true), [{ taskId: 1, error: "timed out" }, { taskId: 2, value: false }]);
+  assert.deepEqual(await manager.collect(true), [{ taskId: 1, error: "timed out", cancelled: false }, { taskId: 2, value: false }]);
   manager.submit("new", undefined, async () => {});
   await manager.collect(true);
   assert.deepEqual(delays, [420_000, 420_000, 120_000]);

@@ -95,6 +95,7 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
     } else if (last.role === "user") {
       if (text.includes("parent-only-context")) sendRpc({ id: "busy", type: "prompt", message: "missing streamingBehavior" });
       if (text === "abort children") {
+        call("pi_child", { task: "finished before abort" });
         call("pi_child", { task: "cancel this worker" });
         call("pi_child", { task: "never start" });
       } else if (text === "empty child") {
@@ -197,6 +198,7 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
       }
       if (event.type === "message_end") {
         const { message } = event;
+        if (message.role === "custom" && message.customType === "pi-child") delivered.push(messageText(message.content));
         if (message.role === "assistant" && messageText(message.content) === "abort during join") {
           sendRpc({ type: "abort", id: "cancel" });
         }
@@ -339,16 +341,22 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
     assert.equal(JSON.parse(saved.split("\n")[0]).id, sessionId);
     assert.match(saved, /Assigned task:.*check (one|two)/);
   }
-  await command("/pi-child", ["Max concurrent", "1", null]);
+  // FIFO concurrency one guarantees the first child has finished by the
+  // time the second is blocked and the parent aborts its automatic join.
+  await command("/pi-child", ["Max concurrent", "1", "Max launches", "3", null]);
   const beforeAbort = requests.length;
   const cancelled = await command("abort children");
   await abortWorkerClosed.promise;
-  assert.equal(cancelled.launches.length, 2);
-  assert.deepEqual(cancelled.delivered, []);
-  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 1);
+  assert.equal(cancelled.launches.length, 3);
+  assert.equal(cancelled.delivered.length, 1);
+  assert.match(cancelled.delivered[0], /worker answer/);
+  assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
+  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 2);
+  assert.equal(requests.slice(beforeAbort).filter(r => r.model === "parent").length, 2);
   const empty = await command("empty child");
   assert.equal(empty.launches.length, 1);
-  assertLimits(requests.at(-1), 1, 2, 25);
+  assertLimits(requests.at(-1), 1, 3, 25);
+  assert.equal(requests.at(-1).messages.filter((m: any) => messageText(m.content) === cancelled.delivered[0]).length, 1);
   const failure = messageText(requests.at(-1).messages.at(-1).content);
   assert.ok(failure.includes(empty.launches[0]));
   assert.match(failure, /Child returned no answer/);
@@ -439,6 +447,10 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
 
   const restricted = await print(["--pi-child", "--tools", "read", "-p", "restricted"]);
   assert.match(restricted.stderr, /allowlist excludes pi_child/);
+  assert.equal(exposed(requests.at(-1)), false);
+
+  const partial = await print(["--pi-child", "--tools", "read,pi_child", "-p", "missing wait"]);
+  assert.match(partial.stderr, /allowlist excludes pi_child_wait/);
   assert.equal(exposed(requests.at(-1)), false);
 
   await writeFile(settingsFile, "{}");

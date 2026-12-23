@@ -54,6 +54,7 @@ PI_CHILD_ENABLED=1 pi
 ```
 
 For print mode, put `-p` between the flag and prompt: `pi --pi-child -p "Use a child to review the tests"`.
+If using a tool allowlist, include both `pi_child` and `pi_child_wait`.
 If the saved settings are missing or unusable, Pi warns and continues without
 Pi Child. You can still use `/pi-child` to configure or disable it.
 Enabling is never saved: `/new`, `/resume`, forks and reloads start off.
@@ -73,8 +74,8 @@ codemode; it cannot erase prior conversation history.
 
 If the parent answers early, Pi waits for outstanding children and gives the
 parent another turn with their results before settling. Aborting the parent
-or closing the session cancels running and queued children. Children are not
-detached jobs.
+or closing the session cancels running and queued children. Answers that
+finished before an abort stay in the session without restarting the parent.
 
 Each child runs in a fresh Pi process with normal project instructions, tools and
 extensions, not the parent's conversation. The default directory is the parent's

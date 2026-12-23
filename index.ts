@@ -82,6 +82,7 @@ export default function piChild(pi: ExtensionAPI) {
       const current = manager;
       if (!current) throw new Error("Pi Child is disabled.");
       const results = (await current.collect(true, signal)).map(report);
+      signal?.throwIfAborted();
       if (manager !== current) throw new Error("Pi Child is disabled.");
       const text = results.map(r => r.content).join("\n\n") || "No outstanding children.";
       return {
@@ -91,7 +92,7 @@ export default function piChild(pi: ExtensionAPI) {
     },
   };
 
-  function stop() {
+  async function stop() {
     unsubscribe?.();
     unsubscribe = undefined;
     const stopped = manager?.cancel("Pi Child disabled.");
@@ -100,29 +101,37 @@ export default function piChild(pi: ExtensionAPI) {
     queuedPrompts.length = 0;
     status?.clear();
     status = undefined;
-    return stopped;
+    await stopped;
+  }
+
+  function hideTools() {
+    // Pi cannot unregister tools. Hidden also withdraws them from codemode.
+    pi.registerTool({ ...tool, exposure: "hidden" });
+    pi.registerTool({ ...wait, exposure: "hidden" });
   }
 
   function start(ctx: ExtensionContext) {
     pi.registerTool(tool);
-    if (!pi.getActiveTools().includes(tool.name)) {
-      pi.registerTool({ ...tool, exposure: "hidden" });
-      throw new Error("The current tool allowlist excludes pi_child.");
-    }
     pi.registerTool(wait);
+    const active = pi.getActiveTools();
+    const missing = [tool.name, wait.name].find(name => !active.includes(name));
+    if (missing) {
+      hideTools();
+      throw new Error(`The current tool allowlist excludes ${missing}. Include both pi_child and pi_child_wait.`);
+    }
     manager = new Manager<Answer>(settings, () => status?.paint());
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
       const current = manager;
       if (!current?.outstanding || event.outcome !== "completed") return;
       // Tool turns can keep working. Join on a final response while Esc still
       // reaches the active run, before Pi emits agent_end or settles.
-      const results = await current.collect(event.toolResults.length === 0);
-      if (manager !== current || ctx.signal?.aborted) return;
+      const results = await current.collect(event.toolResults.length === 0, ctx.signal);
+      if (manager !== current || (ctx.signal?.aborted && !results.length)) return;
       return {
         entries: [...event.entries, ...results.map(result => ({
           type: "custom_message" as const, customType: "pi-child", display: true, ...report(result),
         }))],
-        continue: true,
+        continue: !ctx.signal?.aborted,
       };
     });
     if (ctx.mode === "tui") status = footer(ctx.ui, manager);
@@ -179,14 +188,21 @@ export default function piChild(pi: ExtensionAPI) {
     // Automatic retries can replace the run signal without settling.
     const current = manager;
     if (current?.outstanding) {
-      ctx.signal?.addEventListener("abort", () => current.cancel("Parent run aborted."), { once: true });
+      ctx.signal?.addEventListener("abort", () => current.abort("Parent run aborted."), { once: true });
     }
   });
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", async ({ aborted }) => {
     queuedPrompts.length = 0;
     userPrompt = false;
-    // Aborts and unrecoverable provider errors skip normal completion.
-    if (manager?.outstanding) return manager.cancel("Parent run ended.");
+    // Abort/error skips the last successful boundary. Preserve finished
+    // siblings in history without restarting the aborted run.
+    const current = manager;
+    if (!current || (!aborted && !current.outstanding)) return;
+    const finished = await current.cancel("Parent run ended.");
+    if (manager !== current) return;
+    for (const result of finished) {
+      pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(result) }, { triggerTurn: false });
+    }
   });
 
   pi.registerCommand("pi-child", {
@@ -207,9 +223,7 @@ export default function piChild(pi: ExtensionAPI) {
           if (!enable) {
             if (!manager) return;
             stop();
-            // Pi cannot unregister a tool. Hidden also withdraws it from codemode.
-            pi.registerTool({ ...tool, exposure: "hidden" });
-            pi.registerTool({ ...wait, exposure: "hidden" });
+            hideTools();
             ctx.ui.notify("Pi Child disabled.", "info");
           } else if (!manager) {
             start(ctx);

@@ -2,7 +2,7 @@ import type { Settings } from "./config.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
-export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string });
+export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
 interface Task<T> { name: string; state: State; result?: Promise<Outcome<T>> }
 
 export class Manager<T = unknown> {
@@ -33,10 +33,15 @@ export class Manager<T = unknown> {
     this.update();
   }
 
-  async cancel(reason: string) {
+  abort(reason: string) {
     this.lifetime.abort(new Error(reason));
-    await this.collect(true);
+  }
+
+  async cancel(reason: string) {
+    this.abort(reason);
+    const results = await this.collect(true);
     this.lifetime = new AbortController();
+    return results.filter(result => !("error" in result && result.cancelled));
   }
 
   get outstanding() {
@@ -49,7 +54,7 @@ export class Manager<T = unknown> {
     const results = await Promise.all(selected.map(task => task.result!));
     // An interrupted wait must not swallow results. Claim completed tasks
     // synchronously so concurrent waits cannot deliver them twice.
-    signal?.throwIfAborted();
+    if (signal?.aborted) return [];
     return results.filter((_, index) => {
       const task = selected[index];
       if (!task.result) return false;
@@ -80,7 +85,7 @@ export class Manager<T = unknown> {
     this.tasks.push(task);
     task.result = this.execute(task, signal, run).then(
       value => ({ taskId, value }),
-      error => ({ taskId, error: error instanceof Error ? error.message : String(error) }),
+      error => ({ taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted }),
     );
     return taskId;
   }
