@@ -32,6 +32,10 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 > Use a child to find the test command in this repository, run the tests and
 > summarize any failures. Do not edit files.
 
+While enabled, Pi Child encourages Pi to delegate substantial, independent
+subtasks that benefit from running in parallel. You don't need to ask explicitly.
+Pi is instructed to keep simple or tightly coupled work local.
+
 **Children run with your permissions, not in a sandbox.** Only delegate trusted
 work. Child transcripts are saved separately, even when using `--no-session`.
 

@@ -33,7 +33,11 @@ export default function piChild(pi: ExtensionAPI) {
         "The budget does not reset between model turns.";
     },
     promptSnippet: "Delegate an independent investigation or implementation to a Pi child",
-    promptGuidelines: ["Use pi_child for delegation, never shell out to another agent. Verify child results before relying on them."],
+    promptGuidelines: [
+      "Proactively use pi_child for substantial, independent subtasks that benefit from parallel execution. " +
+        "Keep simple or tightly coupled work local. Avoid overlapping edits.",
+      "Use pi_child for delegation, never shell out to another agent. Verify child results before relying on them.",
+    ],
     parameters,
     async execute(_id, { task, cwd }, signal, _update, ctx) {
       if (!manager) throw new Error("Pi Child is disabled.");
