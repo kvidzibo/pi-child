@@ -26,10 +26,12 @@ test("parallel submissions reserve budget immediately, run in FIFO order, and re
   assert.deepEqual(manager.tasks.map(t => t.state), ["completed", "failed", "completed"]);
   assert.throws(extra, /limit reached/);
   manager.newRequest();
-  assert.deepEqual(manager.tasks, []);
+  assert.equal(manager.tasks.length, 0);
   assert.equal(extra(), 4);
   assert.deepEqual(await manager.collect(true), [{ taskId: 4, value: "d" }]);
-  assert.deepEqual((await manager.snapshot()).tasks.map(t => t.taskId), [1, 2, 3, 4]);
+  manager.restore(await manager.snapshot());
+  assert.deepEqual(manager.allTasks.map(t => t.taskId), [1, 2, 3, 4]);
+  assert.deepEqual(manager.tasks.map(t => t.taskId), [4], "the menu still lists only this request after a steer");
 });
 
 test("token accounting after the deadline cannot time out a finished worker or hold its slot", async t => {

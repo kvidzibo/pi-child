@@ -53,13 +53,16 @@ export class Manager<T = unknown> {
   async snapshot(savedCount = 0) {
     // Persist each prompt once, including work collected before a steer.
     const tasks = this.allTasks.filter(t => t.taskId > savedCount && (t.state === "completed" || t.state === "failed"));
+    const currentIds = new Set(this.tasks.map(t => t.taskId));
     const { completed, failed, lastFinished } = this;
     // Wait for usage only at persistence time, never on the result-delivery path.
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) =>
-        ({ taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt, ...(tokens && { tokens }) })),
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens }) => ({
+        taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
+        ...(tokens && { tokens }), ...(!currentIds.has(taskId) && { priorRequest: true }),
+      })),
     };
   }
 
@@ -80,7 +83,7 @@ export class Manager<T = unknown> {
       }
     }
     this.allTasks = [...tasks.values()];
-    this.tasks = saved?.tasks.map(t => tasks.get(t.taskId)!) ?? [];
+    this.tasks = saved?.tasks.filter(t => !t.priorRequest).map(t => tasks.get(t.taskId)!) ?? [];
     this.lastFinished = saved?.lastId === undefined ? undefined : tasks.get(saved.lastId);
   }
 
