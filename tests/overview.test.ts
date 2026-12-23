@@ -187,12 +187,14 @@ test("a completed-only branch can be emptied and restored by keyboard without to
   assert.match(overview()[1], /Children  0\/1/);
   assert.match(overview().join("\n"), /No matching children/);
   assert.equal(statuses.get("pi-workers"), footer);
-  input(f3);
-  input("r");
-  assert.match(overview()[1], /Preview  1 /);
-  assert.match(overview().join("\n"), /Already done/);
-  input(escape);
-  assert.match(overview()[1], /Children  0\/1/);
+  for (const reset of ["r", "R"]) {
+    input(f3);
+    input(reset);
+    assert.match(overview()[1], /Preview  1 /);
+    assert.match(overview().join("\n"), /Already done/);
+    input(escape);
+    assert.match(overview()[1], /Children  0\/1/);
+  }
 });
 
 test("hidden details never suppress warnings, controls or kill confirmation", t => {
@@ -219,6 +221,20 @@ test("hidden details never suppress warnings, controls or kill confirmation", t 
   assert.match(overview().join("\n"), /Kill #1 now/);
   input(enter);
   assert.equal(first.killed, undefined);
+});
+
+test("two-line summaries ignore surrounding whitespace, not meaningful prompt rows", t => {
+  const { submit, click, overview, input, tui } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
+  tui.terminal.rows = 79;
+  submit("\n\nInvestigate the bug.\nReproduce it.\n");
+  click("0:00");
+  for (const [title, start] of [["Children", 4], ["Preview", 3]] as const) {
+    if (title === "Preview") input(f3);
+    const lines = overview();
+    assert.ok(lines[1].includes(title));
+    assert.deepEqual(lines.slice(start, start + 2), [" Investigate the bug.", " Reproduce it."]);
+    assert.doesNotMatch(lines.join("\n"), /\[ more \]/);
+  }
 });
 
 test("editor and two-line previews stay bounded on resize and page without surrendering keys", t => {

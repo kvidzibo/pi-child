@@ -39,7 +39,7 @@ export class ViewEditor {
   input(data: string): Result {
     if (matchesKey(data, "enter")) return "save";
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) return "cancel";
-    if (matchesKey(data, "r")) return this.activate("reset");
+    if (matchesKey(data, "r") || matchesKey(data, "shift+r")) return this.activate("reset");
     if (matchesKey(data, "space")) return this.change(this.selected);
     const step = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1 : 0;
     const side = matchesKey(data, "left") ? -1 : matchesKey(data, "right") ? 1 : 0;

@@ -95,11 +95,14 @@ function promptRows(text: string, mode: View["prompt"], expanded: boolean, width
   if (mode === "lead") {
     const lead = full.trimStart().split(/(?<=[.!?])\s|[\r\n]/u, 1)[0];
     const shortened = lead.length < full.trim().length;
-    return { lines: wrap(shortened && !expanded ? lead : full), shortened };
+    return { lines: wrap(expanded ? full : lead), shortened };
   }
-  const lines = wrap(full);
+  // Template literals often include blank lines around the task. Keep those
+  // in full prompts, but don't spend either preview row on them.
+  const lines = wrap(mode === "twoLines" ? full.trim() : full);
   const shortened = mode === "twoLines" && lines.length > 2;
-  if (shortened && !expanded) {
+  if (shortened && expanded) return { lines: wrap(full), shortened };
+  if (shortened) {
     lines.length = 2;
     // Reserve space for both the ellipsis and the inline toggle.
     lines[1] = truncateToWidth(lines[1], Math.max(1, width - 11), "").trimEnd().replace(/[,;:]$/, "") + "…";
