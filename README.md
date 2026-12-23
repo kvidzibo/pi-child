@@ -85,8 +85,8 @@ under the active Pi agent directory. Transcripts can contain prompts, file conte
 and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
-By default, the footer shows a static `∴` whenever Pi Child is enabled. The timer appears
-beside it once a child starts.
+By default, the footer shows `∴` and a timer only after the first child starts
+on the current session branch.
 `∴ #5 1:23  3/3  ◕ 1  ✔ 3  ✘ 1` means three running at a limit of three, one
 queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue

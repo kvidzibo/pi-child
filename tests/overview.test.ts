@@ -126,8 +126,9 @@ test("every Pi Child status cell toggles the overview, but adjacent spaces do no
       assert.deepEqual(overview(), []);
     }
   }
-  checkStatus();
+  assert.equal(statuses.has("pi-workers"), false);
   const done = submit("done");
+  checkStatus();
   done.resolve();
   await done.result;
   const failed = submit("failed");
