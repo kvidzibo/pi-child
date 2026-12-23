@@ -98,12 +98,22 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.ok(file);
   assert.deepEqual(stats(SessionManager.open(file)), first.settled);
 
+  const answer = session.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant");
+  assert.ok(answer);
   await session.reload();
   const reloaded = await prompt(session, ["completed"]);
   assert.notEqual(reloaded.manager, first.manager);
   assert.deepEqual(reloaded.totals, [2, 1]);
   assert.equal(reloaded.lastId, 3);
   assert.deepEqual(reloaded.ids, [4]);
+
+  await session.navigateTree(answer.id);
+  assert.deepEqual(stats(session.sessionManager), []);
+  assert.deepEqual([reloaded.manager.completed, reloaded.manager.failed], [2, 1]);
+  await session.reload();
+  const branched = await prompt(session, ["failed"]);
+  assert.deepEqual(branched.totals, [2, 1]);
+  assert.deepEqual(branched.ids, [4]);
 
   const fresh = await createSession();
   assert.notEqual(fresh.sessionManager.getSessionId(), session.sessionManager.getSessionId());

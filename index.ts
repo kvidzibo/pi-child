@@ -119,12 +119,22 @@ export default function piChild(pi: ExtensionAPI) {
   let savedCount = 0;
   function restoreStats(ctx: ExtensionContext) {
     if (!manager || manager.outstanding) return;
+    // /tree hides bookkeeping entries. Selecting the final answer branches
+    // immediately before its snapshot, so associate it with that answer too.
+    const snapshots = new Map<string, unknown>();
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type !== "custom" || entry.customType !== statsKey) continue;
+      snapshots.set(entry.id, entry.data);
+      const parent = entry.parentId && ctx.sessionManager.getEntry(entry.parentId);
+      if (parent && parent.type === "message" && parent.message.role === "assistant") {
+        snapshots.set(parent.id, entry.data);
+      }
+    }
     const branch = ctx.sessionManager.getBranch();
-    const index = branch.findLastIndex(e => e.type === "custom" && e.customType === statsKey);
-    const entry = branch[index];
-    manager.restore(entry?.type === "custom" ? entry.data : undefined);
+    const index = branch.findLastIndex(e => snapshots.has(e.id));
+    manager.restore(index < 0 ? undefined : snapshots.get(branch[index].id));
     // Requests without children don't write another snapshot.
-    if (entry && branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "user")) {
+    if (index >= 0 && branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "user")) {
       manager.newRequest();
     }
     savedCount = manager.completed + manager.failed;
