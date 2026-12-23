@@ -27,12 +27,15 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
     const dock: Component = bottom;
     const previous = dock.handleMouse;
     const click: Component["handleMouse"] = function (event) {
-      if (event.type === "click" && event.button === "left" && bottom.children[0] instanceof FooterComponent) {
+      if ((event.type === "press" || event.type === "click") && event.button === "left"
+          && bottom.children[0] instanceof FooterComponent) {
         const line = bottom.render(event.width)[event.y];
         const [before, time, after] = line?.split(timerMark) ?? [];
         if (time && after !== undefined) {
           const start = visibleWidth(before);
           if (event.x >= start && event.x < start + visibleWidth(time)) {
+            // Claim the press so fullscreen text selection cannot swallow a rapid second click.
+            if (event.type === "press") return { handled: true };
             offset = 0;
             open = !open;
             return { handled: true };
@@ -70,6 +73,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         if (!open) return [];
         const { theme } = ui;
         const running = manager.tasks.filter(t => t.state === "running");
+        const tasks = running.length ? running : manager.tasks.filter(t => t.finishedAt !== undefined);
+        const title = running.length ? " Running children" : " Finished children";
         // Keep the editor and timer reachable even with a large concurrency limit.
         const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);
         const now = performance.now();
@@ -78,10 +83,10 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           if (space < 1) return truncateToWidth(right, width);
           return truncateToWidth(left, space, "…", true) + " " + theme.fg("muted", right);
         };
-        const lines = running.flatMap(task => {
+        const lines = tasks.flatMap(task => {
           const label = ` #${task.taskId}  `;
           const id = theme.fg("accent", label);
-          const elapsed = duration(now - task.startedAt!);
+          const elapsed = duration((task.finishedAt ?? now) - task.startedAt!);
           const available = width - label.length - elapsed.length - 2;
           // Preserve line breaks for wrapping, but never render terminal controls.
           const prompt = cleanPrompt(task.name);
@@ -94,9 +99,9 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         });
         maxOffset = Math.max(0, lines.length - size);
         offset = Math.min(offset, maxOffset);
-        const count = running.length + (maxOffset ? "  ↕" : "");
+        const count = tasks.length + (maxOffset ? "  ↕" : "");
         return [theme.fg("dim", "─".repeat(width)),
-          row(theme.bold(" Running children") + theme.fg("accent", `  ${count}`), "Esc  close"), "",
+          row(theme.bold(title) + theme.fg("accent", `  ${count}`), "Esc  close"), "",
           ...lines.slice(offset, offset + size)];
       },
     };

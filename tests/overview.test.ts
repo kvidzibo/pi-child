@@ -84,13 +84,13 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
   }
   t.after(clear);
 
-  function click(label: string, offset = 0) {
+  function click(label: string, offset = 0, type: "click" | "press" = "click") {
     const lines = bottom.render(width).map(stripTerminalSequences);
     const y = lines.findIndex(line => line.includes(label));
     assert.notEqual(y, -1, `footer should display ${label}`);
     const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(label))) + offset;
     return bottom.handleMouse({
-      type: "click", button: "left", x, y, screenX: x, screenY: y + 20,
+      type, button: "left", x, y, screenX: x, screenY: y + 20,
       width, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
     });
   }
@@ -124,12 +124,17 @@ test("the widget is installed above the editor while closed; only the timer (inc
   assert.notEqual(click(after, visibleWidth("隣の状態 "))?.handled, true, "neighbor's timer is inert");
   assert.deepEqual(overview(), []);
 
+  assert.notEqual(click(after, 0, "press")?.handled, true);
+  assert.equal(click(timer, 0, "press")?.handled, true);
+  assert.deepEqual(overview(), [], "press alone does not toggle");
   assert.equal(click(timer)?.handled, true, "click on the task ID");
   const text = overview().join("\n");
   assert.match(text, /Running children/);
   assert.match(text, /active child/);
   assert.doesNotMatch(text, /queued child/);
 
+  assert.equal(click(timer, visibleWidth(timer) - 1, "press")?.handled, true);
+  assert.equal(overview().join("\n"), text);
   assert.equal(click(timer, visibleWidth(timer) - 1)?.handled, true, "click on the final timer digit");
   assert.deepEqual(overview(), []);
 });
@@ -198,7 +203,37 @@ test("an open overview tracks running children as queued work starts", async t =
   next.resolve();
   await manager.collect(true);
   assert.deepEqual(overview(), []);
-  assert.notEqual(click(`#${next.id} 0:01`)?.handled, true, "finished timer is inert");
+  const finalTimer = `#${next.id} 0:01`;
+  assert.equal(click(finalTimer, 3, "press")?.handled, true);
+  assert.deepEqual(overview(), []);
+  assert.equal(click(finalTimer, 3)?.handled, true);
+  const history = overview().join("\n");
+  assert.match(history, /Finished children  4/);
+  assert.match(history, /already done\s+0:00/);
+  assert.match(history, /already failed\s+0:00/);
+  assert.match(history, /working now\s+0:02/);
+  assert.match(history, /waiting next\s+0:01/);
+  advance(10_000);
+  assert.equal(overview().join("\n"), history);
+  assert.equal(click(finalTimer)?.handled, true);
+  assert.deepEqual(overview(), []);
+});
+
+test("the single finished timer reopens after Escape and clears with the request", async t => {
+  const { manager, overview, submit, advance, click, input } = setup(t);
+  const child = submit("one child");
+  advance(3000);
+  child.resolve();
+  await manager.collect(true);
+  click("0:03");
+  assert.match(overview().join("\n"), /one child\s+0:03/);
+  assert.equal(input(escape), true);
+  assert.deepEqual(overview(), []);
+  click("0:03");
+  assert.match(overview().join("\n"), /one child/);
+  manager.newRequest();
+  assert.deepEqual(overview(), []);
+  assert.equal(input(escape), false);
 });
 
 test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {
