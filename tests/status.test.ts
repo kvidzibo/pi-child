@@ -5,12 +5,12 @@ import { defaultBar, type BarItem } from "../src/bar.ts";
 import { Manager } from "../src/manager.ts";
 import { footer } from "../src/status.ts";
 
-function setup(t: TestContext) {
+function setup(t: TestContext, fg = (_color: string, s: string) => s) {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   let status: string | undefined;
   const ui = {
-    theme: { bold: (s: string) => s, fg: (_color: string, s: string) => s },
+    theme: { bold: (s: string) => s, fg },
     setWidget() {},
     setStatus(_key: string, value?: string) { status = value?.replaceAll("\u2062", ""); },
   } as unknown as ExtensionUIContext;
@@ -68,6 +68,22 @@ test("the timer starts when a queued child gets a slot", async t => {
   second.resolve();
   await manager.collect(true);
   assert.match(status()!, /^∴ #2 0:02\s+✔ 2$/);
+});
+
+test("the indicator, ID and timer follow the displayed child's state, not aggregate counts", async t => {
+  const { manager, status } = setup(t, (color, text) => `[${color}]${text}`);
+  assert.equal(status(), "[accent]∴");
+  const gate = Promise.withResolvers<void>();
+  manager.submit("first", undefined, async () => { throw new Error("failed"); });
+  manager.submit("second", undefined, () => gate.promise);
+  await manager.tasks[0].result;
+  assert.match(status()!, /^\[accent\]∴ \[accent\]#2 \[accent\]0:00\s+\[text\]1\[dim\]\/2/);
+  gate.resolve();
+  await manager.tasks[1].result;
+  assert.match(status()!, /^\[success\]∴ \[success\]#2 \[success\]0:00\s+\[success\]✔ \[text\]1/);
+  manager.submit("third", undefined, async () => { throw new Error("failed"); });
+  await manager.tasks[2].result;
+  assert.match(status()!, /^\[error\]∴ \[error\]#3 \[error\]0:00/);
 });
 
 test("time follows the oldest running child, then the last to finish", async t => {

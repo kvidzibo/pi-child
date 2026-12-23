@@ -34,17 +34,18 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const stat = (color: ThemeColor, icon: string, count: number) =>
       icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
     const timed = active ?? lastFinished;
+    const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
     const values: Partial<Record<BarId, string>> = {};
     if (timed?.startedAt !== undefined) {
-      if (running + queued + completed + failed > 1) values.taskId = theme.fg("muted", "#" + timed.taskId);
+      if (running + queued + completed + failed > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
       const elapsed = (timed.finishedAt ?? performance.now()) - timed.startedAt;
-      values.elapsed = theme.fg("muted", duration(elapsed));
+      values.elapsed = theme.fg(taskColor, duration(elapsed));
     }
     if (running) values.running = theme.fg("text", String(running)) + theme.fg("dim", "/" + manager.limits.concurrency);
     if (queued) values.queued = stat("warning", "◕", queued);
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
-    values.indicator = icons.render(theme, "accent", "∴");
+    values.indicator = icons.render(theme, taskColor, "∴");
 
     let text = "";
     let previous: BarId | undefined;
