@@ -106,7 +106,10 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         const event = message.event;
         if (!event || typeof event !== "object" || !("type" in event)) return;
         if (event.type === "expired" && monitor.settings.retry && !monitor.toolStarted) {
-          if (!retry) monitor.begin(true);
+          // SIGTERM cleanup can outlast the monitor's IPC grace period.
+          // Disarm the expired phase before waiting for the process to exit.
+          if (retry) monitor.stop();
+          else monitor.begin(true);
           controller.abort(expired);
         } else monitor.event(event);
       } else if (message.type === "pi-child-context") {

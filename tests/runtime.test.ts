@@ -630,6 +630,14 @@ async function stalledDelegation(t: TestContext, scenario: "recover" | "exhaust"
     return true;
   });
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  if (scenario === "exhaust") {
+    // Keep shutdown in progress past the parent monitor's one-second IPC grace.
+    await writeFile(join(agent, "extensions", "slow-shutdown.ts"), `
+      export default function(pi) {
+        if (process.env.PI_SUBAGENT_DEPTH) pi.on("session_shutdown", () => new Promise(r => setTimeout(r, 1600)));
+      }
+    `);
+  }
   await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off", launches: 1,
     stalls: { ...defaultStalls, modelWarn: 0, modelRetry: 2, retryNotify: 1, toolWarn: 0, toolNotify: 1 } }));
   const { stderr } = await print(["--no-approve", "-p", "delegate"]);
@@ -638,6 +646,10 @@ async function stalledDelegation(t: TestContext, scenario: "recover" | "exhaust"
   assert.equal(workerRequests, 2, result + stderr);
   assert.ok(parent.messages.some(m => m.tool_call_id === "wait"), "parent must exercise pi_child_wait");
   const workers = requests.filter(r => r.model === "worker");
+  if (scenario === "exhaust") {
+    const notices = parent.messages.filter(m => /Child #1 .*Still running\./i.test(messageText(m.content)));
+    assert.equal(notices.length, 1, "do not wake the parent again during retry teardown");
+  }
   return { streams, workers, result, warnings: warnings.join("\n"), work };
 }
 

@@ -35,7 +35,7 @@ export class StallMonitor {
   private idle: Phase;
   private runtimeReported = 0;
   private recovered = false;
-  private pending?: { text: string; phase?: Phase; level: number; runtime: number };
+  private pending?: { text: string; phase: Phase; level: number; runtime: number };
   completed = 0;
   toolStarted = false;
 
@@ -84,7 +84,7 @@ export class StallMonitor {
     if (!this.pending) return;
     const { text, phase, level, runtime } = this.pending;
     this.pending = undefined;
-    if (phase) phase.reported = level;
+    phase.reported = level;
     this.runtimeReported = runtime;
     this.recovered = false;
     return text;
