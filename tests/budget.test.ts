@@ -236,6 +236,14 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["continue", 2], ["B", 3], ["E", 3]]);
 
+  await run(async () => {
+    await session.followUp("original");
+    session.clearQueue();
+    assert.equal(await session.followUp("swallowed"), "handled");
+    await enqueueAutomation("alias", "original");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
+
   const queueAfterDrain = session.subscribe(event => {
     if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
       void session.followUp("alias for X", undefined, { source: "extension" });
