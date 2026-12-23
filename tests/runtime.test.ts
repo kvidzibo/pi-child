@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.
 test("opt-in, codemode delegation, worker isolation, budget and session reset", { timeout: 30000 }, async t => {
@@ -22,7 +23,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     import { join } from "node:path";
     export default function automation(pi) {
       if (process.env.PI_SUBAGENT_DEPTH) {
-        if (process.env.PI_CONTEXT_ROLE === "parent" || process.env.PI_CONTEXT_FINGERPRINT) process.exit(9);
+        if (process.env.PI_CONTEXT_ROLE === "parent" || process.env.PI_CONTEXT_FINGERPRINT || process.env.PI_CHILD_ENABLED) process.exit(9);
         if (process.env.PI_CONTEXT_ROLE) writeFileSync(join(process.env.HOME, "launched"), process.env.PI_CONTEXT_ROLE);
       }
       let queue = false;
@@ -278,4 +279,36 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assert.equal(requests.filter(r => r.model === "worker").length, before);
   await command("/pi-child", ["Launch command", "", "Disable"]);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });
+
+  async function print(args: string[], enabled?: string) {
+    const result = promisify(execFile)(process.execPath, [cli, "--no-session", "--no-approve", ...args], {
+      cwd: dir, signal: t.signal, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1",
+        PI_CHILD_ENABLED: enabled },
+    });
+    result.child.stdin?.end();
+    return result;
+  }
+
+  await print(["-p", "default"], "0");
+  assert.equal(exposed(requests.at(-1)), false);
+  await print(["--pi-child", "-p", "startup"]);
+  assertLimits(requests.at(-1), 3, 2, 10);
+  const start = requests.length;
+  await print(["-p", "parallel checks"], "1");
+  assertLimits(requests[start], 3, 2, 10);
+  const children = requests.slice(start).filter(r => r.model === "worker");
+  assert.equal(children.length, 2);
+  for (const child of children) {
+    assert.equal(child.reasoning_effort, "high");
+    assert.equal(exposed(child), false);
+  }
+
+  const restricted = await print(["--pi-child", "--tools", "read", "-p", "restricted"]);
+  assert.match(restricted.stderr, /allowlist excludes pi_child/);
+  assert.equal(exposed(requests.at(-1)), false);
+
+  await writeFile(settingsFile, "{}");
+  const { stderr } = await print(["--pi-child", "-p", "unconfigured"]);
+  assert.match(stderr, /Pi Child not enabled: .*\/pi-child/);
+  assert.equal(exposed(requests.at(-1)), false);
 });

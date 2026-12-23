@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { configured, defaults, loadSettings, menu, type Settings } from "./src/config.ts";
 import { Manager } from "./src/manager.ts";
@@ -59,6 +59,35 @@ export default function piChild(pi: ExtensionAPI) {
     status = undefined;
   }
 
+  function start(ctx: ExtensionContext) {
+    pi.registerTool(tool);
+    if (!pi.getActiveTools().includes(tool.name)) {
+      pi.registerTool({ ...tool, exposure: "hidden" });
+      throw new Error("The current tool allowlist excludes pi_child.");
+    }
+    manager = new Manager(settings, () => status?.paint());
+    if (ctx.mode === "tui") status = footer(ctx.ui, manager);
+    if (ctx.hasUI) ctx.ui.notify("Pi Child enabled for this session.", "info");
+  }
+
+  pi.registerFlag("pi-child", {
+    type: "boolean",
+    description: "Enable Pi Child at startup using saved /pi-child settings",
+  });
+  pi.on("session_start", async (event, ctx) => {
+    if (event.reason !== "startup") return;
+    if (pi.getFlag("pi-child") !== true && process.env.PI_CHILD_ENABLED !== "1") return;
+    try {
+      settings = await loadSettings();
+      if (!configured(ctx, settings)) throw new Error("Select an available model and thinking level in /pi-child.");
+      start(ctx);
+    } catch (error) {
+      const message = "Pi Child not enabled: " + (error as Error).message;
+      if (ctx.hasUI) ctx.ui.notify(message, "warning");
+      else console.error(message);
+    }
+  });
+
   let editing: AbortController | undefined;
   pi.on("session_shutdown", () => {
     editing?.abort();
@@ -114,15 +143,7 @@ export default function piChild(pi: ExtensionAPI) {
             pi.registerTool({ ...tool, exposure: "hidden" });
             ctx.ui.notify("Pi Child disabled.", "info");
           } else if (!manager) {
-            manager = new Manager(settings, () => status?.paint());
-            if (ctx.mode === "tui") status = footer(ctx.ui, manager);
-            pi.registerTool(tool);
-            if (!pi.getActiveTools().includes(tool.name)) {
-              stop();
-              pi.registerTool({ ...tool, exposure: "hidden" });
-              throw new Error("The current tool allowlist excludes pi_child.");
-            }
-            ctx.ui.notify("Pi Child enabled for this session.", "info");
+            start(ctx);
           } else {
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);
