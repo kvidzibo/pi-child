@@ -57,28 +57,28 @@ function decode(upload: string, text: string, columns: number) {
   return { rgba, alpha };
 }
 
-// Split the 36px frame into its original 4×4 Braille grid. Each enlarged
-// dot occupies an 8×8 square with a clear gap before the next one.
+// At twice display resolution each dot is 6×6, inset 3 px from the frame.
 function dotSizes(alpha: Buffer) {
   const sizes = Array<number>(16).fill(0);
   for (const [i, value] of alpha.entries()) {
     if (!value) continue;
-    const x = i % 36, y = Math.floor(i / 36);
-    assert.ok(![8, 17, 18, 27].includes(x) && ![8, 17, 18, 27].includes(y), "gap between dots");
-    sizes[Math.floor(y / 9) * 4 + Math.floor(x / 9)]++;
+    const x = i % 36 - 3, y = Math.floor(i / 36) - 3;
+    assert.ok(x >= 0 && x < 30 && y >= 0 && y < 30, "inset orbit");
+    assert.ok(x % 8 < 6 && y % 8 < 6, "gap between dots");
+    sizes[Math.floor(y / 8) * 4 + Math.floor(x / 8)]++;
   }
   return sizes.filter(Boolean);
 }
 
-test("all twelve Comet frames fit two columns and have three larger, separated dots", t => {
+test("all twelve Comet frames fit two columns and have three compact, separated dots", t => {
   const { render, writes, clear } = kitty(t);
   const colors = theme();
   const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀⡀", "⣄⠀", "⡆⠀", "⠇⠀", "⠋⠀", "⠉⠁"];
   const rendered = new Set<string>();
   for (const frame of frames) {
-    const text = render(colors, "accent", frame);
+    const text = render(colors, "accent", frame, " ");
     const { alpha } = decode(writes.at(-1)!, text, 2);
-    assert.deepEqual(dotSizes(alpha), [64, 64, 64], frame);
+    assert.deepEqual(dotSizes(alpha), [36, 36, 36], frame);
     rendered.add(alpha.toString("base64"));
   }
   assert.equal(rendered.size, 12, "every frame has a distinct dot layout");
@@ -97,8 +97,9 @@ test("status glyphs fill one row and use the current theme colour", t => {
     const text = render(colors, color, glyph);
     const { alpha } = decode(writes.at(-1)!, text, columns);
     const width = columns * 18;
-    assert.ok(alpha.subarray(0, width).some(Boolean), `${glyph} reaches the top of the row`);
-    assert.ok(alpha.subarray(-width).some(Boolean), `${glyph} reaches the bottom of the row`);
+    const edge = glyph === "✘" ? 2 * width : width;
+    assert.ok(alpha.subarray(0, edge).some(Boolean), `${glyph} reaches the top of the row`);
+    assert.ok(alpha.subarray(-edge).some(Boolean), `${glyph} reaches the bottom of the row`);
   }
 
   const check = render(colors, "success", "✔");

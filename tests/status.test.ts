@@ -29,7 +29,7 @@ test("the footer shows live runtime, freezes on completion and clears on reset o
   assert.equal(status(), "∴");
   const gate = Promise.withResolvers<void>();
   manager.submit("check", undefined, () => gate.promise);
-  assert.match(status()!, /1\/2\s+0:00$/);
+  assert.match(status()!, /^⠈⠉ 1\/2\s+0:00$/);
   advance(62_900);
   assert.match(status()!, /1\/2\s+1:02$/);
   manager.newRequest();
