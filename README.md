@@ -68,15 +68,16 @@ in arrival order and time out after ten minutes of execution.
 
 ## Optional launch command
 
-By default children use normal Pi discovery. To customize startup, add a
-`launchArgsCommand` array to the existing user `pi-child.json` before enabling
-Pi Child. Example using the pi-context 0.19+ CLI on PATH:
+By default children use normal Pi discovery. Open **/pi-child → Launch command**
+to edit `launchArgsCommand` in `pi-child.json`. Enter a JSON array, not a shell
+command. For example, with the pi-context 0.19+ CLI on PATH:
 
 ```json
-{
-  "launchArgsCommand": ["pi-context", "launch", "--role", "reviewer"]
-}
+["pi-context", "launch", "--role", "pi-child"]
 ```
+
+Press **Enter** to save for new tasks, **Esc** to cancel, or submit an empty
+editor to restore normal discovery. You don't need to re-enable Pi Child.
 
 **Migrating from 0.3:** automatic pi-context integration is gone. Use the
 command above with role `pi-child` to keep your existing agent assignment.

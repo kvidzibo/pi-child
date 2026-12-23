@@ -101,16 +101,20 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   t.after(() => { pi.kill(); });
   const lines = createInterface({ input: pi.stdout })[Symbol.asyncIterator]();
   const sendRpc = (data: object) => pi.stdin.write(JSON.stringify(data) + "\n");
-  async function command(message: string, answers: string[] = []) {
+  async function command(message: string, answers: (string | null)[] = []) {
     const results: { sessionId: string; sessionFile: string }[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
       assert.ok(!line.done);
       const event = JSON.parse(line.value);
-      if (event.type === "extension_ui_request" && ["select", "input"].includes(event.method)) {
+      if (event.type === "extension_ui_request" && ["select", "input", "editor"].includes(event.method)) {
         const answer = answers.shift();
-        assert.ok(answer, JSON.stringify(event));
+        assert.ok(answer !== undefined, JSON.stringify(event));
+        if (answer === null) {
+          sendRpc({ type: "extension_ui_response", id: event.id, cancelled: true });
+          continue;
+        }
         const value = event.options?.find((o: string) => o.startsWith(answer)) ?? answer;
         sendRpc({ type: "extension_ui_response", id: event.id, value });
       }
@@ -211,7 +215,7 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   await command("/pi-child", ["Disable"]);
   const script = join(dir, "configure worker.js");
   const launchArgsCommand = [process.execPath, script, "review; echo no-shell"];
-  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ ...saved, launchArgsCommand }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ ...saved, launchArgsCommand: ["old-launcher"] }));
   await writeFile(script, `
     const { join } = require("node:path");
     const { PI_CHILD_MODEL, PI_CHILD_THINKING, PI_CODING_AGENT_DIR, HOME } = process.env;
@@ -225,7 +229,10 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
     }));
   `);
   await command("/pi-child", ["Max launches", "2", "Enable"]);
-  assert.deepEqual(JSON.parse(await readFile(join(agent, "pi-child.json"), "utf8")).launchArgsCommand, launchArgsCommand);
+  const settingsFile = join(agent, "pi-child.json");
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).launchArgsCommand, ["old-launcher"]);
+  await command("/pi-child", ["Launch command", JSON.stringify(launchArgsCommand), null]);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, launchArgsCommand });
   assert.equal((await command("parallel checks")).length, 2);
   assert.equal(await readFile(join(dir, "launched"), "utf8"), launchArgsCommand[2]);
   await assert.rejects(readFile(join(dir, "unwanted")), { code: "ENOENT" });
@@ -234,4 +241,6 @@ test("opt-in, codemode delegation, worker isolation, budget and session reset", 
   assert.equal((await command("parallel checks")).length, 0);
   assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /cannot resolve worker/);
   assert.equal(requests.filter(r => r.model === "worker").length, before);
+  await command("/pi-child", ["Launch command", "", "Disable"]);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });
 });
