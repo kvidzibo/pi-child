@@ -23,12 +23,15 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
     const dock: Component = bottom;
     const previous = dock.handleMouse;
     const click: Component["handleMouse"] = function (event) {
-      if (event.type === "click" && event.button === "left" && bottom.children[0] instanceof FooterComponent) {
+      if ((event.type === "press" || event.type === "click") && event.button === "left"
+          && bottom.children[0] instanceof FooterComponent) {
         const line = bottom.render(event.width)[event.y];
         const [before, time, after] = line?.split(timerMark) ?? [];
         if (time && after !== undefined) {
           const start = visibleWidth(before);
           if (event.x >= start && event.x < start + visibleWidth(time)) {
+            // Claim the press so fullscreen text selection cannot swallow a rapid second click.
+            if (event.type === "press") return { handled: true };
             offset = 0;
             open = !open;
             return { handled: true };
