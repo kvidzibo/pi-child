@@ -98,6 +98,12 @@ queued, three completed and one failed or cancelled. Zero counts are hidden.
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime until the next request.
+
+In Pi’s fullscreen mode, click the live timer or its child ID in the default
+footer to see each running child’s task and elapsed time above the editor.
+Click again or press Esc to close. The list closes when all children stop.
+In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
+
 In Kitty with true color and graphics enabled, the footer uses a compact Comet
 next to the running count, a clock for queued tasks, and lighter check and X marks. Other terminals, tmux and screen keep the
 original text icons. Open `/pi-child` to see task summaries.

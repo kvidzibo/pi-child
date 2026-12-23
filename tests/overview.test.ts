@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import {
+  FooterComponent, type ExtensionUIContext, type ExtensionWidgetOptions, type TerminalInputHandler,
+} from "@earendil-works/pi-coding-agent";
+import { Container, stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { Manager } from "../src/manager.ts";
+import { footer } from "../src/status.ts";
+
+const width = 100;
+const before = "進捗状況";
+const after = "隣の状態 #1 0:00";
+const escape = "\x1b";
+
+type Widget = Component & { dispose?(): void };
+type WidgetFactory = (tui: TUI, theme: ExtensionUIContext["theme"]) => Widget;
+
+function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const statuses = new Map([["pi-context", `\x1b[36m${before}\x1b[39m`], ["zz-neighbor", after]]);
+  const originalStatuses = new Map(statuses);
+  const above = new Container();
+  const editor = new Container();
+  const prompt = Object.assign(new Container(), { getText: () => "", onSubmit() {}, isShowingAutocomplete: (): boolean => false });
+  editor.addChild(prompt);
+  const below = new Container();
+  const bottom = new Container();
+  const builtin = Object.create(FooterComponent.prototype) as FooterComponent & Component;
+  builtin.render = (columns: number) => {
+    const status = [...statuses].sort(([a], [b]) => a.localeCompare(b))
+      .map(([, value]) => value.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim()).join(" ");
+    return ["working directory", "model info", truncateToWidth(status, columns, "...")];
+  };
+  builtin.invalidate = () => {};
+  if (existingHandler) builtin.handleMouse = existingHandler;
+  bottom.addChild(builtin);
+  const originalMouse = bottom.handleMouse;
+  const tui = Object.assign(new Container(), {
+    children: [above, editor, below, bottom],
+    mode: "fullscreen" as const,
+    terminal: { columns: width, rows: 30 },
+    requestRender() {},
+    hasOverlay: () => false,
+  });
+  const widgets = new Map<string, { component: Widget; parent: Container }>();
+  const listeners = new Set<TerminalInputHandler>();
+  const theme = {
+    bold: (value: string) => value,
+    fg: (_color: string, value: string) => `\x1b[35m${value}\x1b[39m`,
+  } as ExtensionUIContext["theme"];
+  const ui = {
+    theme,
+    setStatus(key: string, value?: string) {
+      if (value === undefined) statuses.delete(key);
+      else statuses.set(key, value);
+    },
+    setWidget(key: string, content: string[] | WidgetFactory | undefined, options?: ExtensionWidgetOptions) {
+      const previous = widgets.get(key);
+      if (previous) {
+        previous.component.dispose?.();
+        previous.parent.removeChild(previous.component);
+        widgets.delete(key);
+      }
+      if (content !== undefined) {
+        assert(typeof content === "function", "expected a widget factory");
+        const parent = options?.placement === "belowEditor" ? below : above;
+        const component = content(tui as unknown as TUI, theme);
+        parent.addChild(component);
+        widgets.set(key, { component, parent });
+      }
+    },
+    onTerminalInput(listener: TerminalInputHandler) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  } satisfies Pick<ExtensionUIContext, "theme" | "setStatus" | "setWidget" | "onTerminalInput">;
+  const manager = new Manager<void>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
+  const bar = footer(ui as ExtensionUIContext, manager);
+  let cleared = false;
+  function clear() {
+    if (!cleared) bar.clear();
+    cleared = true;
+  }
+  t.after(clear);
+
+  function click(label: string, offset = 0) {
+    const lines = bottom.render(width).map(stripTerminalSequences);
+    const y = lines.findIndex(line => line.includes(label));
+    assert.notEqual(y, -1, `footer should display ${label}`);
+    const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(label))) + offset;
+    return bottom.handleMouse({
+      type: "click", button: "left", x, y, screenX: x, screenY: y + 20,
+      width, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
+    });
+  }
+  return {
+    tui, prompt, editor, above, below, bottom, builtin, originalMouse, manager, click, clear, listeners, statuses, originalStatuses,
+    advance(ms: number) {
+      now += ms;
+      bar.paint();
+    },
+    overview: () => above.render(width).map(stripTerminalSequences),
+    input: (data: string) => [...listeners].some(listener => listener(data)?.consume),
+    submit(name: string) {
+      const gate = Promise.withResolvers<void>();
+      const id = manager.submit(name, undefined, () => gate.promise);
+      return { ...gate, id, result: manager.tasks.find(task => task.taskId === id)!.result! };
+    },
+  };
+}
+
+test("the widget is installed above the editor while closed; only the timer (including its ID) toggles it", t => {
+  const { above, below, overview, submit, click } = setup(t);
+  assert.equal(above.children.length, 1);
+  assert.equal(below.children.length, 0);
+  assert.deepEqual(overview(), []);
+
+  const { id } = submit("active child");
+  submit("queued child");
+  const timer = `#${id} 0:00`;
+  assert.notEqual(click(before, visibleWidth(before) - 1)?.handled, true);
+  assert.notEqual(click(after)?.handled, true);
+  assert.notEqual(click(after, visibleWidth("隣の状態 "))?.handled, true, "neighbor's timer is inert");
+  assert.deepEqual(overview(), []);
+
+  assert.equal(click(timer)?.handled, true, "click on the task ID");
+  const text = overview().join("\n");
+  assert.match(text, /Running children/);
+  assert.match(text, /active child/);
+  assert.doesNotMatch(text, /queued child/);
+
+  assert.equal(click(timer, visibleWidth(timer) - 1)?.handled, true, "click on the final timer digit");
+  assert.deepEqual(overview(), []);
+});
+
+test("a short terminal keeps task rows bounded and scrolls to later children", t => {
+  const { tui, above, manager, submit, click, overview } = setup(t);
+  tui.terminal.rows = 10;
+  manager.configure({ ...manager.limits, concurrency: 3 });
+  submit("first\n\x1b[2J" + "界".repeat(100));
+  submit("second");
+  submit("third");
+  click("#1 0:00");
+  const lines = overview();
+  assert.equal(lines.length, 5);
+  assert.match(lines[3], /first.*…\s+0:00/);
+  assert.ok(above.render(width).every(line => !/[\r\n]|\x1b\[2J/.test(line) && visibleWidth(line) <= width));
+  assert.match(lines[4], /second/);
+  above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 1, y: 3, screenX: 1, screenY: 3,
+    width, height: lines.length, shift: false, alt: false, ctrl: false });
+  assert.match(overview()[4], /third/);
+});
+
+test("an open overview tracks running children as queued work starts", async t => {
+  const { manager, overview, submit, click, advance } = setup(t);
+  const completed = submit("already done");
+  completed.resolve();
+  await completed.result;
+  const failed = submit("already failed");
+  failed.reject(new Error("task failed"));
+  await failed.result;
+
+  const running = submit("working now");
+  const next = submit("waiting next");
+  click(`#${running.id} 0:00`);
+  assert.match(overview().join("\n"), /working now/);
+  assert.doesNotMatch(overview().join("\n"), /waiting next|already done|already failed/);
+  advance(2_000);
+  assert.match(overview().find(line => line.includes("working now")) ?? "", /0:02/);
+
+  running.resolve();
+  await running.result;
+  assert.match(overview().join("\n"), /waiting next/);
+  assert.doesNotMatch(overview().join("\n"), /working now|already done|already failed/);
+  advance(1_000);
+  next.resolve();
+  await manager.collect(true);
+  assert.deepEqual(overview(), []);
+  assert.notEqual(click(`#${next.id} 0:01`)?.handled, true, "finished timer is inert");
+});
+
+test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {
+  const { prompt, editor, input, submit, click, overview } = setup(t);
+  submit("single child");
+  click("0:00");
+  prompt.isShowingAutocomplete = () => true;
+  assert.equal(input(escape), false);
+  prompt.isShowingAutocomplete = () => false;
+  assert.equal(input("\x1b[27;1:3u"), false, "Kitty Escape release after dismissing autocomplete");
+  editor.clear();
+  editor.addChild(new Container());
+  assert.equal(input(escape), false);
+  assert.match(overview().join("\n"), /single child/);
+});
+
+test("Escape is consumed only when the overview is open, and clear removes the UI hooks", t => {
+  const { above, bottom, originalMouse, overview, input, listeners, submit, click, clear, statuses, originalStatuses } = setup(t);
+  submit("single child");
+  assert.equal(input(escape), false);
+  assert.equal(click("0:00")?.handled, true);
+  assert.match(overview().join("\n"), /single child/);
+  assert.equal(input("a"), false);
+  assert.equal(input(escape), true);
+  assert.deepEqual(overview(), []);
+  assert.equal(input(escape), false);
+
+  assert.equal(click("0:00")?.handled, true);
+  clear();
+  assert.equal(above.children.length, 0);
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(statuses, originalStatuses);
+  assert.equal(bottom.handleMouse, originalMouse);
+});
+
+test("the footer preserves an existing mouse handler for other clicks and after clear", t => {
+  const handler = t.mock.fn(() => ({ handled: true }));
+  const { builtin, click, clear } = setup(t, handler);
+  assert.equal(builtin.handleMouse, handler);
+  assert.equal(click(before)?.handled, true);
+  assert.equal(handler.mock.callCount(), 1);
+  assert.equal(handler.mock.calls[0].this, builtin);
+
+  clear();
+  assert.equal(builtin.handleMouse, handler);
+  assert.equal(click(before)?.handled, true);
+  assert.equal(handler.mock.callCount(), 2);
+});

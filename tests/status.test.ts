@@ -10,8 +10,9 @@ function setup(t: TestContext) {
   let status: string | undefined;
   const ui = {
     theme: { bold: (s: string) => s, fg: (_color: string, s: string) => s },
-    setStatus(_key: string, value?: string) { status = value; },
-  } as ExtensionUIContext;
+    setWidget() {},
+    setStatus(_key: string, value?: string) { status = value?.replaceAll("\u2062", ""); },
+  } as unknown as ExtensionUIContext;
   const manager = new Manager({ concurrency: 2, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
   const bar = footer(ui, manager);
   t.after(() => bar.clear());
