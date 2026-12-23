@@ -94,7 +94,7 @@ footer keeps the last child’s runtime. The indicator, task ID and timer use th
 theme’s accent while running, then switch to the success or error colour for
 the last child to finish. Completed and failed counts accumulate across
 messages. After a run with children settles, Pi Child saves the totals,
-finished task prompts and runtimes in the parent session, outside the model’s
+finished prompts, runtimes and token counts in the parent session, outside the model’s
 context. `/reload` and `/resume` restore the current branch’s statistics and
 continue task numbering. `/new` starts fresh.
 
@@ -110,9 +110,12 @@ In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see each running child’s full prompt and elapsed time above the editor.
 Prompts wrap automatically. Scroll with the mouse wheel to read longer prompts.
 Click again or press Esc to close. The live list closes when all children stop.
-Click the status to review the prompts and final runtimes of all children
-that started during the request, including those that failed. If none have
-started in the current request, the status opens the last finished child.
+Click the status to review each finished child’s prompt, token count and
+runtime, including failed runs. Counts include input, output, cache reads and
+cache writes across the child’s session, as in Pi’s `/session`. Runs without
+recorded usage and older snapshots show only the runtime beside the prompt.
+If no child has started in the current request, the status opens the last
+finished child.
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
 In Kitty with true color and graphics enabled, the footer uses a three-dot icon,

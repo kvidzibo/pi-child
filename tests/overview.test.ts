@@ -258,6 +258,37 @@ test("an open overview tracks running children as queued work starts", async t =
   assert.deepEqual(overview(), []);
 });
 
+test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {
+  const { manager, advance, above, click } = setup(t);
+  manager.submit("Check the session restore logic", undefined, async (_, record) => {
+    advance(83_000);
+    record(Promise.resolve(8412));
+  });
+  manager.submit("Trace a timeout in the child runner", undefined, async (_, record) => {
+    advance(601_000);
+    record(Promise.resolve(18760));
+    throw new Error("failed after a turn");
+  });
+  await manager.collect(true);
+  const snapshot = await manager.snapshot();
+  const rows = (cols: number) => above.render(cols).map(stripTerminalSequences).slice(3);
+  click("#2 10:01");
+  const wide = rows(72);
+  assert.equal(wide.length, 2);
+  assert.match(wide[0], /8,412 tokens   1:23$/);
+  assert.match(wide[1], /18,760 tokens  10:01$/);
+  assert.equal(wide[0].indexOf("tokens"), wide[1].indexOf("tokens"));
+  assert.match(rows(58).join("\n"), /18,760 tok  10:01/);
+  for (const cols of [16, 24, 43, 58, 72]) {
+    assert.ok(above.render(cols).every(line => visibleWidth(line) <= cols));
+    assert.equal(rows(cols).join("\n").match(/1:23/g)?.length, 1);
+  }
+  manager.restore(JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(rows(72), wide);
+  manager.restore({ ...snapshot, tasks: snapshot.tasks.map(task => ({ ...task, tokens: "bad" })) });
+  assert.match(rows(72)[0], /logic\s+1:23$/);
+});
+
 test("the single finished timer reopens after Escape and clears with the request", async t => {
   const { manager, overview, submit, advance, click, input } = setup(t);
   const child = submit("one child");

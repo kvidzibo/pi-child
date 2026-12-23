@@ -61,8 +61,8 @@ export default function piChild(pi: ExtensionAPI) {
       const directory = resolve(ctx.cwd, cwd ?? ".");
       // A nested call's signal can expire when its codemode script returns.
       signal?.throwIfAborted();
-      const taskId = manager.submit(task, ctx.signal, childSignal =>
-        runChild(pi.events, ctx, config, task, directory, childSignal));
+      const taskId = manager.submit(task, ctx.signal, (childSignal, recordTokens) =>
+        runChild(pi.events, ctx, config, task, directory, childSignal, recordTokens));
       return {
         content: [{ type: "text", text: `Child #${taskId} accepted. Its result will arrive automatically.` }],
         details: { taskId, model: config.model, thinking: config.thinking, cwd: directory },
@@ -117,6 +117,7 @@ export default function piChild(pi: ExtensionAPI) {
 
   const statsKey = "pi-child-stats";
   let savedCount = 0;
+  let settling: Promise<void> | undefined;
   function restoreStats(ctx: ExtensionContext) {
     if (!manager || manager.outstanding) return;
     // /tree hides bookkeeping entries. Selecting the final answer branches
@@ -147,6 +148,11 @@ export default function piChild(pi: ExtensionAPI) {
     status?.paint();
   }
 
+  // /tree may start while an earlier extension is still handling agent_settled.
+  pi.on("session_before_tree", async (_, ctx) => {
+    if (settling) await settling;
+    else if (manager && (manager.outstanding || manager.completed + manager.failed !== savedCount)) await finish(false, ctx);
+  });
   pi.on("session_tree", (_event, ctx) => restoreStats(ctx));
 
   function start(ctx: ExtensionContext) {
@@ -256,7 +262,7 @@ export default function piChild(pi: ExtensionAPI) {
       ctx.signal?.addEventListener("abort", () => current.abort("Parent run aborted."), { once: true });
     }
   });
-  pi.on("agent_settled", async ({ aborted }) => {
+  async function settle(aborted: boolean, ctx: ExtensionContext) {
     clearInputTracking();
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
@@ -269,10 +275,24 @@ export default function piChild(pi: ExtensionAPI) {
     }
     const count = current.completed + current.failed;
     if (count !== savedCount) {
-      pi.appendEntry(statsKey, current.snapshot());
+      const leaf = ctx.sessionManager.getLeafId();
+      const snapshot = await current.snapshot();
+      if (manager !== current) return;
+      // Allow bookkeeping such as /name, but never cross a branch or request.
+      let id = ctx.sessionManager.getLeafId();
+      while (id !== leaf) {
+        const entry = id && ctx.sessionManager.getEntry(id);
+        if (!entry || (entry.type === "message" && entry.message.role === "user")) return;
+        id = entry.parentId;
+      }
+      pi.appendEntry(statsKey, snapshot);
       savedCount = count;
     }
-  });
+  }
+  function finish(aborted: boolean, ctx: ExtensionContext) {
+    return settling ??= settle(aborted, ctx).finally(() => { settling = undefined; });
+  }
+  pi.on("agent_settled", ({ aborted }, ctx) => finish(aborted, ctx));
 
   pi.registerCommand("pi-child", {
     description: "Configure child workers and view tasks",

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { getAgentDir, getPackageDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { launchPlan, role, type Events } from "./context.ts";
 import type { Configured } from "./config.ts";
 import { spawnTask, waitForTask } from "./process.ts";
@@ -15,8 +16,38 @@ const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
 // Use the same Pi installation, without invoking a Windows npm .cmd shim via a shell.
 const cli = join(getPackageDir(), "dist", "bundle", "cli.js");
 
+// Match Pi's /session totals across all turns, not just the final context window.
+export async function sessionTokens(path: string) {
+  // A worker may already have timed out; its recorded turns are still valid.
+  const stream = createReadStream(path);
+  let total = 0;
+  try {
+    for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
+      if (!line.trim()) continue;
+      let entry: SessionEntry;
+      try { entry = JSON.parse(line); }
+      catch { continue; } // An interrupted final write doesn't invalidate earlier turns.
+      let usage;
+      if (entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult")) {
+        usage = entry.message.usage;
+      } else if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") {
+        usage = entry.usage;
+      }
+      if (!usage) continue;
+      const { input, output, cacheRead, cacheWrite } = usage;
+      if (![input, output, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+      total += input + output + cacheRead + cacheWrite;
+    }
+    if (Number.isSafeInteger(total) && total > 0) return total;
+  } catch {
+    // Missing or unreadable usage must never turn a child answer into a failure.
+  } finally {
+    stream.destroy();
+  }
+}
+
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal) {
+  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void) {
   const parentId = ctx.sessionManager.getSessionId();
   signal.throwIfAborted();
   // A resumed session's header need not have passed Pi's CLI session ID validation.
@@ -67,16 +98,24 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   // Never parse a task as a CLI flag, @file reference or slash command.
   child.stdin.on("error", () => {}); // Early CLI exit; report its stderr above.
   child.stdin.end("Assigned task:\n" + task);
-  const { code, termination } = await done;
-  if (code !== 0 || !output.trim()) {
+  const outcome = await done.catch(error => ({ error }));
+  // Match our ID even for a failed run: earlier turns may already have used tokens.
+  const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
+  const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
+    const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
+    return file && join(sessionDir, file.name);
+  });
+  recordTokens(lookup.then(path => path ? sessionTokens(path) : undefined));
+  if ("error" in outcome) throw outcome.error;
+  if (failed) {
+    const { code, termination } = outcome;
     // Pi warns on stderr when --session-id intentionally creates a fresh session.
     const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
     const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
     throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
   }
   const text = output.length > outputLimit ? output.slice(0, outputLimit) + "\n[Child output truncated]" : output.trim();
-  // Pi chooses the timestamp. Match our ID, never the newest sibling's transcript.
-  const filename = (await readdir(sessionDir)).find(name => name.endsWith(`_${sessionId}.jsonl`));
-  if (!filename) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
-  return { text, sessionId, sessionFile: join(sessionDir, filename) };
+  const sessionFile = await lookup;
+  if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
+  return { text, sessionId, sessionFile };
 }

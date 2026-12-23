@@ -84,27 +84,33 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         const row = (left: string, right: string) => {
           const space = width - visibleWidth(right) - 2;
           if (space < 1) return truncateToWidth(right, width);
-          return truncateToWidth(left, space, "…", true) + " " + theme.fg("muted", right);
+          return truncateToWidth(left, space, "…", true) + " " + right;
         };
-        const lines = tasks.flatMap(task => {
+        const times = tasks.map(task => duration((task.finishedAt ?? now) - task.startedAt!));
+        const timeWidth = times.reduce((max, time) => Math.max(max, time.length), 0);
+        const lines = tasks.flatMap((task, index) => {
           const label = ` #${task.taskId}  `;
           const id = theme.fg("accent", label);
-          const elapsed = duration((task.finishedAt ?? now) - task.startedAt!);
-          const available = width - label.length - elapsed.length - 2;
+          const elapsed = theme.fg("muted", times[index]);
+          const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
+            theme.fg("success", task.tokens.toLocaleString("en-US")) + theme.fg("muted", width < 64 ? " tok" : " tokens");
+          const stats = tokens ? tokens + "  " + theme.fg("muted", times[index].padStart(timeWidth)) : elapsed;
+          const available = width - label.length - visibleWidth(stats) - 2;
           // Preserve line breaks for wrapping, but never render terminal controls.
           const prompt = cleanPrompt(task.name);
-          if (available < 2) {
-            return [row(id, elapsed), ...wrapTextWithAnsi(prompt, Math.max(2, width)).map(line => truncateToWidth(line, width))];
+          if (available < (tokens ? 8 : 2)) {
+            const header = tokens && available < 0 ? [row(id, elapsed), truncateToWidth(tokens, width)] : [row(id, stats)];
+            return [...header, ...wrapTextWithAnsi(prompt, Math.max(2, width)).map(line => truncateToWidth(line, width))];
           }
           const [first, ...rest] = wrapTextWithAnsi(prompt, available);
           const indent = " ".repeat(label.length);
-          return [row(id + first, elapsed), ...rest.map(line => truncateToWidth(indent + line, width))];
+          return [row(id + first, stats), ...rest.map(line => truncateToWidth(indent + line, width))];
         });
         maxOffset = Math.max(0, lines.length - size);
         offset = Math.min(offset, maxOffset);
         const count = tasks.length + (maxOffset ? "  ↕" : "");
         return [theme.fg("dim", "─".repeat(width)),
-          row(theme.bold(title) + theme.fg("accent", `  ${count}`), "Esc  close"), "",
+          row(theme.bold(title) + theme.fg("accent", `  ${count}`), theme.fg("muted", "Esc  close")), "",
           ...lines.slice(offset, offset + size)];
       },
     };

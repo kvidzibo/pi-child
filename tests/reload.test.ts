@@ -24,13 +24,20 @@ test("child session stats persist at settlement and survive reload, but not a fr
 
   const requests = t.mock.method(Manager.prototype, "newRequest");
   const errors: string[] = [];
+  let beforeSave: (() => Promise<void>) | undefined;
+  let parentError = false;
   const sessionDir = join(dir, "sessions");
   async function createSession() {
     const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
     const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       // Another extension can write bookkeeping between the answer and our snapshot.
-      extensionFactories: [pi => { pi.on("agent_settled", () => { pi.appendEntry("fixture", {}); }); }, piChild] });
+      extensionFactories: [pi => {
+        pi.on("agent_settled", async () => {
+          pi.appendEntry("fixture", {});
+          await beforeSave?.();
+        });
+      }, piChild] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
       sessionManager: SessionManager.create(dir, sessionDir), noTools: "builtin" });
@@ -45,7 +52,9 @@ test("child session stats persist at settlement and survive reload, but not a fr
         model: model.id, timestamp: Date.now(), stopReason: "stop",
         usage: { ...counts, totalTokens: 0, cost: counts },
       };
-      stream.push({ type: "done", reason: "stop", message });
+      if (parentError) {
+        stream.push({ type: "error", reason: "error", error: { ...message, stopReason: "error", errorMessage: "fixture failure" } });
+      } else stream.push({ type: "done", reason: "stop", message });
       return stream;
     };
     return session;
@@ -57,7 +66,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   }
 
   type ChildManager = Manager<Awaited<ReturnType<typeof runChild>>>;
-  async function prompt(session: AgentSession, outcomes: ("completed" | "failed")[]) {
+  async function prompt(session: AgentSession, outcomes: ("completed" | "failed" | "running")[], usage?: Promise<number>) {
     requests.mock.resetCalls();
     let start: { manager: ChildManager; totals: number[]; lastId?: number; ids: number[] } | undefined;
     let beforeSettled: unknown[] | undefined;
@@ -67,7 +76,11 @@ test("child session stats persist at settlement and survive reload, but not a fr
         const manager = requests.mock.calls.at(-1)?.this as ChildManager | undefined;
         assert.ok(manager, "expected a child manager for the user prompt");
         start = { manager, totals: [manager.completed, manager.failed], lastId: manager.lastFinished?.taskId,
-          ids: outcomes.map((outcome, index) => manager.submit(`task ${index + 1}`, undefined, async () => {
+          ids: outcomes.map((outcome, index) => manager.submit(`task ${index + 1}`, undefined, async (signal, record) => {
+            if (usage) record(usage);
+            if (outcome === "running") {
+              return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+            }
             if (outcome === "failed") throw new Error("fixture failure");
             return { text: "fixture success", sessionId: "00000000-0000-4000-8000-000000000000",
               sessionFile: join(dir, "child.jsonl") };
@@ -123,4 +136,43 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.deepEqual(clean.totals, [0, 0]);
   assert.equal(clean.lastId, undefined);
   assert.deepEqual(clean.ids, [1]);
+
+  // Move to the first answer while the second snapshot is waiting on its transcript.
+  const previous = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
+  const saving = Promise.withResolvers<void>();
+  const usage = Promise.withResolvers<number>();
+  const snapshot = clean.manager.snapshot.bind(clean.manager);
+  t.mock.method(clean.manager, "snapshot", () => { saving.resolve(); return snapshot(); });
+  const next = prompt(fresh, ["completed"], usage.promise);
+  await saving.promise;
+  fresh.setSessionName("Renamed while saving");
+  const latest = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
+  const navigation = fresh.navigateTree(previous.id);
+  await new Promise(resolve => setImmediate(resolve));
+  usage.resolve(8412);
+  await Promise.all([navigation, next]);
+  assert.equal(clean.manager.completed, 1);
+  await fresh.navigateTree(latest.id);
+  assert.equal(clean.manager.completed, 2);
+  assert.equal(clean.manager.lastFinished?.tokens, 8412);
+
+  // An earlier settlement handler can also navigate before Pi Child starts saving.
+  let origin!: string;
+  beforeSave = async () => {
+    origin = fresh.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!.id;
+    await fresh.navigateTree(previous.id);
+  };
+  await prompt(fresh, ["completed"], Promise.resolve(936));
+  assert.equal(clean.manager.completed, 1);
+  await fresh.navigateTree(origin);
+  assert.equal(clean.manager.completed, 3);
+  assert.equal(clean.manager.lastFinished?.tokens, 936);
+
+  // A parent model error skips normal collection, leaving only an outstanding worker.
+  parentError = true;
+  await prompt(fresh, ["running"], Promise.resolve(512));
+  assert.deepEqual([clean.manager.completed, clean.manager.failed], [1, 0]);
+  await fresh.navigateTree(origin);
+  assert.deepEqual([clean.manager.completed, clean.manager.failed], [3, 1]);
+  assert.equal(clean.manager.lastFinished?.tokens, 512);
 });
