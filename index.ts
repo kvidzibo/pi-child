@@ -33,7 +33,7 @@ export default function piChild(pi: ExtensionAPI) {
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
   let initialTurn: "prompt" | "steering" | undefined;
-  type QueuedInput = { text: string; user: boolean; queued?: boolean; waitsFor?: number };
+  type QueuedInput = { text: string; user: boolean; queued?: boolean; waitsFor?: number; ambiguous?: boolean };
   let queueStep = 0;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
@@ -236,7 +236,7 @@ export default function piChild(pi: ExtensionAPI) {
     if (initialTurn && userPrompt) manager?.newRequest();
     userPrompt = false;
   });
-  pi.on("message_start", ({ message }, ctx) => {
+  pi.on("message_start", ({ message }) => {
     if (message.role === "assistant") initialTurn = undefined;
     if (!manager || message.role !== "user") return;
     // The initial prompt was accounted for above. Before the first response
@@ -263,14 +263,16 @@ export default function piChild(pi: ExtensionAPI) {
     // A nonempty queue observed on input rules out a later submission
     // only until the next delivery, not for the rest of the batch.
     const step = queueStep++;
-    if (end !== match || !pending[end].user) return;
-    const more = ctx.hasPendingMessages() && !(initialTurn === "steering" && followUp.length);
-    const ambiguous = pending.some((item, i) => {
-      if (item.user) return false;
-      if (item.text === text) return true;
-      // With another delivery pending, the last marker can't explain both.
-      return item.waitsFor !== step && !(more && i === pending.length - 1);
-    });
+    // When the hooks overlap, a matching user could have arrived before
+    // the automation. Don't credit its marker again on an identical delivery.
+    if (end === automation && !pending[end].queued) {
+      const overlap = pending.find((item, i) => i > end && item.user && item.text === text && item.waitsFor !== step);
+      if (overlap) overlap.ambiguous = true;
+    }
+    if (end !== match || !pending[end].user || pending[end].ambiguous) return;
+    // A message still pending at delivery doesn't establish order: even
+    // with only two inputs, a delayed hook can queue the earlier one last.
+    const ambiguous = pending.some(item => !item.user && (item.text === text || item.waitsFor !== step));
     if (ambiguous) return;
     manager.newRequest();
   });
