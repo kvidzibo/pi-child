@@ -137,6 +137,23 @@ to the next line. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel, and click the
 status again or press Esc to close.
 
+Choose **F3 → View** in the open Children list to customise it independently
+of the bottom bar. The preview above the settings updates as you edit.
+
+- **List:** show or hide completed, failed and queued children. Running
+  children and warnings always appear. A count such as `4/7` means four
+  children are visible out of seven on this branch.
+- **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)
+  for prompts. Toggle elapsed time, activity, tool calls, context and tokens
+  independently. Child IDs, states and controls remain visible.
+
+Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.
+Scroll the preview with PgUp/PgDn or the wheel. Press R to preview defaults,
+Enter to save in `pi-child.json`, or Esc to discard changes. In the list,
+use **[ more ]** or **[ less ]** for one shortened prompt, **F4** for all,
+and **F6** to restore the default list. These display settings never change
+which tasks run or which results reach the parent.
+
 For a running child, choose **Ask to wrap up** to request a final answer with
 the work so far. This is a steering message, not a stop: the current turn and
 its tools can keep running. If needed, choose **Kill…** on that same row and

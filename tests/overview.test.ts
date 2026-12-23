@@ -6,6 +6,7 @@ import {
 import { Container, stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { Manager } from "../src/manager.ts";
 import { footer } from "../src/status.ts";
+import { defaultView, type View } from "../src/view.ts";
 
 const width = 100;
 const before = "進捗状況";
@@ -15,7 +16,9 @@ const escape = "\x1b", f2 = "\x1bOQ", enter = "\r", down = "\x1b[B", up = "\x1b[
 type Widget = Component & { dispose?(): void };
 type WidgetFactory = (tui: TUI, theme: ExtensionUIContext["theme"]) => Widget;
 
-function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
+const f3 = "\x1bOR", f4 = "\x1bOS", f6 = "\x1b[17~";
+function setup(t: TestContext, existingHandler?: Component["handleMouse"], view = defaultView,
+  save: NonNullable<Parameters<typeof footer>[4]> = async () => true) {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const statuses = new Map([["pi-context", `\x1b[36m${before}\x1b[39m`], ["zz-neighbor", after]]);
@@ -77,7 +80,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
     },
   } satisfies Pick<ExtensionUIContext, "theme" | "setStatus" | "setWidget" | "onTerminalInput">;
   const manager = new Manager<void>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
-  const bar = footer(ui as ExtensionUIContext, manager);
+  const bar = footer(ui as ExtensionUIContext, manager, undefined, view, save);
   let cleared = false;
   function clear() {
     if (!cleared) bar.clear();
@@ -120,6 +123,166 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"]) {
     },
   };
 }
+
+test("F3 previews filters, saves on Enter, and leaves real counts and actions intact", async t => {
+  const writes: View[] = [];
+  const { manager, tui, submit, click, overview, input, statuses, target } = setup(t, undefined, defaultView,
+    async (_, next) => { writes.push(next); return true; });
+  tui.terminal.rows = 79;
+  const done = submit("Earlier request");
+  done.resolve();
+  await done.result;
+  const active = submit("Investigate. Compare timing.");
+  submit("Awaiting resources");
+  const bar = statuses.get("pi-workers");
+  click("0:00");
+  const original = overview();
+  assert.match(original[1], /F3  view/);
+  input(f3);
+  input(right);
+  assert.match(overview()[1], /Preview  2\/3/);
+  assert.doesNotMatch(overview().join("\n"), /Earlier request/);
+  input(escape);
+  assert.deepEqual(overview(), original);
+  assert.deepEqual(writes, []);
+  function press(label: string, occurrence = 0) {
+    const hit = target(label, 78, occurrence);
+    assert.equal(hit("press"), true);
+    assert.equal(hit("click"), true);
+  }
+  press("F3  view");
+  press("Hide");
+  press("Lead");
+  assert.doesNotMatch(overview(78).join("\n"), /Compare timing/);
+  input(f2);
+  assert.equal(manager.tasks.find(task => task.taskId === active.id)?.wrapRequested, undefined);
+  input(enter);
+  await Promise.resolve();
+  assert.deepEqual(writes, [{ ...defaultView, completed: false, prompt: "lead" }]);
+  assert.equal(statuses.get("pi-workers"), bar);
+  assert.match(overview()[1], /Children  2\/3/);
+  press("[ more ]");
+  assert.match(overview(78).join("\n"), /Compare timing/);
+  press("[ less ]");
+  assert.doesNotMatch(overview(78).join("\n"), /Compare timing/);
+  input(f4);
+  assert.match(overview(78).join("\n"), /Compare timing/);
+  input(f4);
+  input(f6);
+  await Promise.resolve();
+  assert.deepEqual(writes[1], defaultView);
+  assert.match(overview().join("\n"), /Earlier request/);
+});
+
+test("a completed-only branch can be emptied and restored by keyboard without touching the footer", async t => {
+  const { submit, input, overview, click, statuses, tui } = setup(t);
+  tui.terminal.rows = 79;
+  const done = submit("Already done");
+  done.resolve();
+  await done.result;
+  const footer = statuses.get("pi-workers");
+  click("0:00");
+  for (const key of [f3, " ", enter]) assert.equal(input(key), true);
+  await Promise.resolve();
+  assert.match(overview()[1], /Children  0\/1/);
+  assert.match(overview().join("\n"), /No matching children/);
+  assert.equal(statuses.get("pi-workers"), footer);
+  for (const reset of ["r", "R"]) {
+    input(f3);
+    input(reset);
+    assert.match(overview()[1], /Preview  1 /);
+    assert.match(overview().join("\n"), /Already done/);
+    input(escape);
+    assert.match(overview()[1], /Children  0\/1/);
+  }
+});
+
+test("hidden details never suppress warnings, controls or kill confirmation", t => {
+  const { manager, overview, tui, click, submit, input, advance } = setup(t, undefined, {
+    ...defaultView, elapsed: false, activity: false, context: false, toolCalls: false, tokens: false, queued: false,
+  });
+  tui.terminal.rows = 70;
+  manager.configure({ ...manager.limits, concurrency: 2 });
+  submit("Investigate");
+  submit("Inspect");
+  submit("Hidden");
+  const [first, second] = manager.tasks;
+  first.activity = { label: "bash", since: 0, warning: true, timeoutMinutes: 10 };
+  second.activity = { ...first.activity, label: "Thinking", warning: false };
+  second.context = { tokens: 100, contextWindow: 1000 };
+  advance(0);
+  click("⚠");
+  const text = overview().join("\n");
+  assert.match(text, /0:00\/10m  ·  ⚠ bash 0:00/);
+  assert.match(text, /#2  ● running +\[ Ask to wrap up \]/);
+  assert.doesNotMatch(text, /Thinking|tool calls|ctx|Hidden/);
+  for (const key of [f2, enter, enter]) input(key);
+  input(f3);
+  assert.match(overview().join("\n"), /Kill #1 now/);
+  input(enter);
+  assert.equal(first.killed, undefined);
+});
+
+test("two-line summaries ignore surrounding whitespace, not meaningful prompt rows", t => {
+  const { submit, click, overview, input, tui } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
+  tui.terminal.rows = 79;
+  submit("\n\nInvestigate the bug.\nReproduce it.\n");
+  click("0:00");
+  for (const [title, start] of [["Children", 4], ["Preview", 3]] as const) {
+    if (title === "Preview") input(f3);
+    const lines = overview();
+    assert.ok(lines[1].includes(title));
+    assert.deepEqual(lines.slice(start, start + 2), [" Investigate the bug.", " Reproduce it."]);
+    assert.doesNotMatch(lines.join("\n"), /\[ more \]/);
+  }
+});
+
+test("editor and two-line previews stay bounded on resize and page without surrendering keys", t => {
+  const { tui, input, overview, click, submit, above } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
+  submit("Trace tests.\n" + "界🔎".repeat(100) + "\nThe end.");
+  for (let i = 0; i < 6; i++) submit("queued " + i);
+  click("0:00");
+  const list = overview(78);
+  assert.match(list.join("\n"), /…  \[ more \]/);
+  assert.doesNotMatch(list.join("\n"), /The end/);
+  input(f4);
+  assert.match(overview(142).join("\n"), /The end/);
+  input(f3);
+  for (const rows of [12, 30, 79]) {
+    tui.terminal.rows = rows;
+    for (const cols of [1, 2, 4, 11, 25, 38, 53, 78, 142, 283]) {
+      const lines = above.render(cols);
+      assert.ok(lines.length <= rows / 2);
+      assert.ok(lines.every(line => visibleWidth(line) <= cols), "overflow at " + cols);
+    }
+  }
+  tui.terminal.rows = 30;
+  const first = overview();
+  assert.equal(input("\x1b[6~"), true);
+  assert.notDeepEqual(overview(), first);
+  assert.equal(input("\x1b[5~"), true);
+  assert.deepEqual(overview(), first);
+  input(escape);
+  assert.match(overview(142).join("\n"), /The end/);
+});
+
+test("conflicting saves revert, and a pending save is isolated and aborted on disposal", async t => {
+  const pending = Promise.withResolvers<boolean>();
+  const signals: AbortSignal[] = [];
+  const { input, click, submit, overview, clear } = setup(t, undefined, defaultView,
+    async (_, __, signal) => { signals.push(signal); return signals.length === 1 ? false : pending.promise; });
+  submit("task");
+  click("0:00");
+  for (const key of [f3, right, enter]) input(key);
+  await Promise.resolve();
+  assert.match(overview()[2], /Settings changed/);
+  for (const key of [f3, right, enter, enter, escape]) input(key);
+  assert.equal(signals.length, 2);
+  clear();
+  assert.ok(signals[1].aborted);
+  pending.resolve(true);
+  await pending.promise;
+});
 
 function childRows(lines: string[]) {
   return lines.slice(3).join("\n").split(/\n ─+\n/).map(row => row.trim().replace(/\s+/g, " "));

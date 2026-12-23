@@ -188,7 +188,7 @@ export default function piChild(pi: ExtensionAPI) {
         continue: !ctx.signal?.aborted,
       };
     });
-    if (ctx.mode === "tui") status = footer(ctx.ui, manager, settings.bottomBar);
+    if (ctx.mode === "tui") status = footer(ctx.ui, manager, settings.bottomBar, settings.view);
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -325,6 +325,7 @@ export default function piChild(pi: ExtensionAPI) {
             if (configured(ctx, settings)) start(ctx);
           } else {
             status?.setBar(settings.bottomBar);
+            status?.setView(settings.view);
             manager.configure(settings);
             if (limitsChanged) pi.registerTool(tool);
           }

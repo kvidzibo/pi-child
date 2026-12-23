@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
-  Container, isKeyRelease, isKeyRepeat, matchesKey, stripTerminalSequences, truncateToWidth,
+  Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, stripTerminalSequences, truncateToWidth,
   visibleWidth, wrapTextWithAnsi, type Component,
 } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
+import { defaultView, type View } from "./view.ts";
+import { ViewEditor } from "./view-editor.ts";
 
 // Zero-width delimiters identify our status even beside identical status text.
 export const statusMark = "\u2062";
@@ -15,7 +18,8 @@ const states = {
 
 type Task = Manager["tasks"][number];
 type Action = { task: Task; op: "wrap" | "kill" | "cancel" | "confirm" };
-type Target = Action | { op: "focus"; task?: undefined } | { op: "close"; task?: undefined };
+type Target = Action | { op: "prompt"; task: Task }
+  | { op: "focus" | "close" | "view" | "expand" | "reset"; task?: undefined };
 type Hit = Target & { x: number; y: number; end: number };
 const same = (a: Target | undefined, b: Target) => a?.op === b.op && a.task === b.task;
 const actionable = (task: Task) => task.state === "running" && !task.killed;
@@ -45,11 +49,10 @@ const span = (pieces: Piece[]) => pieces.reduce((n, p) => n + visibleWidth(typeo
 const gap = (n: number) => " ".repeat(Math.max(0, n));
 
 function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: boolean, width: number,
-  top: string, stacked: string, usageWidth: number): Piece[][] {
-  const count = (calls(task) + (task.toolCalls === 1 ? " " : "")).padStart(14);
+  top: string, stacked: string, usageWidth: number, showCalls: boolean): Piece[][] {
+  const count = showCalls ? (calls(task) + (task.toolCalls === 1 ? " " : "")).padStart(14) : "";
   // Reserve a context column while usage is unknown; a phase label can use that space.
-  const prefix = top + theme.fg("muted", gap(usageWidth - visibleWidth(top)) + separator)
-    + count + "    ";
+  const prefix = top + gap(usageWidth - visibleWidth(top)) + (count ? theme.fg("muted", separator) + count : "") + "    ";
   const requested = theme.fg("warning", "Wrap-up requested");
   const control = (op: Action["op"], label: string, compact: string) =>
     ({ op, label: visibleWidth(label) <= width ? label : truncateToWidth(compact, width, "") });
@@ -71,7 +74,7 @@ function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: bool
     const indent = Math.min(3, space - 1);
     rows.push([gap(indent) + count + gap(space - indent), ...controls]);
   } else {
-    rows.push([count.trim()]);
+    if (count) rows.push([count.trim()]);
     if (span(controls) > width && controls.includes(kill)) rows.push([requested], [kill]);
     else rows.push([gap(width - span(controls)), ...controls]);
   }
@@ -86,7 +89,29 @@ function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: bool
   return rows;
 }
 
-export function overview(ui: ExtensionUIContext, manager: Manager) {
+function promptRows(text: string, mode: View["prompt"], expanded: boolean, width: number) {
+  const full = cleanPrompt(text);
+  const wrap = (value: string) => wrapTextWithAnsi(value, Math.max(2, width));
+  if (mode === "lead") {
+    const lead = full.trimStart().split(/(?<=[.!?])\s|[\r\n]/u, 1)[0];
+    const shortened = lead.length < full.trim().length;
+    return { lines: wrap(expanded ? full : lead), shortened };
+  }
+  // Template literals often include blank lines around the task. Keep those
+  // in full prompts, but don't spend either preview row on them.
+  const lines = wrap(mode === "twoLines" ? full.trim() : full);
+  const shortened = mode === "twoLines" && lines.length > 2;
+  if (shortened && expanded) return { lines: wrap(full), shortened };
+  if (shortened) {
+    lines.length = 2;
+    // Reserve space for both the ellipsis and the inline toggle.
+    lines[1] = truncateToWidth(lines[1], Math.max(1, width - 11), "").trimEnd().replace(/[,;:]$/, "") + "…";
+  }
+  return { lines, shortened };
+}
+
+export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
+  save: (base: View, next: View, signal: AbortSignal) => Promise<boolean>) {
   let close: (() => void) | undefined;
   ui.setWidget(key, tui => {
     let open = false;
@@ -96,11 +121,18 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
     if (!(bottom instanceof Container)) return { render: () => [], invalidate() {} };
     let offset = 0, maxOffset = 0;
     let hits: Hit[] = [];
+    let editor: ViewEditor | undefined;
+    let editorX = 0, editorY = 0, pageSize = 1, priorOffset = 0;
+    let pressedChoice: string | undefined;
+    let saving = false;
+    const lifetime = new AbortController();
+    const expanded = new Set<Task>();
     let pressed: Target | undefined;
     let focus: Action | undefined;
     let running: Task[] = [], queued: Task[] = [];
     let notice = "";
     let timer: NodeJS.Timeout | undefined;
+    const custom = () => !isDeepStrictEqual(saved, defaultView);
     const deciding = () => focus?.op === "cancel" || focus?.op === "confirm";
     function announce(text: string) {
       clearTimeout(timer);
@@ -112,6 +144,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
       offset = maxOffset = 0;
       focus = pressed = undefined;
       hits = [];
+      expanded.clear();
+      editor = pressedChoice = undefined;
       running = queued = [];
       announce("");
     }
@@ -140,7 +174,69 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
       focus = primary(task);
       announce("");
     }
+    function clearFocus() {
+      focus = pressed = undefined;
+      hits = [];
+      announce("");
+    }
+    async function persist(next: View) {
+      saving = true;
+      try {
+        const ok = await save(saved, next, lifetime.signal);
+        if (lifetime.signal.aborted) return;
+        if (ok) {
+          saved = next;
+          expanded.clear();
+          offset = 0;
+        }
+        editor = undefined;
+        clearFocus();
+        announce(ok ? "Children view saved." : "Settings changed. Use /reload before editing the view again.");
+      } catch (error) {
+        if (!lifetime.signal.aborted) {
+          editor = undefined;
+          clearFocus();
+          announce("Could not save view: " + cleanPrompt((error as Error).message).replace(/[\r\n]/g, " "));
+        }
+      } finally {
+        saving = false;
+        if (!lifetime.signal.aborted) tui.requestRender();
+      }
+    }
+    function edit(result: ReturnType<ViewEditor["input"]>) {
+      if (result === "save" && editor) void persist(editor.view);
+      if (result === "changed") offset = 0;
+      if (result === "cancel") {
+        editor = undefined;
+        offset = priorOffset;
+        clearFocus();
+      }
+    }
     function activate(target: Target) {
+      if (saving || editor) return;
+      if (target.op === "view") {
+        clearFocus();
+        priorOffset = offset;
+        offset = 0;
+        editor = new ViewEditor(saved);
+        return;
+      }
+      if (target.op === "reset") {
+        clearFocus();
+        void persist(defaultView);
+        return;
+      }
+      if (target.op === "expand" || target.op === "prompt") {
+        clearFocus();
+        if (target.task) {
+          if (!expanded.delete(target.task)) expanded.add(target.task);
+        } else {
+          if (expanded.size) expanded.clear();
+          else for (const task of manager.allTasks) expanded.add(task);
+          offset = 0;
+        }
+        return;
+      }
       if (target.op === "close") {
         if (!focus || !deciding()) return toggle();
         target = { task: focus.task, op: "cancel" };
@@ -150,7 +246,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         return;
       }
       const { task, op } = target;
-      if (!actionable(task) || !manager.tasks.includes(task)) return;
+      if (!task || !actionable(task) || !manager.tasks.includes(task)) return;
       if (deciding()) {
         if (task !== focus?.task || !task.wrapRequested) return;
         if (op === "cancel") {
@@ -180,7 +276,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           const end = start + visibleWidth(status) - (after === undefined ? 3 : 0);
           if (event.x >= start && event.x < end) {
             // Claim the press so fullscreen text selection cannot swallow a rapid second click.
-            if (event.type === "click") toggle();
+            if (event.type === "click" && !editor && !saving) toggle();
             return { handled: true };
           }
         }
@@ -194,8 +290,23 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         focus = pressed = undefined;
         return;
       }
-      if (matchesKey(data, "escape")) {
+      if (saving || editor) {
+        // Mouse reports and terminal replies must still reach Pi's input decoder.
+        const back = matchesKey(data, "pageUp"), forward = matchesKey(data, "pageDown");
+        if (data.startsWith("\x1b") && !parseKey(data) && !data.startsWith("\x1b[200~")) return;
+        if (!saving && editor) {
+          if (back || forward) offset = Math.max(0, Math.min(maxOffset, offset + (back ? -pageSize : pageSize)));
+          else if (!isKeyRepeat(data) || matchesKey(data, "up") || matchesKey(data, "down")) edit(editor.input(data));
+        }
+      } else if (matchesKey(data, "escape")) {
         if (!isKeyRepeat(data)) activate({ op: "close" });
+      } else if (matchesKey(data, "f3") || matchesKey(data, "f4") || matchesKey(data, "f6")) {
+        if (!deciding() && !isKeyRepeat(data)) {
+          if (matchesKey(data, "f3")) activate({ op: "view" });
+          else if (matchesKey(data, "f4") && saved.prompt !== "full") activate({ op: "expand" });
+          else if (matchesKey(data, "f6") && custom()) activate({ op: "reset" });
+          else return;
+        }
       } else if (matchesKey(data, "f2")) {
         if (!deciding()) choose();
       } else if (!focus) return;
@@ -218,6 +329,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
       invalidate() {},
       dispose() {
         clearTimeout(timer);
+        lifetime.abort();
         unsubscribe();
         if (dock.handleMouse === click) dock.handleMouse = previous;
       },
@@ -231,6 +343,16 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           return { handled: true };
         }
         if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
+        if (saving) return;
+        if (editor) {
+          const choice = editor.hit(event.x - editorX, event.y - editorY);
+          if (event.type === "press") pressedChoice = choice;
+          else {
+            if (choice && choice === pressedChoice && (event.clickCount ?? 1) === 1) edit(editor.activate(choice));
+            pressedChoice = undefined;
+          }
+          return choice ? { handled: true } : undefined;
+        }
         const hit = hits.find(h => h.y === event.y && event.x >= h.x && event.x < h.end);
         // Pi may redraw between press and click (including moving a different
         // child under the pointer). Require the same task object AND operation.
@@ -253,15 +375,24 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         running = runningTasks();
         queued = manager.tasks.filter(t => t.state === "queued");
         if (focus && (!running.includes(focus.task) || !actionable(focus.task) || !available())) focus = undefined;
-        const tasks = [
-          ...running, ...queued,
-          ...manager.allTasks.filter(t => t.state === "completed" || t.state === "failed").reverse(),
-        ];
-        // Keep the editor and timer reachable even with a large concurrency limit.
-        const size = Math.max(1, Math.floor(tui.terminal.rows / 2) - 3);
+        const view = editor?.view ?? saved;
+        const counts = { completed: 0, failed: 0, queued: queued.length };
+        const tasks = [...running, ...(view.queued ? queued : [])];
+        for (let i = manager.allTasks.length - 1; i >= 0; i--) {
+          const task = manager.allTasks[i];
+          if (task.state !== "completed" && task.state !== "failed") continue;
+          counts[task.state]++;
+          if (view[task.state]) tasks.push(task);
+        }
+        const total = running.length + counts.queued + counts.completed + counts.failed;
         const now = performance.now();
         const inset = width >= 4 ? " " : "";
         const contentWidth = Math.min(140, width - 2 * inset.length);
+        const height = Math.max(4, Math.floor(tui.terminal.rows / 2));
+        // Reserve the preview header and, where possible, three lines of data.
+        const panelHeight = editor?.height(Math.max(1, height - 5)) ?? 0;
+        const size = height - (editor ? 2 : 3) - panelHeight;
+        pageSize = size;
         const divider = inset + theme.fg("dim", "─".repeat(contentWidth));
         const muted = (text: string) => theme.fg("muted", text);
         const lines: string[] = [];
@@ -273,11 +404,13 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         }
         function button(target: Target, label: string, x: number, y = lines.length) {
           const danger = target.op === "kill" || target.op === "confirm";
-          const disabled = deciding() && target.op !== "cancel" && target.op !== "confirm" && target.op !== "close";
+          const disabled = !!editor || saving ||
+            deciding() && target.op !== "cancel" && target.op !== "confirm" && target.op !== "close";
           const start = inset.length + x;
           if (!disabled) hits.push({ ...target, x: start, end: start + visibleWidth(label), y });
           if (same(focus, target)) return theme.bg(danger ? "toolErrorBg" : "selectedBg", theme.bold(label));
-          return theme.fg(disabled ? "dim" : danger ? "error" : target.task ? "accent" : "muted", label);
+          return theme.fg(disabled ? "dim" : danger ? "error" :
+            target.task || target.op === "view" || target.op === "reset" ? "accent" : "muted", label);
         }
 
         // Align usage next to the statuses, independent of the terminal's right edge.
@@ -302,14 +435,14 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
             task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
           const { activity, context } = task;
           const stats: string[] = [];
-          if (elapsed) stats.push(activity?.warning
+          if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
             ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
-          if (tokens) stats.push(theme.fg("muted", tokens));
-          if (activity) {
+          if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
+          if (activity && (view.activity || activity.warning)) {
             const phase = `${activity.label} ${duration(now - activity.since)}`;
             stats.push(activity.warning ? theme.fg("warning", `⚠ ${phase}`) : theme.fg("accent", phase));
           }
-          if (context) {
+          if (view.context && context) {
             const { tokens: used, contextWindow } = context;
             const percent = Math.round(100 * used / contextWindow);
             stats.push(muted(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
@@ -322,16 +455,21 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         // Keep counts and actions aligned even when phases and context lengths differ.
         const live = running.map(metadata);
         const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
-          statusWidth + timeWidth + 2 * separator.length + 20);
+          view.context ? statusWidth + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
+        let moreRows = false;
         for (const [i, task] of tasks.entries()) {
-          // One extra line is enough to enable scrolling; don't wrap the entire history.
+          // The editor pages through the preview, so look one page ahead. In the
+          // list, one extra row is enough. Never wrap the entire history just to count it.
           if (lines.length) lines.push(divider);
-          if (lines.length > offset + size && (!focus || focusedStart !== undefined)) break;
+          if (lines.length > offset + (editor ? size * 2 : size) && (!focus || focusedStart !== undefined)) {
+            moreRows = true;
+            break;
+          }
           if (focus?.task === task) focusedStart = lines.length;
           const { id, color, stats, top, stacked } = live[i] ?? metadata(task);
           if (task.state === "running") {
             const decision = deciding() && focus?.task === task;
-            for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth)) {
+            for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth, view.toolCalls)) {
               let line = "";
               for (const p of pieces) {
                 line += typeof p === "string" ? p : button({ task, op: p.op }, p.label, visibleWidth(line));
@@ -340,7 +478,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
             }
           } else {
             const result = outcome(task);
-            const end = [result && theme.fg(color, result), task.toolCalls !== undefined && muted(calls(task))].filter(Boolean).join("  ");
+            const end = [result && theme.fg(color, result), view.toolCalls && task.toolCalls !== undefined && muted(calls(task))].filter(Boolean).join("  ");
             if (!end || task.state === "queued") row(stacked);
             else if (visibleWidth(top + separator + end) <= contentWidth) row(top + muted(separator) + end);
             else {
@@ -352,14 +490,23 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           }
 
           // Emphasize the opening thought without turning a whole paragraph bold.
-          const prompt = wrapTextWithAnsi(cleanPrompt(task.name), Math.max(2, contentWidth));
+          const isExpanded = !editor && expanded.has(task);
+          const { lines: prompt, shortened } = promptRows(task.name, view.prompt, isExpanded, contentWidth);
           const first = prompt.findIndex(line => line.trim());
           if (first >= 0) {
             const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
             prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
           }
+          if (shortened) {
+            const label = truncateToWidth(isExpanded ? "[ less ]" : "[ more ]", contentWidth, "");
+            const end = visibleWidth(prompt.at(-1)!) + 2;
+            if (end + visibleWidth(label) <= contentWidth) {
+              prompt[prompt.length - 1] += "  " + button({ op: "prompt", task }, label, end, lines.length + prompt.length - 1);
+            } else prompt.push(button({ op: "prompt", task }, label, 0, lines.length + prompt.length));
+          }
           for (const line of prompt) lines.push(truncateToWidth(inset + line, width, ""));
         }
+        if (!tasks.length) row(muted("No matching children. " + (editor ? "R to restore defaults." : "F3 to change the view.")));
         maxOffset = Math.max(0, lines.length - size);
         const selected = hits.find(h => same(focus, h));
         // Reveal the child ID as well as its control whenever both can fit.
@@ -369,25 +516,48 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
         offset = Math.min(offset, maxOffset);
         hits = hits.filter(h => h.y >= offset && h.y < offset + size);
         for (const hit of hits) hit.y += 3 - offset;
-        const count = tasks.length + (maxOffset ? "  ↕" : "");
-        const title = theme.bold("Children") + theme.fg("accent", `  ${count}`);
-        const close = deciding() ? "Esc cancel" : "Esc  close";
-        const hint = deciding() ? "← → choose" : running.some(actionable) ? "F2  actions" : "";
-        const x = contentWidth - close.length;
-        let header = button({ op: "close" }, close, Math.max(0, x), 1);
-        if (x > 0) {
-          const space = x - hint.length - 3;
-          if (hint && space >= visibleWidth(title)) {
-            header = (deciding() ? muted(hint) : button({ op: "focus" }, hint, space, 1)) + "   " + header;
-          }
-          header = truncateToWidth(title, contentWidth - visibleWidth(header), "…", true) + header;
+        const count = (tasks.length === total ? tasks.length : tasks.length + "/" + total) + (maxOffset ? "  ↕" : "");
+        const title = theme.bold(editor ? "Preview" : "Children") + theme.fg("accent", `  ${count}`);
+        const body = lines.slice(offset, offset + size);
+        const top = theme.fg("dim", "─".repeat(width));
+        if (editor) {
+          const panel = editor.render(theme, contentWidth, panelHeight, counts, maxOffset > 0);
+          editorX = inset.length;
+          editorY = 2 + body.length;
+          const rows = saving ? "Saving…" : maxOffset ?
+            `Rows ${offset + 1}–${offset + size}` + (moreRows ? "" : ` of ${lines.length}`) : "";
+          const header = title + gap(contentWidth - visibleWidth(title) - rows.length) + muted(rows);
+          return [top, truncateToWidth(inset + header, width), ...body, ...panel.map(line => inset + line)];
         }
-        return [theme.fg("dim", "─".repeat(width)), truncateToWidth(inset + header, width),
-          notice ? truncateToWidth(inset + muted(notice), width) : "", ...lines.slice(offset, offset + size)];
+        const close = deciding() ? "Esc cancel" : "Esc  close";
+        let x = Math.max(0, contentWidth - close.length);
+        let header = button({ op: "close" }, close, x, 1);
+        function prepend(label: string, target?: Target) {
+          const start = x - label.length - 3;
+          if (start < visibleWidth(title)) return;
+          x = start;
+          header = (target ? button(target, label, x, 1) : muted(label)) + "   " + header;
+        }
+        if (deciding()) prepend("← → choose");
+        else {
+          if (running.some(actionable)) prepend("F2  actions", { op: "focus" });
+          prepend("F3  view", { op: "view" });
+          if (view.prompt !== "full") prepend(expanded.size ? "F4  collapse" : "F4  expand", { op: "expand" });
+        }
+        header = truncateToWidth(title, x, "…", true) + header;
+        let info = saving ? "Saving…" : notice;
+        if (!info && !focus && custom()) {
+          const reset = "F6  defaults";
+          const start = contentWidth - reset.length;
+          info = "Custom view";
+          if (start > info.length) info += gap(start - info.length) + button({ op: "reset" }, reset, start, 2);
+        }
+        return [top, truncateToWidth(inset + header, width), info ? truncateToWidth(inset + muted(info), width) : "", ...body];
       },
     };
   });
   return {
+    setView(view = defaultView) { saved = view; },
     close() { close?.(); },
     clear() { ui.setWidget(key, undefined); },
   };

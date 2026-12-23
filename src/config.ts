@@ -6,6 +6,7 @@ import lockfile from "proper-lockfile";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, ModelSelectorComponent, type ExtensionCommandContext, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readBar, type BarItem } from "./bar.ts";
+import { defaultView, readView, type View } from "./view.ts";
 import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
 import { cleanPrompt, duration } from "./overview.ts";
@@ -15,6 +16,7 @@ import { assignment, type Events } from "./context.ts";
 
 export interface Settings {
   bottomBar?: BarItem[];
+  view?: View;
   stalls?: StallSettings;
   model?: string;
   thinking?: string;
@@ -54,9 +56,11 @@ function parseSettings(source: string | undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
   }
   const bottomBar = readBar(raw?.bottomBar);
+  const view = readView(raw?.view);
   const stalls = readStalls(raw?.stalls);
   const settings: Settings = {
     ...(bottomBar && { bottomBar }),
+    ...(view && { view }),
     ...(stalls && { stalls }),
     model: typeof raw?.model === "string" ? raw.model : undefined,
     thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
@@ -71,6 +75,16 @@ export async function loadSettings(): Promise<Settings> {
   const { settings, repair } = parseSettings(await readSource(join(getAgentDir(), "pi-child.json")));
   if (repair) throw new Error(repair);
   return settings;
+}
+
+// The overview can stay open across many requests. Compare against the view
+// the user actually edited, but merge unrelated changes from other sessions.
+export async function saveView(base: View, view: View, signal: AbortSignal): Promise<boolean> {
+  const file = join(getAgentDir(), "pi-child.json");
+  const current = parseSettings(await readSource(file));
+  if (signal.aborted || current.repair || current.source === undefined ||
+      !isDeepStrictEqual(current.settings.view ?? defaultView, base)) return false;
+  return !!await saveSettings(file, current, { view }, signal);
 }
 
 async function saveSettings(file: string, base: ReturnType<typeof parseSettings>, patch: Partial<Settings>, signal: AbortSignal) {

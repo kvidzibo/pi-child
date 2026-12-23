@@ -3,6 +3,8 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import { duration, overview, statusMark } from "./overview.ts";
 import { defaultBar, formatItem, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
+import { saveView } from "./config.ts";
+import { defaultView } from "./view.ts";
 import type { Manager } from "./manager.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
@@ -21,10 +23,11 @@ function capacity(theme: ExtensionUIContext["theme"], running: number, limit: nu
   return long ? meter + " " + ratio : meter;
 }
 
-export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem[] = defaultBar) {
+export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem[] = defaultBar,
+  view = defaultView, save = saveView) {
   let timer: NodeJS.Timeout | undefined;
   const icons = footerIcons(ui);
-  const panel = overview(ui, manager);
+  const panel = overview(ui, manager, view, save);
   function paint() {
     const { completed, failed, lastFinished } = manager;
     let running = 0, queued = 0, warnings = 0;
@@ -100,6 +103,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
   paint();
   return {
     paint,
+    setView: panel.setView,
     setBar(items: BarItem[] = defaultBar) {
       layout = items;
       paint();
