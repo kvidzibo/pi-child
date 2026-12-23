@@ -203,7 +203,37 @@ test("an open overview tracks running children as queued work starts", async t =
   next.resolve();
   await manager.collect(true);
   assert.deepEqual(overview(), []);
-  assert.notEqual(click(`#${next.id} 0:01`)?.handled, true, "finished timer is inert");
+  const finalTimer = `#${next.id} 0:01`;
+  assert.equal(click(finalTimer, 3, "press")?.handled, true);
+  assert.deepEqual(overview(), []);
+  assert.equal(click(finalTimer, 3)?.handled, true);
+  const history = overview().join("\n");
+  assert.match(history, /Finished children  4/);
+  assert.match(history, /already done\s+0:00/);
+  assert.match(history, /already failed\s+0:00/);
+  assert.match(history, /working now\s+0:02/);
+  assert.match(history, /waiting next\s+0:01/);
+  advance(10_000);
+  assert.equal(overview().join("\n"), history);
+  assert.equal(click(finalTimer)?.handled, true);
+  assert.deepEqual(overview(), []);
+});
+
+test("the single finished timer reopens after Escape and clears with the request", async t => {
+  const { manager, overview, submit, advance, click, input } = setup(t);
+  const child = submit("one child");
+  advance(3000);
+  child.resolve();
+  await manager.collect(true);
+  click("0:03");
+  assert.match(overview().join("\n"), /one child\s+0:03/);
+  assert.equal(input(escape), true);
+  assert.deepEqual(overview(), []);
+  click("0:03");
+  assert.match(overview().join("\n"), /one child/);
+  manager.newRequest();
+  assert.deepEqual(overview(), []);
+  assert.equal(input(escape), false);
 });
 
 test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {
