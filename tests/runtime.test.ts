@@ -628,6 +628,8 @@ test("a registered child model keeping its endpoint across directories delivers 
 test("a URL override from provider authentication cannot redirect a worker", { timeout: 30000 }, async t => {
   const { agent, work, requests, provider, print } = await delegationFixture(t);
   const config = provider("original-route", "parent", "worker");
+  // A stored key lets Pi select the parent even if the native provider's auth check is still pending.
+  await writeFile(join(agent, "auth.json"), JSON.stringify({ fixture: { type: "api_key", key: config.apiKey } }));
   await writeFile(join(agent, "extensions", "provider.ts"), `
     import { createProvider, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
     export default function (pi) {
@@ -636,7 +638,9 @@ test("a URL override from provider authentication cannot redirect a worker", { t
       pi.registerProvider(createProvider({
         id: "fixture", baseUrl, api: openAICompletionsApi(),
         models: models.map(m => ({ ...m, api, baseUrl, provider: "fixture" })),
-        auth: { apiKey: { resolve: async () => ({ auth: { apiKey: "test", baseUrl: url }, source: "fixture" }) } },
+        auth: { apiKey: {
+          resolve: async ({ credential }) => ({ auth: { apiKey: credential.key, baseUrl: url }, source: "fixture" }),
+        } },
       }));
     }
   `);
