@@ -25,7 +25,7 @@ function setup(t: TestContext) {
   };
 }
 
-test("the footer shows live runtime, freezes on completion and clears on reset or disable", async t => {
+test("the footer shows live runtime, freezes on completion and survives new requests until disabled", async t => {
   const { manager, bar, status, advance } = setup(t);
   assert.equal(status(), "∴");
   const gate = Promise.withResolvers<void>();
@@ -40,7 +40,14 @@ test("the footer shows live runtime, freezes on completion and clears on reset o
   advance(5000);
   assert.match(status()!, /^∴\s+✔ 1\s+1:03$/);
   manager.newRequest();
-  assert.equal(status(), "∴");
+  assert.match(status()!, /^∴\s+✔ 1\s+1:03$/);
+  manager.submit("second", undefined, async () => { throw new Error("failed"); });
+  assert.match(status()!, /1\/2\s+✔ 1\s+#2 0:00$/);
+  advance(2000);
+  await manager.collect(true);
+  manager.newRequest();
+  manager.newRequest();
+  assert.match(status()!, /^∴\s+✔ 1\s+✘ 1\s+#2 0:02$/);
   bar.clear();
   assert.equal(status(), undefined);
 });

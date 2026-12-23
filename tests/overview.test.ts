@@ -234,6 +234,8 @@ test("the single finished timer reopens after Escape and clears with the request
   manager.newRequest();
   assert.deepEqual(overview(), []);
   assert.equal(input(escape), false);
+  click("0:03");
+  assert.match(overview().join("\n"), /one child/);
 });
 
 test("Escape stays with dialogs and editor autocomplete while the overview is open", t => {
