@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import piChild from "../index.ts";
+import { Manager } from "../src/manager.ts";
+
+test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-child-budget-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const [key, value] of Object.entries({ PI_CODING_AGENT_DIR: dir, PI_CHILD_ENABLED: "1", PI_SUBAGENT_DEPTH: "0" })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  await writeFile(join(dir, "pi-child.json"), JSON.stringify({ model: "fixture/model", thinking: "off", launches: 1 }));
+  await writeFile(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
+    api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", apiKey: "test", models: [{ id: "model" }],
+  } } }));
+  const resets = t.mock.method(Manager.prototype, "newRequest");
+  let automation!: ExtensionAPI;
+  let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
+  const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
+  const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
+    piChild,
+    pi => {
+      automation = pi;
+      pi.on("input", event => {
+        if (event.source !== "extension" && event.text === "original") return { action: "transform", text: "rewritten" };
+        if (event.source === "extension" && event.text === "alias") return { action: "transform", text: "original" };
+      });
+      pi.on("before_agent_start", async () => {
+        if (!gate) return;
+        const { started, resume } = gate;
+        gate = undefined;
+        started.resolve();
+        await resume.promise;
+      });
+    },
+  ] });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
+    sessionManager: SessionManager.inMemory(dir), noTools: "builtin" });
+  t.after(() => session.dispose());
+  const errors: string[] = [];
+  await session.bindExtensions({ onError: error => errors.push(error.error) });
+  assert.ok(session.getActiveToolNames().includes("pi_child"));
+  session.agent.streamFunction = model => {
+    const stream = createAssistantMessageEventStream();
+    const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+    const message: AssistantMessage = {
+      role: "assistant", content: [{ type: "text", text: "done" }], api: model.api, provider: model.provider,
+      model: model.id, timestamp: Date.now(), stopReason: "stop",
+      usage: { ...counts, totalTokens: 0, cost: counts },
+    };
+    stream.push({ type: "done", reason: "stop", message });
+    return stream;
+  };
+
+  const deliveries: [string, number][] = [];
+  session.subscribe(event => {
+    if (event.type !== "message_start" || event.message.role !== "user") return;
+    const { content } = event.message;
+    const text = typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text : "").join("");
+    deliveries.push([text, resets.mock.callCount()]);
+  });
+  async function enqueueAutomation(input: string, queuedText: string, deliverAs: "steer" | "followUp" = "followUp") {
+    const queued = Promise.withResolvers<void>();
+    const unsubscribe = session.subscribe(event => {
+      if (event.type === "queue_update" && (deliverAs === "steer" ? event.steering : event.followUp).includes(queuedText)) {
+        queued.resolve();
+      }
+    });
+    try {
+      automation.sendUserMessage(input, { deliverAs });
+      await queued.promise;
+    } finally {
+      unsubscribe();
+    }
+  }
+  async function run(whileStarting: () => Promise<void>) {
+    deliveries.length = 0;
+    resets.mock.resetCalls();
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    gate = { started, resume };
+    const completion = session.prompt("start", { source: "rpc" });
+    await Promise.race([started.promise, completion]);
+    assert.equal(gate, undefined, "the prompt must enter before_agent_start");
+    try {
+      await whileStarting();
+    } finally {
+      resume.resolve();
+      await completion;
+    }
+    assert.deepEqual(errors, []);
+  }
+
+  for (const input of ["original", "alias"]) {
+    await run(async () => {
+      assert.equal(await session.followUp("original", undefined, { source: "rpc" }), "queued");
+      await enqueueAutomation(input, "original");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["rewritten", 1], ["original", 1]]);
+  }
+  for (const input of ["original", "alias"]) {
+    await run(async () => {
+      assert.equal(await session.followUp("original"), "queued");
+      await enqueueAutomation(input, "original", "steer");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["original", 1], ["rewritten", 1]]);
+  }
+
+  await run(async () => {
+    await enqueueAutomation("alias", "original");
+    assert.equal(await session.followUp("genuine follow-up"), "queued");
+    assert.equal(await session.steer("genuine steer"), "queued");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["genuine steer", 2], ["original", 2], ["genuine follow-up", 3]]);
+
+  await run(async () => {
+    assert.equal(await session.followUp("start"), "queued");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["start", 2]]);
+
+  await session.prompt("original");
+  assert.deepEqual(deliveries.at(-1), ["rewritten", 3]);
+});

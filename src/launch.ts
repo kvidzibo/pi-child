@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
+import { resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, parseArgs } from "@earendil-works/pi-coding-agent";
 import type { Configured } from "./config.ts";
+import { spawnTask, waitForTask } from "./process.ts";
 
 const reserved = new Set([
   "--model", "--models", "--provider", "--thinking", "--agent-dir", "--session", "--session-id", "--session-dir",
@@ -38,7 +39,7 @@ function parsePlan(stdout: string) {
     /^(PI_CHILD_|PI_SUBAGENT_DEPTH$|PI_CODING_AGENT_DIR$|PI_PACKAGE_DIR$)/i.test(key) || !string(value))) {
     throw new Error("Invalid or reserved launch environment.");
   }
-  return { args, env: env as Record<string, string>, filtered: !!parsed.noExtensions };
+  return { args, env: env as Record<string, string> };
 }
 
 // Startup opt-in belongs to the parent. Only the launch command can assign
@@ -48,29 +49,45 @@ export function workerEnvironment() {
   for (const key of Object.keys(env)) {
     if (/^PI_(CHILD_ENABLED|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
   }
-  return env;
+  return { ...env, PI_CODING_AGENT_DIR: resolve(getAgentDir()) };
 }
 
-export async function launchOptions(config: Configured, cwd: string, signal: AbortSignal) {
-  if (!config.launchArgsCommand) return { args: [], env: {}, filtered: false };
+export async function launchOptions(config: Configured, cwd: string, signal: AbortSignal, env = workerEnvironment()) {
+  if (!config.launchArgsCommand) return { args: [], env: {} };
   const [file, ...args] = config.launchArgsCommand;
   signal.throwIfAborted();
-  const output = await new Promise<string>((resolve, reject) => {
-    const command = execFile(file, args, {
-      cwd, signal, timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 256 * 1024,
-      env: { ...workerEnvironment(), PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
-        PI_CODING_AGENT_DIR: getAgentDir(), PI_PACKAGE_DIR: getPackageDir() },
-    }, (error, stdout, stderr) => {
-      if (signal.aborted) return reject(signal.reason);
-      if (!error) return resolve(stdout);
-      const detail = stripVTControlCharacters(stderr).trim().slice(-2048);
-      let reason = error.code || error.signal || file;
-      if (error.killed && error.signal === "SIGKILL") reason = "timed out after 15 seconds";
-      else if (error.code === "ENOENT") reason = "executable or working directory not found";
-      else if (typeof error.code === "number") reason = "exit code " + error.code;
-      reject(new Error("Launch command failed (" + reason + ")" + (detail ? ": " + detail : "")));
-    });
-    command.stdin?.end();
+  const child = spawnTask(file, args, {
+    cwd,
+    env: { ...env, PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
+      PI_PACKAGE_DIR: getPackageDir() },
   });
-  return parsePlan(output);
+  const failure = new AbortController();
+  const timeout = setTimeout(() => failure.abort("timed out after 15 seconds"), 15_000);
+  const maxBuffer = 256 * 1024;
+  function capture(stream: "stdout" | "stderr") {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    child[stream].on("data", (chunk: Buffer) => {
+      const kept = chunk.subarray(0, maxBuffer - bytes);
+      if (kept.length) chunks.push(kept);
+      bytes += kept.length;
+      if (kept.length < chunk.length) failure.abort(stream + " maxBuffer length exceeded");
+    });
+    return () => Buffer.concat(chunks, bytes).toString("utf8");
+  }
+  const stdout = capture("stdout"), stderr = capture("stderr");
+  const failed = (reason: string) => {
+    const detail = stripVTControlCharacters(stderr()).trim().slice(-2048);
+    return new Error("Launch command failed (" + reason + ")" + (detail ? ": " + detail : ""));
+  };
+  const done = waitForTask(child, AbortSignal.any([signal, failure.signal]));
+  child.stdin.on("error", () => {});
+  child.stdin.end();
+  const { code, termination } = await done.catch((error: NodeJS.ErrnoException) => {
+    signal.throwIfAborted();
+    if (failure.signal.aborted) throw failed(failure.signal.reason);
+    throw failed(error.code === "ENOENT" ? "executable or working directory not found" : error.code || file);
+  }).finally(() => clearTimeout(timeout));
+  if (code !== 0) throw failed(termination ?? "exit code " + code);
+  return parsePlan(stdout());
 }

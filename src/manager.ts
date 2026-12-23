@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { Settings } from "./config.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
@@ -56,18 +57,26 @@ export class Manager<T = unknown> {
   }
 
   async collect(wait: boolean, signal?: AbortSignal) {
+    if (signal?.aborted) return [];
     const selected = this.tasks.filter(task => task.result &&
       (wait || task.state === "completed" || task.state === "failed"));
-    const results = await Promise.all(selected.map(task => task.result!));
-    // An interrupted wait must not swallow results. Claim completed tasks
-    // synchronously so concurrent waits cannot deliver them twice.
-    if (signal?.aborted) return [];
-    return results.filter((_, index) => {
-      const task = selected[index];
-      if (!task.result) return false;
-      delete task.result;
-      return true;
-    });
+    const completed = Promise.all(selected.map(task => task.result!));
+    const interrupted = signal && Promise.withResolvers<undefined>();
+    const listener = signal && interrupted && addAbortListener(signal, () => interrupted.resolve(undefined));
+    try {
+      const results = await (interrupted ? Promise.race([completed, interrupted.promise]) : completed);
+      // Abort only this collection. Check again before claiming synchronously
+      // so an interrupted wait cannot swallow results or deliver them twice.
+      if (!results || signal?.aborted) return [];
+      return results.filter((_, index) => {
+        const task = selected[index];
+        if (!task.result) return false;
+        delete task.result;
+        return true;
+      });
+    } finally {
+      listener?.[Symbol.dispose]();
+    }
   }
 
   private drain() {

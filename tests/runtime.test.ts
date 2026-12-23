@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -18,6 +18,20 @@ function sessionResults(request: any, role: "user" | "tool") {
   return request.messages.filter((m: any) => m.role === role).flatMap((m: any) =>
     [...messageText(m.content).matchAll(/Child session ID: ([^\r\n]+)\r?\nSession file: ([^\r\n]+)/g)]
       .map(([, sessionId, sessionFile]) => ({ sessionId, sessionFile })));
+}
+
+const cli = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
+
+function complete(res: ServerResponse, model: string, answer: string, calls: object[]) {
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  function send(delta: object, finish_reason: string | null = null) {
+    const chunk = { id: "test", model, object: "chat.completion.chunk", created: 123,
+      choices: [{ index: 0, delta, finish_reason }] };
+    res.write("data: " + JSON.stringify(chunk) + "\n\n");
+  }
+  send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: answer }) });
+  send({}, calls.length ? "tool_calls" : "stop");
+  res.end("data: [DONE]\n\n");
 }
 
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.
@@ -127,15 +141,7 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
         call("pi_child_wait", {});
       }
     }
-    res.writeHead(200, { "Content-Type": "text/event-stream" });
-    function send(delta: object, finish_reason: string | null = null) {
-      const chunk = { id: "test", model: request.model, object: "chat.completion.chunk", created: 123,
-        choices: [{ index: 0, delta, finish_reason }] };
-      res.write("data: " + JSON.stringify(chunk) + "\n\n");
-    }
-    send({ role: "assistant", ...(calls.length ? { tool_calls: calls } : { content: answer }) });
-    send({}, calls.length ? "tool_calls" : "stop");
-    res.end("data: [DONE]\n\n");
+    complete(res, request.model, answer, calls);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -149,7 +155,6 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
   await writeFile(join(agent, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "parent", defaultTools: ["+codemode"], retry: { enabled: false },
   }));
-  const cli = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
   const pi = spawn(process.execPath, [cli, "--mode", "rpc", "--no-session", "--session-id", "parent.test", "--no-approve"], {
     cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1",
       PI_CONTEXT_ROLE: "parent", PI_CONTEXT_FINGERPRINT: "parent-only" },
@@ -457,4 +462,109 @@ test("opt-in, background delegation, worker isolation, budget and session reset"
   const { stderr } = await print(["--pi-child", "-p", "unconfigured"]);
   assert.match(stderr, /Pi Child not enabled: .*\/pi-child/);
   assert.equal(exposed(requests.at(-1)), false);
+});
+
+async function delegationFixture(t: TestContext) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-child-delegation-")));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const parent = join(dir, "parent");
+  const work = join(dir, "work");
+  const agent = join(parent, "agent");
+  await mkdir(work);
+  await mkdir(join(agent, "extensions"), { recursive: true });
+  await symlink(fileURLToPath(new URL("../", import.meta.url)), join(agent, "extensions", "pi-child"), "junction");
+  const requests: { path: string | undefined; model: string; messages: any[] }[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { model, messages } = JSON.parse(body);
+    requests.push({ path: req.url, model, messages });
+    const calls = model === "parent" && messageText(messages.at(-1).content) === "delegate" ? [{
+      id: "call_child", index: 0, type: "function", function: {
+        name: "pi_child", arguments: JSON.stringify({ task: "run the check", cwd: work }),
+      },
+    }] : [];
+    complete(res, model, model + " answer", calls);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const { port } = address;
+  function provider(path: string, ...models: string[]) {
+    return { api: "openai-completions", baseUrl: `http://127.0.0.1:${port}/${path}`, apiKey: "test",
+      models: models.map(id => ({ id })) };
+  }
+  await writeFile(join(agent, "settings.json"), JSON.stringify({
+    defaultProvider: "fixture", defaultModel: "parent", retry: { enabled: false },
+  }));
+  function print(args: string[], cwd = parent, agentDir = agent) {
+    const result = promisify(execFile)(process.execPath, [cli, "--no-session", ...args], {
+      cwd, signal: t.signal, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" },
+    });
+    result.child.stdin?.end();
+    return result;
+  }
+  return { agent, parent, work, requests, provider, print };
+}
+
+test("A10: normal discovery must not fall back when the registered child provider is missing", { timeout: 30000 }, async t => {
+  const { agent, parent, work, requests, provider, print } = await delegationFixture(t);
+  const projectExtensions = join(parent, ".pi", "extensions");
+  await mkdir(projectExtensions, { recursive: true });
+  // Only the parent's project discovers this registration. The sibling work directory can still select fixture/worker.
+  const registered = provider("registered", "parent", "worker");
+  await writeFile(join(projectExtensions, "provider.ts"), `export default function (pi) {
+    pi.registerProvider("fixture", ${JSON.stringify({ ...registered, models: registered.models.map(({ id }) => ({
+      id, name: id, reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 8192,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    })) })});
+  }`);
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("fallback", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+
+  // A direct Pi run confirms the same-ID fallback really is usable in the child's cwd.
+  await print(["--no-approve", "--model", "fixture/worker", "-p", "check fallback"], work);
+  assert.deepEqual(requests.map(({ path, model }) => [path, model]), [["/fallback/chat/completions", "worker"]]);
+  const start = requests.length;
+  const { stderr } = await print(["--approve", "--pi-child", "-p", "delegate"]);
+  const delegation = requests.slice(start);
+  assert.deepEqual([delegation[0]?.path, delegation[0]?.model], ["/registered/chat/completions", "parent"], stderr);
+  assert.deepEqual(delegation.filter(({ path }) => path?.startsWith("/fallback/"))
+    .map(({ path, model }) => [path, model]), [], "the fallback endpoint must receive no delegated request");
+  assert.match(messageText(delegation.at(-1)?.messages.at(-1).content), /Child #\d+ failed:.*provider extension.*fixture/);
+});
+
+test("A4: a relative agent directory is resolved before the helper and child change cwd", { timeout: 30000 }, async t => {
+  const { agent, parent, work, requests, provider, print } = await delegationFixture(t);
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "extensions", "observe-worker.ts"), `
+    import { writeFileSync } from "node:fs";
+    export default function (pi) {
+      if (process.env.PI_SUBAGENT_DEPTH) pi.on("session_start", () => {
+        writeFileSync("worker.json", JSON.stringify({ cwd: process.cwd(), agent: process.env.PI_CODING_AGENT_DIR }));
+      });
+    }
+  `);
+  const helper = join(parent, "launch.cjs");
+  await writeFile(helper, `
+    require("node:fs").writeFileSync("helper.json", JSON.stringify({
+      cwd: process.cwd(), agent: process.env.PI_CODING_AGENT_DIR,
+    }));
+    console.log(JSON.stringify({ args: [] }));
+  `);
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({
+    model: "fixture/worker", thinking: "off", launchArgsCommand: [process.execPath, helper],
+  }));
+
+  const { stderr } = await print(["--no-approve", "--pi-child", "-p", "delegate"], parent, "./agent");
+  assert.equal(requests[0]?.model, "parent", stderr);
+  const result = messageText(requests.at(-1)?.messages.at(-1).content);
+  assert.deepEqual({
+    helper: JSON.parse(await readFile(join(work, "helper.json"), "utf8")),
+    workerRequests: requests.filter(r => r.model === "worker").length,
+  }, { helper: { cwd: work, agent }, workerRequests: 1 }, result);
+  assert.deepEqual(JSON.parse(await readFile(join(work, "worker.json"), "utf8")), { cwd: work, agent });
+  assert.match(result, /worker answer/);
 });

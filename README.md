@@ -56,7 +56,10 @@ PI_CHILD_ENABLED=1 pi
 For print mode, put `-p` between the flag and prompt: `pi --pi-child -p "Use a child to review the tests"`.
 If using a tool allowlist, include both `pi_child` and `pi_child_wait`.
 If the saved settings are missing or unusable, Pi warns and continues without
-Pi Child. You can still use `/pi-child` to configure or disable it.
+Pi Child. Open `/pi-child` to repair malformed JSON or an invalid launch
+command. In repair mode, edits stay in memory until you choose **Save repaired
+settings**. Esc leaves the original file untouched. Review the launch command
+before saving: an invalid command is cleared in the draft.
 Enabling is never saved: `/new`, `/resume`, forks and reloads start off.
 
 Until enabled, no child tool or delegation instructions are added to the model.
@@ -112,7 +115,7 @@ Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.
 Children still running when you steer remain tracked. For queued
 input Pi omits the source on delivery, so only a matching user submission resets
-the budget. A rewritten queued prompt may share the previous budget. Jobs queue
+the budget. Rewritten or ambiguous queued prompts may share the previous budget. Jobs queue
 in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
@@ -146,7 +149,8 @@ without a PATH entry, use `["node", "/absolute/path/to/pi-context/bin/pi-context
 
 Any trusted executable can implement the same contract. Pi Child runs the
 array directly (no shell). It supplies `PI_CHILD_MODEL` (provider/id), `PI_CHILD_THINKING`,
-`PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`. It does not send the task.
+`PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`. The command and worker receive the
+parent's absolute agent directory. The command does not receive the task.
 Parent `PI_*_ROLE` and `PI_*_FINGERPRINT` values are not inherited by the
 command or child. Set them explicitly in the command's output if needed.
 Use an absolute executable/script path or a trusted PATH, not project-relative
@@ -156,7 +160,9 @@ Print one JSON object on stdout, e.g.
 `{"args":["--no-extensions","-e","/absolute/worker.ts"],"env":{"ROLE":"reviewer"}}`.
 Supply either or both fields. Use string arguments and string environment
 values. The command can load code with your permissions. Keep the child's
-provider enabled. Model, thinking, session, output mode and guard settings
+provider enabled. If the parent uses a registered provider, the worker must
+also register it, even with normal discovery. A matching model in `models.json`
+alone is not enough. Model, thinking, session, output mode and guard settings
 belong to Pi Child. Do not supply prompts or @files. Diagnostics go to stderr.
 Invalid output, nonzero exit, cancellation, a 15-second timeout or output over
 256 KiB per stream stops the launch without falling back to normal discovery.

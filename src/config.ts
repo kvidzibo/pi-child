@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { BorderedLoader, getAgentDir, ModelSelectorComponent, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { available, refresh } from "./catalog.ts";
+import { cleanPrompt } from "./overview.ts";
 import { launchOptions } from "./launch.ts";
 
 export interface Settings {
@@ -34,11 +35,18 @@ function launchCommand(value: unknown): string[] | undefined {
   return value;
 }
 
-export async function loadSettings(): Promise<Settings> {
+export async function loadSettings(onInvalid?: () => void): Promise<Settings> {
   try {
     const raw = JSON.parse(await readFile(join(getAgentDir(), "pi-child.json"), "utf8"));
+    let launchArgsCommand;
+    try {
+      launchArgsCommand = launchCommand(raw?.launchArgsCommand);
+    } catch (error) {
+      if (!onInvalid) throw error;
+      onInvalid();
+    }
     return {
-      launchArgsCommand: launchCommand(raw?.launchArgsCommand),
+      launchArgsCommand,
       model: typeof raw?.model === "string" ? raw.model : undefined,
       thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
       concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
@@ -47,6 +55,10 @@ export async function loadSettings(): Promise<Settings> {
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...defaults };
+    if (onInvalid && error instanceof SyntaxError) {
+      onInvalid();
+      return { ...defaults };
+    }
     throw error;
   }
 }
@@ -136,7 +148,7 @@ async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: 
   }
   let draft = JSON.stringify(next.launchArgsCommand) ?? "";
   while (!signal.aborted) {
-    const value = await ui.editor('Launch command · Enter to test and save · JSON ["executable", …] · blank clears', draft);
+    const value = await ui.editor('Launch command · Enter to test · JSON ["executable", …] · blank clears', draft);
     if (value === undefined) return false;
     draft = value;
     try {
@@ -151,7 +163,8 @@ async function editLaunchCommand(ctx: ExtensionContext, next: Settings, signal: 
 }
 
 export async function menu(ctx: ExtensionContext, settings: Settings, enabled: boolean,
-  change: (next: Settings, enable: boolean) => void, activity: () => string[], signal = new AbortController().signal) {
+  change: (next: Settings, enable: boolean) => void, activity: () => { state: string; name: string }[],
+  signal = new AbortController().signal, repair = false) {
   const { ui } = ctx;
   const limits = [
     ["concurrency", "Max concurrent children"],
@@ -161,7 +174,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
   const launchField = 3 + limits.length;
   while (!signal.aborted) {
     const choices = [
-      enabled ? "Disable for this session" : "Enable for this session",
+      repair ? "Save repaired settings" : enabled ? "Disable for this session" : "Enable for this session",
       "Model                      " + (settings.model ?? "Not set"),
       "Thinking                   " + (settings.thinking ?? "Not set"),
       ...limits.map(([key, label]) => label.padEnd(27) + settings[key]),
@@ -173,6 +186,14 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
     if (!choice || signal.aborted) return;
     const field = choices.indexOf(choice);
     if (field === -1) return;
+    if (field === 0 && repair) {
+      await saveSettings(settings);
+      if (signal.aborted) return;
+      change(settings, false);
+      repair = false;
+      ui.notify("Pi Child settings saved.", "info");
+      continue;
+    }
     if (field === 0) {
       if (!enabled && !configured(ctx, settings)) {
         ui.notify("Select an available model and thinking level first.", "warning");
@@ -182,7 +203,8 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       return;
     }
     if (field === launchField + 1) {
-      const selected = await ui.select("Tasks this request", tasks);
+      const summaries = tasks.map(t => t.state + "  ·  " + cleanPrompt(t.name).replace(/\s+/g, " ").slice(0, 120));
+      const selected = await ui.select("Tasks this request", summaries);
       if (selected) ui.notify(selected, "info");
       continue;
     }
@@ -214,6 +236,10 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       next[key] = Number(value);
     }
     if (signal.aborted) return;
+    if (repair) {
+      settings = next;
+      continue;
+    }
     await saveSettings(next);
     if (signal.aborted) return;
     if (field === launchField && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");

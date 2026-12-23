@@ -6,6 +6,10 @@ import type { Manager } from "./manager.ts";
 export const timerMark = "\u2062";
 const key = "pi-child-overview";
 
+export function cleanPrompt(text: string) {
+  return stripTerminalSequences(text).replace(/\t/g, "    ").replace(/(?![\r\n])\p{Cc}/gu, "");
+}
+
 export function duration(ms: number) {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -80,7 +84,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
           const elapsed = duration(now - task.startedAt!);
           const available = width - label.length - elapsed.length - 2;
           // Preserve line breaks for wrapping, but never render terminal controls.
-          const prompt = stripTerminalSequences(task.name).replace(/\t/g, "    ").replace(/(?![\r\n])\p{Cc}/gu, "");
+          const prompt = cleanPrompt(task.name);
           if (available < 2) {
             return [row(id, elapsed), ...wrapTextWithAnsi(prompt, Math.max(2, width)).map(line => truncateToWidth(line, width))];
           }

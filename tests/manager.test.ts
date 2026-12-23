@@ -66,6 +66,57 @@ test("steering refreshes the budget without losing active work or repeating resu
   assert.equal(manager.outstanding, false);
 });
 
+test("aborting one wait returns before children finish and leaves results for other collectors", async () => {
+  const manager = new Manager({ concurrency: 2, launches: 2, timeoutMinutes: 10 }, () => {});
+  const gate = Promise.withResolvers<void>();
+  manager.submit("finished", undefined, async () => "done");
+  manager.submit("running", undefined, async signal => {
+    await gate.promise;
+    return signal.aborted;
+  });
+  await setImmediate();
+  assert.deepEqual(manager.tasks.map(t => t.state), ["completed", "running"]);
+
+  const abort = new AbortController();
+  const interrupted = manager.collect(true, abort.signal);
+  const uninterrupted = manager.collect(true);
+  abort.abort();
+  assert.deepEqual(await Promise.race([interrupted, setImmediate("still waiting")]), []);
+  assert.equal(manager.outstanding, true);
+
+  const later = manager.collect(true);
+  gate.resolve();
+  assert.deepEqual((await Promise.all([uninterrupted, later])).flat(), [
+    { taskId: 1, value: "done" }, { taskId: 2, value: false },
+  ]);
+  assert.equal(manager.outstanding, false);
+  assert.deepEqual(await manager.collect(true), []);
+});
+
+test("a pre-aborted wait returns without waiting for a running child", async () => {
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 10 }, () => {});
+  const gate = Promise.withResolvers<string>();
+  manager.submit("running", undefined, () => gate.promise);
+  assert.deepEqual(await Promise.race([
+    manager.collect(true, AbortSignal.abort()), setImmediate("still waiting"),
+  ]), []);
+  gate.resolve("done");
+  assert.deepEqual(await manager.collect(true), [{ taskId: 1, value: "done" }]);
+});
+
+test("aborting as a wait settles does not claim its completed results", async () => {
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 10 }, () => {});
+  manager.submit("finished", undefined, async () => "done");
+  await setImmediate();
+
+  const abort = new AbortController();
+  const interrupted = manager.collect(true, abort.signal);
+  queueMicrotask(() => abort.abort());
+  assert.deepEqual(await interrupted, []);
+  assert.deepEqual(await manager.collect(false), [{ taskId: 1, value: "done" }]);
+  assert.deepEqual(await manager.collect(true), []);
+});
+
 test("each child gets its submitted timeout only when execution starts", async t => {
   const timers: AbortController[] = [];
   const delays: number[] = [];

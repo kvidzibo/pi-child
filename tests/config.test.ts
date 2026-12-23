@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -30,6 +30,76 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
   }
 });
 
+test("invalid settings stay disabled until explicitly repaired", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  for (const original of ["{", '{"launchArgsCommand":[],"launches":4}']) {
+    await writeFile(file, original);
+    let open!: () => Promise<void>;
+    let startup!: () => Promise<void>;
+    const choices: (string | undefined)[] = [];
+    const ctx = {
+      hasUI: true,
+      ui: {
+        notify() {},
+        input: () => "7",
+        select(title: string, items: string[]) {
+          assert.match(title, /Off/);
+          const choice = choices.shift();
+          if (!choice) return;
+          const item = items.find(i => i.startsWith(choice));
+          assert.ok(item);
+          return item;
+        },
+      },
+    } as unknown as ExtensionCommandContext;
+    piChild({
+      registerFlag() {}, getFlag: () => true,
+      registerTool() { assert.fail("invalid settings must not enable tools"); },
+      on(name: string, fn: Function) {
+        if (name === "session_start") startup = () => fn({ reason: "startup" }, ctx);
+      },
+      registerCommand(_name: string, command: { handler: Function }) {
+        open = () => command.handler("", ctx);
+      },
+    } as unknown as ExtensionAPI);
+    await startup();
+    choices.push("Max concurrent");
+    await open();
+    assert.equal(await readFile(file, "utf8"), original);
+    choices.push("Max concurrent", "Save repaired");
+    await open();
+    assert.equal(choices.length, 0);
+    const saved = await loadSettings();
+    assert.equal(saved.concurrency, 7);
+    assert.equal(saved.launches, original === "{" ? defaults.launches : 4);
+    assert.equal(saved.launchArgsCommand, undefined);
+  }
+});
+
+test("task selector and notifications omit terminal controls", async () => {
+  const expected = "running  ·  red next";
+  let opened = false;
+  const messages: string[] = [];
+  const ctx = { ui: {
+    select(title: string, items: string[]) {
+      if (title === "Tasks this request") {
+        assert.deepEqual(items, [expected]);
+        return items[0];
+      }
+      if (!opened) {
+        opened = true;
+        return items.at(-1);
+      }
+    },
+    notify(text: string) { messages.push(text); },
+  } } as unknown as ExtensionContext;
+  await menu(ctx, defaults, true, () => assert.fail(), () => [
+    { state: "running", name: "\x1b[31mred\x1b[0m\n\t\x07next\x7f" },
+  ]);
+  assert.deepEqual(messages, [expected]);
+});
+
 test("launch command keeps invalid drafts for correction and cancels without saving", async () => {
   const launchArgsCommand = ["pi-context", "launch", "--role", "pi-child"];
   const drafts = [JSON.stringify(launchArgsCommand), "bad json", "null", "[]", '[" "]', '["node", 1]', '["x\\u0000"]'];
@@ -51,7 +121,7 @@ test("launch command keeps invalid drafts for correction and cancels without sav
     },
   } as unknown as ExtensionContext;
   await menu(ctx, { ...defaults, model: "fixture/worker", thinking: "high", launchArgsCommand }, true,
-    () => assert.fail("unexpected save"), () => ["task"]);
+    () => assert.fail("unexpected save"), () => [{ state: "running", name: "task" }]);
   assert.equal(drafts.length, 0);
   assert.equal(warnings, 6);
 });

@@ -1,0 +1,85 @@
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { join } from "node:path";
+
+const windows = process.platform === "win32";
+const drainMs = 1000;
+
+export function spawnTask(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+  // Keep the group addressable even if the direct child exits before its descendants.
+  return spawn(file, args, { ...options, detached: !windows, windowsHide: true });
+}
+
+export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal, graceMs = 0) {
+  return new Promise<{ code: number | null; termination: NodeJS.Signals | null }>((resolve, reject) => {
+    let exited = false, stopping = false, settled = false;
+    let drain: NodeJS.Timeout | undefined, force: NodeJS.Timeout | undefined;
+
+    function finish(error?: Error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(drain);
+      clearTimeout(force);
+      signal.removeEventListener("abort", stop);
+      child.removeListener("exit", onExit);
+      child.removeListener("close", onClose);
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+      if (signal.aborted) reject(signal.reason);
+      else if (error) reject(error);
+      else resolve({ code: child.exitCode, termination: child.signalCode });
+    }
+
+    function killGroup(termination: NodeJS.Signals) {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, termination); }
+      catch { if (!exited) child.kill(termination); }
+    }
+
+    function forceStop() {
+      if (settled) return;
+      if (!windows) killGroup("SIGKILL");
+      else if (!exited) child.kill("SIGKILL");
+      finish();
+    }
+
+    function stop() {
+      if (stopping || settled) return;
+      stopping = true;
+      if (windows && child.pid && !exited) {
+        // taskkill can walk the tree only while the root PID still exists.
+        const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+        force = setTimeout(forceStop, drainMs);
+        execFile(taskkill, ["/F", "/T", "/PID", String(child.pid)], { timeout: drainMs, windowsHide: true }, forceStop);
+      } else if (!windows && !exited && graceMs) {
+        // Pi handles TERM to clean up shell jobs that it put in separate groups.
+        killGroup("SIGTERM");
+        force = setTimeout(forceStop, graceMs);
+      } else {
+        forceStop();
+      }
+    }
+
+    function onExit() {
+      exited = true;
+      if (stopping) {
+        // Pi's grace period is over; don't wait for EOF or interrupt taskkill.
+        if (!windows) forceStop();
+      } else {
+        // Use a hard deadline, not an idle timer: a descendant may keep writing.
+        drain = setTimeout(forceStop, drainMs);
+      }
+    }
+
+    function onClose() {
+      if (!stopping) finish();
+    }
+
+    child.once("error", finish);
+    child.once("exit", onExit);
+    child.once("close", onClose);
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+  });
+}
