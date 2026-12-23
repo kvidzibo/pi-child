@@ -1,5 +1,6 @@
 import { addAbortListener } from "node:events";
 import type { Settings } from "./config.ts";
+import { validCost, type ChildUsage, type Price } from "./usage.ts";
 import { defaultStalls } from "./stall-settings.ts";
 import { StallMonitor, type Activity } from "./stalls.ts";
 
@@ -11,8 +12,8 @@ export interface ChildControls {
   wrapUp: AbortSignal;
   toolStarted(): void;
 }
-type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void,
-  recordContext: (usage: unknown) => void, monitor: StallMonitor | undefined, controls: ChildControls) => Promise<T>;
+type Run<T> = (signal: AbortSignal, recordUsage: (usage: Promise<ChildUsage>) => void,
+  recordContext: (usage: unknown, price?: Price) => void, monitor: StallMonitor | undefined, controls: ChildControls) => Promise<T>;
 
 type ChildContext = { tokens: number; contextWindow: number };
 
@@ -24,13 +25,12 @@ function readContext(data: unknown) {
   return { tokens: usage.tokens, contextWindow: usage.contextWindow };
 }
 
-interface Task<T> {
+interface Task<T> extends ChildUsage {
   taskId: number;
   name: string;
   state: State;
   startedAt?: number;
   finishedAt?: number;
-  tokens?: number;
   context?: ChildContext;
   toolCalls?: number;
   wrapRequested?: boolean;
@@ -88,9 +88,10 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, context, toolCalls, wrapRequested, killed }) => ({
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, cost, partial, context, toolCalls, wrapRequested, killed }) => ({
         taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
         ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
+        ...(cost !== undefined && { cost }), ...(partial && { partial }),
         ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
       })),
     };
@@ -104,10 +105,11 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, name, state, elapsed, tokens, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
+      for (const { taskId, name, state, elapsed, tokens, cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
+          cost: validCost(cost) ? cost : undefined, partial: partial === true,
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
           context: readContext(context),
           toolCalls: toolCalls !== undefined && Number.isSafeInteger(toolCalls) && toolCalls >= 0 ? toolCalls : undefined,
@@ -279,12 +281,18 @@ export class Manager<T = unknown> {
         cleanup = addAbortListener(execution, () => task.monitor?.stop());
       }
       const value = await run(execution, usage => {
-        task.accounting = usage.then(tokens => {
+        task.accounting = usage.then(({ tokens, cost, partial }) => {
           task.tokens = tokens;
+          task.cost = cost;
+          task.partial = partial;
           this.update();
         }).catch(() => {});
-      }, usage => {
+      }, (usage, price) => {
         task.context = readContext(usage);
+        if (price) {
+          task.cost = price.cost;
+          task.partial = price.partial;
+        }
         this.update();
       }, task.monitor, {
         commandTimeout: stalls.commandTimeout,

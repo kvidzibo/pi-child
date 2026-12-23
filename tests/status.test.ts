@@ -28,6 +28,63 @@ function setup(t: TestContext, fg = (_color: string, s: string) => s) {
   };
 }
 
+test("live costs replace estimates and accumulate across requests, failures and branch restores", async t => {
+  const { manager, bar, status } = setup(t);
+  const finish = Promise.withResolvers<void>();
+  manager.submit("one", undefined, async (_, record, report) => {
+    report(undefined, { cost: 0.7 });
+    report(undefined, { cost: 1.2836 });
+    await finish.promise;
+    record(Promise.resolve({ cost: 1.2836 }));
+  });
+  await Promise.resolve();
+  assert.match(status()!, /^∴ Σ 1 · ≈\$1\.284\s+0:00/);
+  finish.resolve();
+  await manager.collect(true);
+  const first = await manager.snapshot();
+  manager.newRequest();
+  assert.match(status()!, /Σ 1 · ≈\$1\.284/);
+  manager.submit("two", undefined, async (_, record) => {
+    record(Promise.resolve({ cost: 0.3886 }));
+    throw new Error("failure after usage");
+  });
+  await manager.collect(true);
+  const second = await manager.snapshot(1);
+  assert.match(status()!, /Σ 2 · ≈\$1\.672\s+#2/);
+  manager.restore(second, [first, first]);
+  bar.paint();
+  assert.match(status()!, /Σ 2 · ≈\$1\.672\s+#2/);
+  bar.setBar([{ id: "cost", format: "long" }]);
+  assert.equal(status(), "≈$1.672 cost");
+  manager.restore(first);
+  bar.paint();
+  assert.equal(status(), "≈$1.284 cost");
+  manager.restore(undefined);
+  bar.paint();
+  assert.equal(status(), undefined);
+});
+
+test("partial prices, legacy data, queued cancellations and zero are distinct", t => {
+  const { manager, bar, status } = setup(t);
+  const done = { taskId: 1, state: "completed", elapsed: 20, name: "test" };
+  function restore(cost: unknown, elapsed: number | null, partial = false) {
+    manager.restore({ completed: 1, failed: 1, lastId: 1, tasks: [
+      { ...done, cost: 0, partial }, { ...done, taskId: 2, state: "failed", elapsed, cost },
+    ] });
+    bar.paint();
+  }
+  restore(undefined, null);
+  assert.match(status()!, /Σ 2 · ≈\$0\.000\s+#1/);
+  for (const bad of [undefined, "3", NaN, -1, Infinity]) {
+    restore(bad, 1);
+    assert.match(status()!, /Σ 2 · ≈\$0\.000 partial/);
+  }
+  restore(1.342, 1, true);
+  assert.match(status()!, /Σ 2 · ≈\$1\.342 partial/);
+  bar.setBar(defaultBar.map(item => item.id === "cost" ? { ...item, format: "off" } : item));
+  assert.doesNotMatch(status()!, /≈|\$|partial|·/);
+});
+
 test("the footer shows live runtime, freezes on completion and survives new requests until disabled", async t => {
   const { manager, bar, status, advance } = setup(t);
   assert.equal(status(), undefined);

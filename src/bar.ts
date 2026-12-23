@@ -1,6 +1,7 @@
 export const barLabels = {
   indicator: "Indicator",
   total: "Total",
+  cost: "Cost",
   taskId: "Task ID",
   elapsed: "Elapsed time",
   running: "Running",
@@ -20,12 +21,14 @@ export function readBar(value: unknown): BarItem[] | undefined {
     if (!remaining.delete(item?.id) || !["off", "short", "long"].includes(item.format)) return;
     items.push({ id: item.id, format: item.format });
   }
-  // Older layouts had no total. Follow the indicator, including when hidden.
-  if (remaining.size === 1 && remaining.has("total")) {
-    const index = items.findIndex(item => item.id === "indicator");
-    items.splice(index + 1, 0, { id: "total", format: items[index].format });
-  } else if (remaining.size) return;
-  return items;
+  // Migrate in order so older layouts inherit hidden formats through both additions.
+  for (const [id, after] of [["total", "indicator"], ["cost", "total"]] as const) {
+    if (!remaining.delete(id)) continue;
+    const index = items.findIndex(item => item.id === after);
+    if (index < 0) return;
+    items.splice(index + 1, 0, { id, format: items[index].format });
+  }
+  if (!remaining.size) return items;
 }
 
 export function formatItem({ id, format }: BarItem, value: string): string {
@@ -39,7 +42,7 @@ export function formatItem({ id, format }: BarItem, value: string): string {
   }
 }
 
-const samples = { indicator: "∴", total: "Σ 7", taskId: "#4", elapsed: "1:11", running: "▪▪▪", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1" };
+const samples = { indicator: "∴", total: "Σ 7", cost: "≈$1.284", taskId: "#4", elapsed: "1:11", running: "▪▪▪", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1" };
 
 export function example(id: BarId, format: BarItem["format"]) {
   const value = id === "running" && format === "long" ? "▪▪▪ 3/3" : samples[id];

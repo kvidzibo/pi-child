@@ -100,9 +100,21 @@ and command output. Successful results include the child session ID and absolute
 path alongside the answer.
 
 The footer stays hidden until the first child starts. For example,
-`∴ Σ 8  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
+`∴ Σ 8 · ≈$1.284  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
 session branch: three running at a limit of three, one queued, three completed
 and one failed or cancelled. Zero counts are hidden.
+
+**Cost** (`≈$1.284`) is the estimated USD total for all children on this
+branch across requests, separate from Pi’s parent cost. It updates after
+worker turns and includes recorded usage from retries, failures and
+cancellations. Queued children don’t add cost. Pi uses provider totals when
+available and model rates otherwise. This is not an invoice: subscriptions
+and models configured with zero rates may not reflect actual charges.
+
+The amount stays hidden until a price is available. **partial** marks a
+known subtotal when some prices are missing, including on older sessions.
+In a tight footer the gaps shrink and the dot disappears before Pi clips
+the right edge.
 
 In **Running → Short**, `▪▪▪▫▫▫` means three of six slots are occupied. Each
 square represents one slot up to a limit of 12. For larger limits, 12 squares
@@ -116,12 +128,12 @@ theme’s accent while running, then switch to the success or error colour for
 the last child to finish. The total (Σ) stays neutral, regardless of that
 child’s outcome. Completed and failed counts accumulate across
 messages. After a run with children settles, Pi Child saves the totals,
-finished prompts, runtimes, token counts and final context readings in the
+finished prompts, runtimes, costs, token counts and final context readings in the
 parent session, outside the model’s context. `/reload` and `/resume` restore
 the current branch’s statistics and continue task numbering. `/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
-task ID, elapsed time and each count. Select a row with ↑/↓ and use ←/→ to
+task ID, elapsed time, cost and each count. Select a row with ↑/↓ and use ←/→ to
 choose **Off**, **Short** (the default) or **Long** (with a label). For example,
 **Total** can appear as `Σ 8` or `Σ 8 total`. Use Alt+↑/↓ to move a row. The list
 runs from left to right in the footer; hidden rows keep their place.

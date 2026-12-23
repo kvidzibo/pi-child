@@ -111,7 +111,8 @@ function promptRows(text: string, mode: View["prompt"], expanded: boolean, width
 }
 
 export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
-  save: (base: View, next: View, signal: AbortSignal) => Promise<boolean>) {
+  save: (base: View, next: View, signal: AbortSignal) => Promise<boolean>,
+  fitStatus: (width: number, builtin: FooterComponent) => void) {
   let close: (() => void) | undefined;
   ui.setWidget(key, tui => {
     let open = false;
@@ -364,6 +365,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
         if (hit) return { handled: true };
       },
       render(width) {
+        if (width > 0 && bottom.children[0] instanceof FooterComponent) fitStatus(width, bottom.children[0]);
         if (!open || width < 1) return [];
         const { theme } = ui;
         const finished = running.find(outcome);

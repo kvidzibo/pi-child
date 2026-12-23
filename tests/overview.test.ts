@@ -436,11 +436,34 @@ test("prompts, close hint and task dividers share a reading column capped at 140
   }
 });
 
+test("cost remains clickable and compacts around other footer statuses on resize", async t => {
+  const { manager, click, overview, bottom, statuses } = setup(t);
+  manager.submit("estimate", undefined, async (_, record) => {
+    record(Promise.resolve({ cost: 1.284 }));
+  });
+  await manager.collect(true);
+  const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
+  const full = line(120);
+  assert.match(full, /Σ 1 · ≈\$1\.284/);
+  const columns = visibleWidth(full) - 4;
+  overview(columns);
+  assert.match(line(columns), /Σ 1 ≈\$1\.284 0:00 ✔ 1/);
+  assert.ok(line(columns).endsWith(after));
+  click("$1.284", 5, "click", columns);
+  assert.match(overview(columns).join(" "), /estimate/);
+  click("$1.284", 0, "click", columns);
+  overview(columns - 12);
+  assert.doesNotMatch(line(columns - 12), /\$/, "never display a truncated price");
+  statuses.set("pi-context", before.repeat(3));
+  assert.deepEqual(overview(120), []);
+  assert.match(line(120), /Σ 1 · ≈\$1\.284/);
+});
+
 test("inline stats align running and completed times without dangling separators", async t => {
   const { manager, advance, submit, click, overview } = setup(t);
   manager.submit("done", undefined, async (_, record) => {
     advance(31_000);
-    record(Promise.resolve(53183));
+    record(Promise.resolve({ tokens: 53183 }));
   });
   await manager.collect(true);
   submit("active");
@@ -459,7 +482,7 @@ test("live context resets after compaction and survives completion and restore b
   manager.submit("live", undefined, async (_, record, report) => {
     running.resolve(report);
     await finish.promise;
-    record(Promise.resolve(53183));
+    record(Promise.resolve({ tokens: 53183 }));
   });
   const report = await running.promise;
   click("0:00");
@@ -569,11 +592,11 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   tui.terminal.rows = 50;
   manager.submit("Check the session restore logic", undefined, async (_, record) => {
     advance(83_000);
-    record(Promise.resolve(8412));
+    record(Promise.resolve({ tokens: 8412 }));
   });
   manager.submit("Trace a child runner timeout", undefined, async (_, record) => {
     advance(601_000);
-    record(Promise.resolve(18760));
+    record(Promise.resolve({ tokens: 18760 }));
     throw new Error("failed after a turn");
   });
   await manager.collect(true);

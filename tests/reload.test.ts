@@ -77,7 +77,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
         assert.ok(manager, "expected a child manager for the user prompt");
         start = { manager, totals: [manager.completed, manager.failed], lastId: manager.lastFinished?.taskId,
           ids: outcomes.map((outcome, index) => manager.submit(`task ${index + 1}`, undefined, async (signal, record) => {
-            if (usage) record(usage);
+            if (usage) record(usage.then(tokens => ({ tokens, cost: tokens / 10000 })));
             if (outcome === "running") {
               return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
             }
@@ -165,6 +165,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await fresh.navigateTree(latest.id);
   assert.equal(clean.manager.completed, 2);
   assert.equal(clean.manager.lastFinished?.tokens, 8412);
+  assert.equal(clean.manager.lastFinished?.cost, 0.8412);
 
   // An earlier settlement handler can also navigate before Pi Child starts saving.
   let origin!: string;
@@ -185,4 +186,5 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await fresh.navigateTree(origin);
   assert.deepEqual([clean.manager.completed, clean.manager.failed], [3, 1]);
   assert.equal(clean.manager.lastFinished?.tokens, 512);
+  assert.deepEqual(clean.manager.allTasks.map(task => task.cost), [undefined, 0.8412, 0.0936, 0.0512]);
 });

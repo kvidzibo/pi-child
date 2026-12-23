@@ -1,11 +1,12 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { duration, overview, statusMark } from "./overview.ts";
 import { defaultBar, formatItem, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
 import { saveView } from "./config.ts";
 import { defaultView } from "./view.ts";
 import type { Manager } from "./manager.ts";
+import { addPrice, type Price } from "./usage.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
 const key = "pi-workers";
@@ -27,7 +28,21 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
   view = defaultView, save = saveView) {
   let timer: NodeJS.Timeout | undefined;
   const icons = footerIcons(ui);
-  const panel = overview(ui, manager, view, save);
+  let space = Infinity;
+  let priced = false;
+  const panel = overview(ui, manager, view, save, (width, builtin) => {
+    if (!priced) return;
+    // Share Pi's one status line without replacing its footer or assuming a
+    // fixed width for adjacent extensions. Only repaint when our budget changes.
+    // Measure beyond the current right edge to include trailing neighbors too.
+    const [before, own, after] = builtin.render(width * 2)[2]?.split(statusMark) ?? [];
+    if (!own) return;
+    const available = width - visibleWidth(before) - visibleWidth(after ?? "");
+    if (space !== available) {
+      space = available;
+      paint();
+    }
+  });
   function paint() {
     const { completed, failed, lastFinished } = manager;
     let running = 0, queued = 0, warnings = 0;
@@ -62,6 +77,17 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (total) {
       values.indicator = icons.render(theme, taskColor, "∴");
       values.total = theme.fg("muted", "Σ") + " " + theme.fg("text", String(total));
+      const price: Price = { partial: manager.allTasks.length < total };
+      for (const task of manager.allTasks) {
+        // Queued (including cancelled in queue) and not-yet-reported turns
+        // have no recorded spend. Finished legacy rows may lack a price.
+        if (task.startedAt === undefined || (task.state === "running" && task.cost === undefined && !task.partial)) continue;
+        addPrice(price, task);
+      }
+      if (price.cost !== undefined) {
+        values.cost = theme.fg("muted", "≈") + theme.fg("text", "$" + price.cost.toFixed(3)) +
+          (price.partial ? theme.fg("warning", " partial") : "");
+      }
     }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
@@ -75,28 +101,46 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
 
-    let text = "";
-    let previous: BarId | undefined;
+    const parts: { id: BarId; text: string }[] = [];
     for (const item of layout) {
       if (item.format === "off") continue;
       const value = item.id === "running" && running
         ? capacity(theme, running, manager.limits.concurrency, item.format === "long")
         : values[item.id];
-      if (!value) continue;
-      // Group the total with the indicator and the ID with the timer. Pi collapses ASCII spaces.
-      const compact = (previous === "indicator" && (item.id === "total" || item.id === "taskId" || item.id === "elapsed")) ||
-        (previous === "taskId" && item.id === "elapsed");
-      if (previous) text += compact ? " " : "\u00a0\u00a0";
-      text += formatItem(item, value);
-      previous = item.id;
+      if (value) parts.push({ id: item.id, text: formatItem(item, value) });
     }
     // Lead with the affected ID even if the timer is hidden or Pi clips the right edge.
+    let warning = "";
     if (warned?.activity) {
       const { label, since } = warned.activity;
       const more = warnings > 1 ? ` +${warnings - 1}` : "";
-      const warning = `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}`;
-      text = theme.fg("warning", warning) + (text ? "\u00a0\u00a0" + text : "");
+      warning = theme.fg("warning", `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}`);
     }
+    priced = parts.some(part => part.id === "cost");
+    function join(tight: boolean) {
+      let text = warning;
+      let previous: BarId | undefined;
+      for (const part of parts) {
+        const { id } = part;
+        const compact = tight || (previous === "indicator" && (id === "total" || id === "taskId" || id === "elapsed")) ||
+          (previous === "taskId" && id === "elapsed");
+        // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
+        const gap = !text ? "" : compact ? " " : previous === "total" && id === "cost" ? theme.fg("muted", " · ") : "\u00a0\u00a0";
+        // Don't show half a dollar amount or clip its partial-pricing qualifier.
+        if (tight && id === "cost") {
+          const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
+          if (visibleWidth(text + gap + part.text) + reserve > space) {
+            if (!text && parts.length === 1) return "…";
+            continue;
+          }
+        }
+        text += gap + part.text;
+        previous = id;
+      }
+      return text;
+    }
+    let text = join(false);
+    if (priced && visibleWidth(text) > space) text = join(true);
     if (!text) panel.close();
     ui.setStatus(key, text ? statusMark + text + statusMark : undefined);
   }
