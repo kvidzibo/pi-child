@@ -3,7 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
-import { initTheme, ModelSelectorComponent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { initTheme, ModelSelectorComponent, type ExtensionAPI, type ExtensionCommandContext,
+  type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { configured, defaults, loadSettings, menu } from "../src/config.ts";
 
@@ -19,9 +21,11 @@ after(async () => {
   await rm(agent, { recursive: true, force: true });
 });
 
-test("missing, invalid and overflowing timeouts retain the ten-minute default", async () => {
+test("missing, invalid and overflowing timeouts retain the ten-minute default", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
   for (const timeoutMinutes of [undefined, 0, -1, 1.5, "5", 35_792]) {
-    await writeFile(join(agent, "pi-child.json"), JSON.stringify({ timeoutMinutes }));
+    await writeFile(file, JSON.stringify({ timeoutMinutes }));
     assert.equal((await loadSettings()).timeoutMinutes, 10);
   }
 });
@@ -31,6 +35,7 @@ test("launch command keeps invalid drafts for correction and cancels without sav
   const drafts = [JSON.stringify(launchArgsCommand), "bad json", "null", "[]", '[" "]', '["node", 1]', '["x\\u0000"]'];
   let warnings = 0;
   const ctx = {
+    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }] },
     ui: {
       select(_title: string, choices: string[]) {
         if (drafts.length) return choices.find(choice => choice.startsWith("Launch command"));
@@ -45,9 +50,65 @@ test("launch command keeps invalid drafts for correction and cancels without sav
       },
     },
   } as unknown as ExtensionContext;
-  await menu(ctx, { ...defaults, launchArgsCommand }, true, () => assert.fail("unexpected save"), () => ["task"]);
+  await menu(ctx, { ...defaults, model: "fixture/worker", thinking: "high", launchArgsCommand }, true,
+    () => assert.fail("unexpected save"), () => ["task"]);
   assert.equal(drafts.length, 0);
   assert.equal(warnings, 6);
+});
+
+test("launch tests block overlapping menus and Escape returns to the draft without saving", async () => {
+  initTheme("dark", false);
+  let open!: () => Promise<void>;
+  const pi: Pick<ExtensionAPI, "on" | "registerCommand"> = {
+    on() { return () => {}; },
+    registerCommand(_name, options) { open = () => options.handler("", ctx); },
+  };
+  piChild(pi as ExtensionAPI);
+  const command = JSON.stringify([process.execPath, "-e", 'setTimeout(() => console.log(\'{"args":[]}\'), 500)']);
+  const drafts: string[] = [];
+  const messages: string[] = [];
+  let edit = true;
+  const ctx = {
+    mode: "tui", hasUI: true, cwd: agent,
+    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }] },
+    ui: {
+      theme: { fg: (_color: string, text: string) => text },
+      notify(message: string) { messages.push(message); },
+      select(_title: string, choices: string[]) {
+        if (edit) {
+          edit = false;
+          return choices.find(choice => choice.startsWith("Launch command"));
+        }
+      },
+      editor(_title: string, draft: string) {
+        drafts.push(draft);
+        if (drafts.length === 1) return command;
+      },
+      async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) {
+        const result = Promise.withResolvers<unknown>();
+        const tui = { requestRender() {} } as Parameters<typeof factory>[0];
+        const loader = await factory(tui, ctx.ui.theme, undefined!, result.resolve);
+        try {
+          await open();
+          loader.handleInput!("\x1b");
+          return await result.promise;
+        } finally {
+          loader.dispose?.();
+        }
+      },
+    },
+  } as unknown as ExtensionCommandContext;
+
+  await open();
+  assert.match(messages.shift()!, /model and thinking/);
+  assert.deepEqual(drafts, []);
+  const saved = { ...defaults, model: "fixture/worker", thinking: "high", launchArgsCommand: ["old"] };
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify(saved));
+  edit = true;
+  await open();
+  assert.deepEqual(messages, ["Pi Child settings are already open."]);
+  assert.deepEqual(drafts, ['["old"]', command]);
+  assert.deepEqual(await loadSettings(), saved);
 });
 
 test("refresh includes empty built-ins and new configured providers, and reports batch timeouts", async () => {

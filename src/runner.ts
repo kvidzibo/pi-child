@@ -22,7 +22,10 @@ export async function runChild(ctx: ExtensionContext, config: Configured, task: 
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(parentId)) {
     throw new Error("Invalid parent session ID.");
   }
-  const plan = await launchOptions(config, cwd, signal);
+  const plan = await launchOptions(config, cwd, signal).catch(error => {
+    if (ctx.hasUI && !signal.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
+    throw error;
+  });
   signal.throwIfAborted();
   const provider = config.model.split("/")[0];
   const requiresProvider = plan.filtered && ctx.modelRegistry.getRegisteredProviderIds().includes(provider);
