@@ -86,8 +86,13 @@ export default function guard(pi: ExtensionAPI) {
       report("tool", event.toolCallId, toolLabel(event.toolName, event.args));
     });
     pi.on("tool_call", async () => {
-      if (retryMs && !await toolsAllowed.promise) {
-        return { block: true, terminate: true, reason: "Child startup was not acknowledged." };
+      if (retryMs) {
+        // A pending promise alone won't keep a print worker alive. Hold IPC
+        // only while a tool actually needs the parent's acknowledgement.
+        process.channel?.ref();
+        const allowed = await toolsAllowed.promise;
+        process.channel?.unref();
+        if (!allowed) return { block: true, terminate: true, reason: "Child startup was not acknowledged." };
       }
       if (retiring) return { block: true, terminate: true, reason: "Model response timed out." };
     });

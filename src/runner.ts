@@ -148,7 +148,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         const started = monitor.event(event);
         if (started && monitor.settings.retry && child.connected) {
           child.send("pi-child-started", error => {
-            if (error) controller.abort(new Error("Could not acknowledge child startup."));
+            // A no-tool answer may already be on stdout when the send fails.
+            // Release a waiting gate as blocked without discarding that answer.
+            if (error && child.connected) child.disconnect();
           });
         }
       } else if (message.type === "pi-child-context") {

@@ -691,7 +691,6 @@ test("a worker whose startup reports are lost cannot execute a tool before repla
         if (!retry) {
           // The guard is installed but the parent never sees the first turn.
           process.send = () => true;
-          setTimeout(() => {}, 15000);
         }
       });
     }
@@ -700,6 +699,35 @@ test("a worker whose startup reports are lost cannot execute a tool before repla
   assert.equal(workers, 2);
   assert.equal(await readFile(join(work, "attempts"), "utf8"), "xx");
   assert.ok(!(await readdir(work)).includes("unexpected"));
+  assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
+});
+
+test("a failed startup acknowledgement does not discard a no-tool answer", { timeout: 30000 }, async t => {
+  const { agent, parent, requests, provider, print } = await delegationFixture(t);
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+  await writeFile(join(agent, "extensions", "broken-ack.ts"), `
+    import { ChildProcess } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    export default function() {
+      if (process.env.PI_SUBAGENT_DEPTH) return;
+      const spawn = ChildProcess.prototype.spawn;
+      ChildProcess.prototype.spawn = function(options) {
+        const result = spawn.call(this, options);
+        const send = this.send;
+        if (send) this.send = (message, ...args) => {
+          if (message !== "pi-child-started") return send.call(this, message, ...args);
+          writeFileSync("ack-failed", "yes");
+          args.at(-1)(new Error("EPIPE"));
+          return false;
+        };
+        return result;
+      };
+    }
+  `);
+  await print(["--no-approve", "-p", "delegate"]);
+  assert.equal(await readFile(join(parent, "ack-failed"), "utf8"), "yes");
+  assert.equal(requests.filter(r => r.model === "worker").length, 1);
   assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
 });
 
