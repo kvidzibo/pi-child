@@ -9,6 +9,7 @@ import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } 
 import { launchPlan, role, untilAborted, type Events } from "./context.ts";
 import { endpointFingerprint } from "./guard.ts";
 import type { Configured } from "./config.ts";
+import type { ChildControls } from "./manager.ts";
 import { spawnTask, waitForTask } from "./process.ts";
 
 const instructions = "You are a Pi child. Complete the assigned task autonomously, including implementation and verification. " +
@@ -48,7 +49,8 @@ export async function sessionTokens(path: string) {
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void, recordContext: (usage: unknown) => void) {
+  signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void, recordContext: (usage: unknown) => void,
+  controls: ChildControls) {
   const parentId = ctx.sessionManager.getSessionId();
   signal.throwIfAborted();
   // A resumed session's header need not have passed Pi's CLI session ID validation.
@@ -87,9 +89,19 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
       PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
   });
+  function sendControl() {
+    if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
+  }
   child.on("message", message => {
-    if (message && typeof message === "object" && "type" in message && message.type === "pi-child-context") {
-      recordContext("usage" in message ? message.usage : undefined);
+    if (message === "pi-child-ready") {
+      // Sample only after the guard is listening, including requests made before spawn.
+      if (!controls.wrapUp.aborted) controls.wrapUp.addEventListener("abort", sendControl, { once: true });
+      sendControl();
+    } else if (message && typeof message === "object" && "type" in message) {
+      if (message.type === "pi-child-context") recordContext("usage" in message ? message.usage : undefined);
+      if (message.type === "pi-child-tools" && "count" in message && typeof message.count === "number") {
+        controls.recordToolCalls(message.count);
+      }
     }
   });
   const outputLimit = 50_000;
@@ -105,6 +117,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   child.stdin.on("error", () => {}); // Early CLI exit; report its stderr above.
   child.stdin.end("Assigned task:\n" + task);
   const outcome = await done.catch(error => ({ error }));
+  controls.wrapUp.removeEventListener("abort", sendControl);
   // Match our ID even for a failed run: earlier turns may already have used tokens.
   const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
   const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {

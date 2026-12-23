@@ -9,7 +9,8 @@ import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { sessionTokens } from "../src/runner.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { runChild, sessionTokens } from "../src/runner.ts";
 
 function messageText(content: any): string {
   return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
@@ -526,7 +527,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal(exposed(requests.at(-1)), false);
 });
 
-async function delegationFixture(t: TestContext) {
+async function delegationFixture(t: TestContext, workerCalls?: () => object[]) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-child-delegation-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const parent = join(dir, "parent");
@@ -546,7 +547,7 @@ async function delegationFixture(t: TestContext) {
         name: "pi_child", arguments: JSON.stringify({ task: "run the check", cwd: work }),
       },
     }] : [];
-    complete(res, model, model + " answer", calls);
+    complete(res, model, model + " answer", workerCalls?.() ?? calls);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -573,6 +574,63 @@ async function delegationFixture(t: TestContext) {
   }
   return { agent, parent, work, requests, provider, print };
 }
+
+test("worker IPC steers once before spawn or mid-run and counts validated tool calls", { timeout: 30000 }, async t => {
+  let wrapUp = new AbortController();
+  const counts: number[] = [];
+  const { agent, work, requests, provider } = await delegationFixture(t, () => {
+    if (requests.length !== 1 || wrapUp.signal.aborted) return [];
+    wrapUp.abort();
+    return ["read", "missing_tool", "read"].map((name, index) => ({
+      id: `call_${index}`, index, type: "function", function: { name, arguments: JSON.stringify({ path: "file.txt" }) },
+    }));
+  });
+  const oldAgent = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(() => {
+    if (oldAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgent;
+  });
+  const route = provider("models", "worker");
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: route } }));
+  await writeFile(join(work, "file.txt"), "fixture");
+  const ctx = { hasUI: false, sessionManager: { getSessionId: () => "controls" },
+    modelRegistry: { getProviderAuth: async () => undefined } } as unknown as ExtensionContext;
+  function run(requiresProvider = false) {
+    return runChild({ emit() {} }, ctx, { model: "fixture/worker", provider: "fixture", requiresProvider,
+      api: route.api, baseUrl: route.baseUrl, thinking: "off" }, "do work", work, t.signal, () => {}, () => {},
+      { wrapUp: wrapUp.signal, recordToolCalls: count => counts.push(count) });
+  }
+  function steering(index: number) {
+    return requests[index].messages.filter(m => messageText(m.content).includes("Wrap up now"));
+  }
+  wrapUp.abort();
+  await assert.rejects(run(true), /must keep the provider extension/);
+  assert.equal(requests.length, 0);
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 1);
+  assert.equal(steering(0).length, 1);
+  assert.deepEqual(counts, []);
+
+  requests.length = 0;
+  wrapUp = new AbortController();
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
+  assert.equal(steering(0).length, 0);
+  assert.equal(steering(1).length, 1);
+  assert.deepEqual(counts, [1, 2]);
+
+  // Losing IPC during startup must not kill or keep the worker alive.
+  await writeFile(join(agent, "extensions", "disconnect.ts"), `export default function (pi) {
+    pi.on("session_start", () => process.disconnect());
+  }`);
+  requests.length = 0;
+  wrapUp = new AbortController();
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
+  assert.equal(steering(1).length, 0);
+  assert.deepEqual(counts, [1, 2]);
+});
 
 test("A10: normal discovery must not fall back when the registered child provider is missing", { timeout: 30000 }, async t => {
   const { agent, parent, work, requests, provider, print } = await delegationFixture(t);

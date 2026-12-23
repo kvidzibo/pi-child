@@ -4,8 +4,12 @@ import type { Settings } from "./config.ts";
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes">;
 type State = "queued" | "running" | "completed" | "failed";
 export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean });
+export interface ChildControls {
+  wrapUp: AbortSignal;
+  recordToolCalls(count: number): void;
+}
 type Run<T> = (signal: AbortSignal, recordTokens: (tokens: Promise<number | undefined>) => void,
-  recordContext: (usage: unknown) => void) => Promise<T>;
+  recordContext: (usage: unknown) => void, controls: ChildControls) => Promise<T>;
 
 type ChildContext = { tokens: number; contextWindow: number };
 
@@ -25,8 +29,18 @@ interface Task<T> {
   finishedAt?: number;
   tokens?: number;
   context?: ChildContext;
+  toolCalls?: number;
+  wrapRequested?: boolean;
+  killed?: boolean;
   accounting?: Promise<void>;
   result?: Promise<Outcome<T>>;
+}
+
+interface Active<T> {
+  task: Task<T>;
+  wrapUp: AbortController;
+  kill: AbortController;
+  execution: AbortSignal;
 }
 
 function readSnapshot(data: unknown) {
@@ -51,7 +65,7 @@ export class Manager<T = unknown> {
   lastFinished?: Task<T>;
   private nextId = 1;
   private launches = 0;
-  private running = 0;
+  private active = new Map<number, Active<T>>();
   private pending = new Set<() => void>();
   private lifetime = new AbortController();
   private update: () => void;
@@ -72,8 +86,9 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, context }) => ({
+      tasks: tasks.map(({ taskId, name, state, startedAt, finishedAt, tokens, context, toolCalls, wrapRequested, killed }) => ({
         taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
+        ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
         ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
       })),
     };
@@ -87,12 +102,15 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, name, state, elapsed, tokens, context } of snapshot?.tasks ?? []) {
+      for (const { taskId, name, state, elapsed, tokens, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
           context: readContext(context),
+          toolCalls: toolCalls !== undefined && Number.isSafeInteger(toolCalls) && toolCalls >= 0 ? toolCalls : undefined,
+          wrapRequested: wrapRequested === true,
+          killed: state === "failed" && killed === true,
         });
       }
     }
@@ -112,6 +130,24 @@ export class Manager<T = unknown> {
     this.launches = 0;
     this.tasks = this.tasks.filter(task => task.result);
     this.update();
+  }
+
+  requestWrapUp(taskId: number) {
+    const child = this.active.get(taskId);
+    if (!child || child.execution.aborted || child.task.wrapRequested) return false;
+    child.task.wrapRequested = true;
+    child.wrapUp.abort();
+    this.update();
+    return true;
+  }
+
+  kill(taskId: number) {
+    const child = this.active.get(taskId);
+    if (!child || child.execution.aborted || !child.task.wrapRequested) return false;
+    child.task.killed = true;
+    child.kill.abort(new Error("Killed by user."));
+    this.update();
+    return true;
   }
 
   abort(reason: string) {
@@ -153,10 +189,9 @@ export class Manager<T = unknown> {
   }
 
   private drain() {
-    while (this.pending.size && this.running < this.limits.concurrency && !this.lifetime.signal.aborted) {
+    while (this.pending.size && this.active.size < this.limits.concurrency && !this.lifetime.signal.aborted) {
       const start = this.pending.values().next().value!;
       this.pending.delete(start);
-      this.running++;
       start();
     }
   }
@@ -182,7 +217,7 @@ export class Manager<T = unknown> {
     const { timeoutMinutes } = this.limits;
     const { taskId } = task;
     try {
-      await new Promise<void>((resolve, reject) => {
+      const { execution, wrapUp } = await new Promise<Active<T>>((resolve, reject) => {
         const cancel = () => {
           this.pending.delete(start);
           reject(signal.reason);
@@ -191,15 +226,20 @@ export class Manager<T = unknown> {
           signal.removeEventListener("abort", cancel);
           task.state = "running";
           task.startedAt = performance.now();
-          resolve();
+          task.toolCalls = 0;
+          const kill = new AbortController();
+          // A user kill is a reportable failure, not cancellation of the parent's request.
+          const execution = AbortSignal.any([signal, kill.signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+          const child = { task, kill, execution, wrapUp: new AbortController() };
+          this.active.set(taskId, child);
+          resolve(child);
         };
         signal.addEventListener("abort", cancel, { once: true });
         this.pending.add(start);
         this.drain();
         this.update();
       });
-      signal.throwIfAborted();
-      const execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
+      execution.throwIfAborted();
       const value = await run(execution, usage => {
         task.accounting = usage.then(tokens => {
           task.tokens = tokens;
@@ -208,17 +248,24 @@ export class Manager<T = unknown> {
       }, usage => {
         task.context = readContext(usage);
         this.update();
+      }, {
+        wrapUp: wrapUp.signal,
+        recordToolCalls: count => {
+          if (task.state !== "running" || !Number.isSafeInteger(count) || count <= task.toolCalls!) return;
+          task.toolCalls = count;
+          this.update();
+        },
       });
       execution.throwIfAborted();
       task.state = "completed";
       return { taskId, value };
     } catch (error) {
-      return { taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted };
+      return { taskId, error: error instanceof Error ? error.message : String(error), cancelled: signal.aborted && !task.killed };
     } finally {
       if (task.state !== "queued") {
         task.finishedAt = performance.now();
         this.lastFinished = task;
-        this.running--;
+        this.active.delete(taskId);
       }
       if (task.state === "completed") {
         this.completed++;

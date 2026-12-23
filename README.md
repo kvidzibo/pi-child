@@ -133,6 +133,17 @@ to the next line. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel, and click the
 status again or press Esc to close.
 
+For a running child, choose **Ask to wrap up** to request a final answer with
+the work so far. This is a steering message, not a stop: the current turn and
+its tools can keep running. If needed, choose **Kill…** on that same row and
+confirm the child ID. Cancel is selected by default. Killing reports a failure
+to the parent, leaves other children running and does not undo file edits.
+Use **F2** to focus the actions, **↑/↓** to choose a child and **Enter** to
+act. Use **←/→** in the confirmation or **Esc** to cancel.
+
+- **Tool calls** count validated calls as Pi dispatches them, including
+  calls still in progress. The count stays in the list when the child finishes. Older
+  session entries without a recorded count omit it.
 - **Context** (e.g. `ctx 18k/128k (14%)`) shows Pi’s estimate of how much of
   the child’s context window is in use. It updates after each turn and stays
   visible when the child finishes. After compaction, it disappears until Pi

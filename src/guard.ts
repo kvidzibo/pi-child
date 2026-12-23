@@ -21,6 +21,42 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
+  const wrapUp = { customType: "pi-child-wrap-up", display: false,
+    content: "Wrap up now. Do not start any new work or call more tools. Report progress, results and blockers immediately." };
+  let requested = false;
+  let run: ExtensionContext | undefined;
+  const ready = Promise.withResolvers<void>();
+  function control(message: unknown) {
+    if (message === "pi-child-wrap-up" && !requested) {
+      requested = true;
+      // Custom steering bypasses input handlers. Omit triggerTurn: never start an idle run.
+      if (run && !run.isIdle()) pi.sendMessage(wrapUp, { deliverAs: "steer" });
+    }
+    if (message === "pi-child-run" || requested) ready.resolve();
+  }
+  pi.on("session_start", async () => {
+    if (!process.connected) return;
+    process.on("message", control);
+    process.once("disconnect", ready.resolve);
+    process.send?.("pi-child-ready", error => { if (error) ready.resolve(); });
+    await ready.promise;
+    process.off("disconnect", ready.resolve);
+    process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
+  });
+  pi.on("session_shutdown", () => { process.off("message", control); });
+  pi.on("before_agent_start", (_, ctx) => {
+    if (run) return;
+    run = ctx;
+    if (requested) return { message: wrapUp };
+  });
+
+  let toolCalls = 0;
+  // Count validated calls before execution, so a long-running tool is visible immediately.
+  pi.on("tool_call", () => {
+    if (!process.connected) return;
+    process.send?.({ type: "pi-child-tools", count: ++toolCalls }, () => {});
+  });
+
   // Use the worker's effective window and Pi's estimate, including trailing tool
   // results. A null estimate after compaction clears the pre-compaction reading.
   function reportContext(_event: unknown, ctx: ExtensionContext) {
