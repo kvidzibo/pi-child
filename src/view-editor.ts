@@ -1,5 +1,5 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { defaultView, type View } from "./view.ts";
 
 const fields = [
@@ -10,11 +10,17 @@ const fields = [
 ] as const;
 const prompts = ["full", "twoLines", "lead"] as const;
 type Counts = Record<"completed" | "failed" | "queued", number>;
-type Result = "save" | "cancel" | "changed" | undefined;
+type Result = "save" | "cancel" | undefined;
 
 export class ViewEditor {
   view: View;
   private selected = 0;
+  private pressed?: string;
+  private x = 0;
+  private y = 0;
+  private maxOffset = 0;
+  private pageSize = 1;
+  offset = 0;
   private hits: { x: number; end: number; y: number; id: string }[] = [];
 
   constructor(current: View) {
@@ -33,10 +39,18 @@ export class ViewEditor {
     if (index < 0 || index >= length || index === this.choice(key)) return;
     if (key === "prompt") this.view.prompt = prompts[index];
     else this.view[key] = !index;
-    return "changed";
+    this.offset = 0;
+  }
+
+  private scroll(delta: number): undefined {
+    this.offset = Math.max(0, Math.min(this.maxOffset, this.offset + delta));
   }
 
   input(data: string): Result {
+    if (isKeyRelease(data)) return;
+    if (matchesKey(data, "pageUp")) return this.scroll(-this.pageSize);
+    if (matchesKey(data, "pageDown")) return this.scroll(this.pageSize);
+    if (isKeyRepeat(data) && !matchesKey(data, "up") && !matchesKey(data, "down")) return;
     if (matchesKey(data, "enter")) return "save";
     if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) return "cancel";
     if (matchesKey(data, "r") || matchesKey(data, "shift+r")) return this.activate("reset");
@@ -47,16 +61,29 @@ export class ViewEditor {
     this.selected = (this.selected + step + fields.length) % fields.length;
   }
 
-  hit(x: number, y: number) {
-    return this.hits.find(h => y === h.y && x >= h.x && x < h.end)?.id;
+  mouse(event: TuiMouseEvent, edit: (result: Result) => void) {
+    if (event.type === "wheel" && event.wheelDelta && this.maxOffset) {
+      this.scroll(Math.sign(event.wheelDelta));
+      return { handled: true };
+    }
+    if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
+    const x = event.x - this.x, y = event.y - this.y;
+    const choice = this.hits.find(h => y === h.y && x >= h.x && x < h.end)?.id;
+    if (event.type === "press") this.pressed = choice;
+    else {
+      if (choice && choice === this.pressed && (event.clickCount ?? 1) === 1) edit(this.activate(choice));
+      this.pressed = undefined;
+    }
+    if (choice) return { handled: true };
   }
 
-  activate(id: string): Result {
+  private activate(id: string): Result {
     if (id === "save" || id === "cancel") return id;
     if (id === "reset") {
       this.view = { ...defaultView };
       this.selected = 0;
-      return "changed";
+      this.offset = 0;
+      return;
     }
     const [row, choice] = id.split(":").map(Number);
     return this.change(row, choice);
@@ -68,7 +95,13 @@ export class ViewEditor {
     return available >= 17 ? 17 : Math.min(available, fields.length + 2);
   }
 
-  render(theme: ExtensionUIContext["theme"], width: number, height: number, counts: Counts, scrollable: boolean) {
+  render(theme: ExtensionUIContext["theme"], width: number, height: number, counts: Counts,
+    preview: { x: number; y: number; pageSize: number; maxOffset: number; offset: number }) {
+    this.x = preview.x;
+    this.y = preview.y;
+    this.pageSize = preview.pageSize;
+    this.maxOffset = preview.maxOffset;
+    this.offset = preview.offset;
     const lines: string[] = [];
     this.hits = [];
     const full = height >= 17;
@@ -121,7 +154,7 @@ export class ViewEditor {
       lines.push(active ? theme.bg("selectedBg", fit(line, width, true)) : fit(line));
     }
     if (full) lines.push("");
-    if (help) lines.push(muted(fit("↑↓ item   ←→ change   Space toggle" + (scrollable ? "   PgUp/PgDn scroll preview" : ""))));
+    if (help) lines.push(muted(fit("↑↓ item   ←→ change   Space toggle" + (this.maxOffset ? "   PgUp/PgDn scroll preview" : ""))));
     return lines;
   }
 }

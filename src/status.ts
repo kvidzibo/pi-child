@@ -147,6 +147,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
   paint();
   return {
     paint,
+    close: panel.close,
     setView: panel.setView,
     setBar(items: BarItem[] = defaultBar) {
       layout = items;
