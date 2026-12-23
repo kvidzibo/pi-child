@@ -241,13 +241,13 @@ export default function piChild(pi: ExtensionAPI) {
     // waiting than the matching input alone can explain.
     const more = ctx.hasPendingMessages();
     const automation = pending.findIndex(item => !item.user && (item.text === text ||
-      (item.batch >= pending[end].batch && (!item.possiblyDelivered || more)) || (more && end === pending.length - 1)));
+      (item.batch >= pending[end].batch && !item.possiblyDelivered) || (more && end === pending.length - 1)));
     if (automation !== -1) end = Math.min(end, automation);
     // Rewritten automation may match a withdrawn user in an earlier batch.
     // Within a batch the first input made the queue nonempty, but a later
     // user may have been handled while that first input was still pending.
     const candidate = pending[end];
-    const later = pending.findIndex(item => !item.user && (item.batch > candidate.batch ||
+    const later = pending.findIndex(item => !item.user && !item.possiblyDelivered && (item.batch > candidate.batch ||
       (item.batch === candidate.batch && !candidate.startsBatch && !item.startsBatch)));
     // If Pi still has a delivery queued, the last marker can't explain this
     // one too. An adjacent pair may have produced one message or two.

@@ -184,14 +184,14 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   // The handled user marker can also precede the rewritten automation
   // in the same batch. Neither neighboring genuine input should be lost.
   handleAutomation = false;
-  for (const trailing of [false, true]) {
+  for (const trailing of [[], ["B"], ["B", "C"]]) {
     await run(async () => {
       assert.equal(await session.followUp("first"), "queued");
       assert.equal(await session.followUp("X"), "handled");
       await enqueueAutomation("alias for X", "X");
-      if (trailing) assert.equal(await session.followUp("last"), "queued");
+      for (const text of trailing) assert.equal(await session.followUp(text), "queued");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2], ...(trailing ? [["last", 3]] : [])]);
+    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2], ...trailing.map((text, i) => [text, 3 + i])]);
   }
 
   await run(async () => {
@@ -268,12 +268,14 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
   handleAutomation = false;
-  await run(async () => {
-    assert.equal(await session.followUp("X"), "handled");
-    await enqueueAutomation("alias for X", "X");
-    await session.followUp("B");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["B", 2]]);
+  for (const trailing of [["B"], ["B", "C"]]) {
+    await run(async () => {
+      assert.equal(await session.followUp("X"), "handled");
+      await enqueueAutomation("alias for X", "X");
+      for (const text of trailing) await session.followUp(text);
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ...trailing.map((text, i) => [text, 2 + i])]);
+  }
 
   await run(async () => {
     await session.followUp("continue");
