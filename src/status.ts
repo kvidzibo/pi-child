@@ -1,4 +1,5 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { footerIcons } from "./footer-icon.ts";
 import type { Manager } from "./manager.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
@@ -9,6 +10,7 @@ const frames = ["⠈⠉", "⠀⠙", "⠀⠸", "⠀⢰", "⠀⣠", "⢀⣀", "⣀
 export function footer(ui: ExtensionUIContext, manager: Manager) {
   let timer: NodeJS.Timeout | undefined;
   let frame = 0;
+  const icons = footerIcons(ui);
   function paint() {
     const counts = { running: 0, queued: 0, completed: 0, failed: 0 };
     for (const task of manager.tasks) counts[task.state]++;
@@ -25,11 +27,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
 
     const { theme } = ui;
     const stat = (color: ThemeColor, icon: string, count: number) =>
-      theme.fg(color, theme.bold(icon)) + " " + theme.fg("text", String(count));
+      icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
     const parts = [
       running
         ? stat("accent", frames[frame], running) + theme.fg("dim", "/" + manager.limits.concurrency)
-        : theme.fg("accent", theme.bold("∴")),
+        : icons.render(theme, "accent", "∴"),
       queued && stat("warning", "◕", queued),
       completed && stat("success", "✔", completed),
       failed && stat("error", "✘", failed),
@@ -43,6 +45,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager) {
     clear() {
       clearInterval(timer);
       ui.setStatus(key, undefined);
+      icons.clear();
     },
   };
 }

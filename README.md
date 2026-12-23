@@ -95,7 +95,9 @@ The footer shows `∴` as soon as Pi Child is enabled. The three-dot Comet spins
 while children run and returns to `∴` when they finish. Disabling Pi Child hides it.
 `⠈⠉ 3/3  ◕ 1  ✔ 3  ✘ 1` means three running at a limit of three, one queued,
 three completed and one failed or cancelled. Zero counts are hidden.
-Open `/pi-child` to see task summaries.
+In Kitty with true color and graphics enabled, the icons fill one footer row
+and the Comet uses larger dots. Other terminals, tmux and screen keep the
+original text icons. Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.
 Children still running when you steer remain tracked. For queued
