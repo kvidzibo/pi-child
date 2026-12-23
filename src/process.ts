@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
+import { onExit as onParentExit } from "signal-exit";
 
 const windows = process.platform === "win32";
 const drainMs = 1000;
@@ -12,11 +13,14 @@ export function spawnTask(file: string, args: string[], options: { cwd: string; 
 export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal, graceMs = 0) {
   return new Promise<{ code: number | null; termination: NodeJS.Signals | null }>((resolve, reject) => {
     let exited = false, stopping = false, settled = false;
+    // Detached groups no longer receive terminal Ctrl+C along with the parent.
+    const untrack = windows ? undefined : onParentExit(() => killGroup("SIGKILL"));
     let drain: NodeJS.Timeout | undefined, force: NodeJS.Timeout | undefined;
 
     function finish(error?: Error) {
       if (settled) return;
       settled = true;
+      untrack?.();
       clearTimeout(drain);
       clearTimeout(force);
       signal.removeEventListener("abort", stop);

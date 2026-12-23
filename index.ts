@@ -189,18 +189,24 @@ export default function piChild(pi: ExtensionAPI) {
       startingUserMessage = false;
       return;
     }
-    // Delivery has no source ID. Pi drains steering before follow-ups, FIFO
-    // within each queue. Consume the candidate even on a rewrite: retaining
-    // unmatched text would let later automation use the stale user credit.
-    const input = queuedInputs.steer.shift() ?? queuedInputs.followUp.shift();
-    if (!input?.user) return;
+    // Pi drains steering before follow-ups but doesn't report removals
+    // (clearQueue, handled input) or attach source IDs to deliveries.
+    const { steer, followUp } = queuedInputs;
+    if (!steer.length && !followUp.length) return;
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
-    if (input.text !== text) return;
-    // Another input hook may have swallowed the submission. Don't attribute
-    // a matching queued extension message to the user in that case.
-    const automated = (item: QueuedInput) => !item.user && item.text === text;
-    if (!queuedInputs.steer.some(automated) && !queuedInputs.followUp.some(automated)) manager.newRequest();
+    const pending = [...steer, ...followUp];
+    const match = pending.findIndex(item => item.text === text);
+    // Skip withdrawn submissions, but never skip past possible rewritten
+    // automation. Even an unmatched delivery consumes a candidate so its
+    // original text cannot later confer credit on an automated message.
+    const automation = pending.findIndex(item => !item.user);
+    const end = match < 0 ? 0 : automation < 0 ? match : Math.min(match, automation);
+    const consumed = steer.splice(0, end + 1).length;
+    followUp.splice(0, end + 1 - consumed);
+    if (end === match && pending[end].user && !pending.some(item => !item.user && item.text === text)) {
+      manager.newRequest();
+    }
   });
   pi.on("agent_start", (_event, ctx) => {
     // Automatic retries can replace the run signal without settling.

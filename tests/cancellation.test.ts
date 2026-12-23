@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +84,21 @@ for (const exitFirst of [false, true]) {
     await until(() => !running(parent) && !running(descendant), t.signal, 1500);
   });
 }
+
+test("interrupting a print-mode parent does not orphan its detached launch group", posix, async t => {
+  const f = await fixture(t);
+  const launchModule = new URL("../src/launch.ts", import.meta.url).href;
+  const code = `const { spawn } = require("node:child_process"); ${f.script} setInterval(() => {}, 1000);`;
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { launchOptions } from ${JSON.stringify(launchModule)};
+    await launchOptions({launchArgsCommand: [process.execPath, "-e", ${JSON.stringify(code)}]},
+      process.cwd(), new AbortController().signal);
+  `], { cwd: f.dir, stdio: "inherit" });
+  t.after(() => { parent.kill("SIGKILL"); });
+  const [launcher, descendant] = await f.ready();
+  parent.kill("SIGINT");
+  await until(() => parent.signalCode === "SIGINT" && !running(launcher) && !running(descendant), t.signal, 2000);
+});
 
 test("direct exit bounds launcher draining even when an inherited pipe keeps writing", posix, async t => {
   const f = await fixture(t);

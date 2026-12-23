@@ -29,6 +29,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     pi => {
       automation = pi;
       pi.on("input", event => {
+        if (event.text === "swallowed") return { action: "handled" };
         if (event.source !== "extension" && event.text === "original") return { action: "transform", text: "rewritten" };
         if (event.source === "extension" && event.text === "alias") return { action: "transform", text: "original" };
       });
@@ -126,6 +127,17 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["start", 2]]);
 
+  await run(async () => {
+    await session.steer("withdrawn steer");
+    await session.followUp("withdrawn follow-up");
+    session.clearQueue();
+    await session.followUp("edited");
+    await session.followUp("swallowed");
+    await session.followUp("next user");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["edited", 2], ["next user", 3]]);
+
+  resets.mock.resetCalls();
   await session.prompt("original");
-  assert.deepEqual(deliveries.at(-1), ["rewritten", 3]);
+  assert.deepEqual(deliveries.at(-1), ["rewritten", 1]);
 });
