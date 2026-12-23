@@ -6,6 +6,7 @@ const formats = ["off", "short", "long"] as const;
 const names = { off: "Off", short: "Short", long: "Long" };
 const controls = "↑↓ item  ←→ format  Alt+↑↓ (-/+) move";
 const actions = "Enter save Esc cancel";
+const runningWidth = visibleWidth(example("running", "long"));
 
 export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undefined,
   preview: (items: BarItem[]) => void, signal: AbortSignal): Promise<BarItem[] | undefined> {
@@ -71,9 +72,11 @@ export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undef
         const compact = width < 35;
         const cells = width >= 56 ? [9, 9, 9] : [4, 6, 5];
         const choiceWidth = compact ? 5 : cells.reduce((sum, cell) => sum + cell, 0);
-        const labelWidth = compact ? Math.min(13, Math.max(0, contentWidth - pointer - choiceWidth))
-          : width >= 56 ? Math.min(22, width - 41) : 13;
-        const exampleWidth = contentWidth - pointer - labelWidth - choiceWidth - 2;
+        const available = contentWidth - pointer - choiceWidth;
+        // Give spare label padding to the capacity example before truncating it.
+        const labelWidth = compact ? Math.min(13, Math.max(0, available))
+          : Math.min(22, Math.max(13, available - 2 - runningWidth));
+        const exampleWidth = available - labelWidth - 2;
         const fit = (value: string, size: number, pad = false) => truncateToWidth(value, size, "…", pad);
         const margin = " ".repeat(gutter);
 
