@@ -76,8 +76,15 @@ command. For example, with the pi-context 0.19+ CLI on PATH:
 ["pi-context", "launch", "--role", "pi-child"]
 ```
 
-Press **Enter** to save for new tasks, **Esc** to cancel, or submit an empty
-editor to restore normal discovery. You don't need to re-enable Pi Child.
+Choose a child model and thinking level first. **Enter runs the command** in
+the current directory with those settings and saves it only if its output is
+valid. This test does not start a child or use a launch. On failure, Pi shows
+the error and reopens your draft. **Esc** cancels. Submit a blank editor to
+restore normal discovery without running anything.
+
+Each new task runs the saved command again in its own working directory.
+If it fails, Pi shows you the error and returns it to the parent agent.
+You can fix or clear the command without re-enabling Pi Child.
 
 **Migrating from 0.3:** automatic pi-context integration is gone. Use the
 command above with role `pi-child` to keep your existing agent assignment.
@@ -86,8 +93,7 @@ Enable pi-context in the child's user settings and assign the role in
 without a PATH entry, use `["node", "/absolute/path/to/pi-context/bin/pi-context.js", "launch", "--role", "pi-child"]`.
 
 Any trusted executable can implement the same contract. Pi Child runs the
-array directly (no shell) once per worker, after queueing, in the child's
-working directory. It supplies `PI_CHILD_MODEL` (provider/id), `PI_CHILD_THINKING`,
+array directly (no shell). It supplies `PI_CHILD_MODEL` (provider/id), `PI_CHILD_THINKING`,
 `PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`. It does not send the task.
 Parent `PI_*_ROLE` and `PI_*_FINGERPRINT` values are not inherited by the
 command or child. Set them explicitly in the command's output if needed.

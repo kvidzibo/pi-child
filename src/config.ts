@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, ModelSelectorComponent, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { available, refresh } from "./catalog.ts";
+import { launchOptions } from "./launch.ts";
 
 export interface Settings {
   model?: string;
@@ -102,17 +103,32 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
-async function editLaunchCommand(ui: ExtensionContext["ui"], next: Settings) {
+async function editLaunchCommand(ctx: ExtensionContext, next: Settings) {
+  const { ui } = ctx;
   let draft = JSON.stringify(next.launchArgsCommand) ?? "";
   while (true) {
-    const value = await ui.editor('Launch command · JSON ["executable", "arg", …] · blank to clear', draft);
+    const value = await ui.editor('Launch command · Enter to test and save · JSON ["executable", …] · blank clears', draft);
     if (value === undefined) return false;
     draft = value;
     try {
       next.launchArgsCommand = launchCommand(value.trim() ? JSON.parse(value) : undefined);
-      return true;
     } catch (error) {
       ui.notify(error instanceof SyntaxError ? "Enter a JSON array, not a shell command." : (error as Error).message, "warning");
+      continue;
+    }
+    if (!next.launchArgsCommand) return true;
+    if (!configured(ctx, next)) {
+      ui.notify("Select an available model and thinking level before testing a launch command.", "warning");
+      return false;
+    }
+    ui.setStatus("pi-child-test", "Testing launch command…");
+    try {
+      await launchOptions(next, ctx.cwd, ctx.signal);
+      return true;
+    } catch (error) {
+      ui.notify("Not saved. " + (error as Error).message, "error");
+    } finally {
+      ui.setStatus("pi-child-test", undefined);
     }
   }
 }
@@ -165,7 +181,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       if (!level) continue;
       next.thinking = level;
     } else if (field === 5) {
-      if (!await editLaunchCommand(ui, next)) continue;
+      if (!await editLaunchCommand(ctx, next)) continue;
     } else {
       const key = field === 3 ? "concurrency" : "launches";
       const value = await ui.input(limits[field - 3], String(settings[key]));
@@ -177,6 +193,7 @@ export async function menu(ctx: ExtensionContext, settings: Settings, enabled: b
       next[key] = Number(value);
     }
     await saveSettings(next);
+    if (field === 5 && next.launchArgsCommand) ui.notify("Launch command tested and saved.", "info");
     settings = next;
     change(next, enabled);
   }
