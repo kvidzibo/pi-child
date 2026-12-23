@@ -168,11 +168,16 @@ export default function piChild(pi: ExtensionAPI) {
     editing?.abort();
     return stop();
   });
-  pi.on("input", event => {
+  pi.on("input", (event, ctx) => {
     if (!manager) return;
     // An idle input may be intercepted or rejected. Never carry its source over to the next input.
     if (!event.streamingBehavior) userPrompt = event.source !== "extension";
-    else queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension" });
+    else {
+      // Pi runs input hooks before enqueueing. If the queue emptied, any
+      // remaining markers (including automation) were handled or withdrawn.
+      if (!ctx.hasPendingMessages()) queuedInputs.steer.length = queuedInputs.followUp.length = 0;
+      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension" });
+    }
   });
   pi.on("before_agent_start", event => {
     // Only a newly accepted run consumes the idle input marker. A rejected RPC
