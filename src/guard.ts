@@ -18,6 +18,10 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
   }
 }
 
+// Distinguish a closed gate from an unrelated worker failure if startup reports were lost.
+export const startupAckTimeoutExit = 78;
+const startupAckError = "Child startup acknowledgement missing. Run /reload in the parent session and try again.";
+
 // Explicitly loaded only in the worker, even when the parent used -e.
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
@@ -96,14 +100,24 @@ export default function guard(pi: ExtensionAPI) {
       clearTimeout(timer);
       report("tool", event.toolCallId, toolLabel(event.toolName, event.args));
     });
+    // An older parent can accept activity but never acknowledge startup. Only
+    // start the clock when a tool needs permission. The timer keeps the worker
+    // alive, and settling the shared gate prevents a late ack reopening it.
+    let authorization: Promise<boolean> | undefined;
+    async function waitForStartup() {
+      const deadline = setTimeout(() => toolsAllowed.resolve(false), 5000);
+      const allowed = await toolsAllowed.promise;
+      clearTimeout(deadline);
+      if (!allowed) {
+        // Print mode doesn't forward a blocked tool's reason to the parent.
+        console.error(startupAckError);
+        process.exitCode = startupAckTimeoutExit;
+      }
+      return allowed;
+    }
     pi.on("tool_call", async () => {
-      if (retryMs) {
-        // A pending promise alone won't keep a print worker alive. Hold IPC
-        // only while a tool actually needs the parent's acknowledgement.
-        process.channel?.ref();
-        const allowed = await toolsAllowed.promise;
-        process.channel?.unref();
-        if (!allowed) return { block: true, terminate: true, reason: "Child startup was not acknowledged." };
+      if (retryMs && !await (authorization ??= waitForStartup())) {
+        return { block: true, terminate: true, reason: startupAckError };
       }
       if (retiring) return { block: true, terminate: true, reason: "Model response timed out." };
     });

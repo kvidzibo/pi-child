@@ -221,6 +221,13 @@ times out, the parent can retry before spawning a worker or once the worker
 has confirmed that tools are blocked until the parent acknowledges startup.
 Without that confirmation, the task fails rather than risking duplicate edits.
 
+With retries enabled, the first tool waits up to five seconds for the parent
+to acknowledge startup before it can run. An older parent may not send this
+acknowledgement after an extension update. If you see **Child startup
+acknowledgement missing**, run `/reload` in the parent session before trying
+again. This check doesn't delay answers that use no tools or limit how long
+a tool can run.
+
 Startup and model stalls share **one retry** and the original child deadline.
 **Restarting** gets a fresh startup clock, not a fresh task budget. A second
 startup timeout fails the task.

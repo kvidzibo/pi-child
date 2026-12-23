@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { launchPlan, role, untilAborted, type Events } from "./context.ts";
-import { endpointFingerprint } from "./guard.ts";
+import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls } from "./manager.ts";
 import { spawnTask, waitForTask } from "./process.ts";
@@ -155,6 +155,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         }
         const started = monitor.event(event);
         if (started && monitor.settings.retry && child.connected) {
+          startupSafe = false;
           child.send("pi-child-started", error => {
             // A no-tool answer may already be on stdout when the send fails.
             // Release a waiting gate as blocked without discarding that answer.
@@ -189,6 +190,12 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     if ("error" in outcome) throw outcome.error;
     if (failed) {
       const { code, termination } = outcome;
+      // A worker can hit its gate deadline before our startup watchdog if
+      // every activity report was lost. Preserve the single safe retry only
+      // when we saw the closed gate and never sent permission to open it.
+      if (code === startupAckTimeoutExit && startupSafe && !retry && monitor?.settings.retry && !monitor.toolStarted) {
+        throw retryAttempt;
+      }
       // Pi warns on stderr when --session-id intentionally creates a fresh session.
       const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
       const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
