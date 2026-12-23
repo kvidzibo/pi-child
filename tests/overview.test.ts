@@ -191,6 +191,16 @@ test("the prompt starts below the status with only its opening sentence emphasiz
   assert.equal(lines[1], " \x1b[1mCheck src/overview.ts.\x1b[22m Preserve the full prompt.");
 });
 
+test("leading blank lines stay visible without taking the prompt emphasis", t => {
+  const { above, submit, click } = setup(t);
+  submit("\n  \n  Check the footer. Report changes.");
+  click("0:00");
+  const lines = above.render(width).slice(4);
+  assert.equal(lines.length, 3);
+  assert.ok(lines.slice(0, 2).every(line => !line.trim()));
+  assert.equal(lines[2], " \x1b[1m  Check the footer.\x1b[22m Report changes.");
+});
+
 test("full prompts wrap by default and preserve blank lines and indentation", t => {
   const { submit, click, overview } = setup(t);
   submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");

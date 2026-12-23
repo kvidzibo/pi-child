@@ -118,8 +118,11 @@ export function overview(ui: ExtensionUIContext, manager: Manager) {
 
           // Emphasize the opening thought without turning a whole paragraph bold.
           const prompt = wrapTextWithAnsi(cleanPrompt(task.name), Math.min(84, contentWidth));
-          const lead = prompt[0].split(/(?<=[.!?])\s/u, 1)[0];
-          prompt[0] = theme.bold(lead) + prompt[0].slice(lead.length);
+          const first = prompt.findIndex(line => line.trim());
+          if (first >= 0) {
+            const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
+            prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
+          }
           for (const line of prompt) lines.push(truncateToWidth(inset + line, width));
         }
         maxOffset = Math.max(0, lines.length - size);
