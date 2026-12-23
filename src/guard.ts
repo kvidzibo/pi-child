@@ -7,6 +7,15 @@ export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
   pi.on("input", (_, ctx) => {
+    const expected = process.env.PI_CONTEXT_FINGERPRINT;
+    if (expected) {
+      let active: string | undefined;
+      pi.events.emit("pi-context:active-v1", { reply(id: string) { active = id; } });
+      if (active !== expected) {
+        console.error("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
+        return { action: "handled" };
+      }
+    }
     const provider = process.env.PI_CHILD_PROVIDER;
     if (provider && !ctx.modelRegistry.getRegisteredProviderIds().includes(provider)) {
       console.error("The child must keep the provider extension for " + provider + " enabled.");

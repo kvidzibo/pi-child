@@ -27,7 +27,8 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 1. Open `/pi-child`. Choose **Model** and a supported **Thinking** level.
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
-3. Close the menu and ask Pi to delegate a self-contained task:
+3. With [Pi Context](#pi-context), choose **Pi Context → Bundled · Worker** or another preset.
+4. Close the menu and ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
 > summarize any failures. Do not edit files.
@@ -44,7 +45,7 @@ Tab to switch between scoped and all models when a scope is configured.
 Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
 without changing the parent or Pi's default. RPC uses a plain selection list.
 
-Preferences are saved immediately to `pi-child.json` in Pi's agent directory.
+Pi Child settings are saved immediately to `pi-child.json` in Pi's agent directory.
 Once you save a valid model and thinking level, Pi Child starts immediately
 and automatically in every parent session, including after `/new`, `/resume`,
 forks and reloads. Child sessions never load the delegation tools or command.
@@ -52,10 +53,8 @@ forks and reloads. Child sessions never load the delegation tools or command.
 For print mode, use `pi -p "Use a child to review the tests"`.
 If using a tool allowlist, include both `pi_child` and `pi_child_wait`.
 If the saved settings are missing or unusable, Pi warns and continues without
-Pi Child. Open `/pi-child` to repair malformed JSON or an invalid launch
-command. In repair mode, edits stay in memory until you choose **Save repaired
-settings**. Esc leaves the original file untouched. Review the launch command
-before saving: an invalid command is cleared in the draft.
+Pi Child. Open `/pi-child` to repair malformed JSON. Choose **Save repaired
+settings** to replace the file or Esc to leave it untouched.
 
 ## Background work
 
@@ -130,52 +129,30 @@ in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
 
-## Optional launch command
+## Pi Context
 
-By default children use normal Pi discovery. Open **/pi-child → Launch command**
-to edit `launchArgsCommand` in `pi-child.json`. Enter a JSON array, not a shell
-command. For example, with the pi-context 0.19+ CLI on PATH:
+[Pi Context](https://github.com/kvidzibo/pi-context) is optional. With version
+0.28.0+ loaded in the parent, open **/pi-child → Pi Context** to select a preset
+such as **Bundled · Worker**. This edits the same `pi-child` assignment as
+**/pi-context → Presets → Agent assignments**. **Default** removes the agent
+override and follows the child model's assignment, if any. Pi Context saves
+the assignment independently of `pi-child.json`.
 
-```json
-["pi-context", "launch", "--role", "pi-child"]
-```
+Each child resolves its preset when it leaves the queue. With no Pi Context
+in the parent or no matching preset, Pi uses normal discovery. Older versions
+that support launch events can still resolve presets without the menu shortcut.
 
-Choose a child model and thinking level first. **Enter runs the command** in
-the current directory with those settings and saves it only if its output is
-valid. This test does not start a child or use a launch. On failure, Pi shows
-the error and reopens your draft. In the terminal, **Esc** stops a running
-test and returns to the draft. **Esc** in the editor discards your changes.
-Submit a blank editor to restore normal discovery without running anything.
+Enable Pi Context and the child's provider in user settings. When the preset
+filters extensions, only the selected user extensions and built-ins load
+alongside the child guard. Project extensions are not added as trusted CLI
+paths. If resolution fails or the assigned preset changes or fails to load,
+the child fails before sending the task to the model.
 
-Each new task runs the saved command again in its own working directory.
-If it fails, Pi shows you the error and returns it to the parent agent.
-You can fix or clear the command without restarting Pi.
-
-**Migrating from 0.3:** automatic pi-context integration is gone. Use the
-command above with role `pi-child` to keep your existing agent assignment.
-Enable pi-context in the child's user settings and assign the role in
-**/pi-context → Presets → Agent assignments**. If Pi installed the package
-without a PATH entry, use `["node", "/absolute/path/to/pi-context/bin/pi-context.js", "launch", "--role", "pi-child"]`.
-
-Any trusted executable can implement the same contract. Pi Child runs the
-array directly (no shell). It supplies `PI_CHILD_MODEL` (provider/id), `PI_CHILD_THINKING`,
-`PI_CODING_AGENT_DIR` and `PI_PACKAGE_DIR`. The command and worker receive the
-parent's absolute agent directory. The command does not receive the task.
-Parent `PI_*_ROLE` and `PI_*_FINGERPRINT` values are not inherited by the
-command or child. Set them explicitly in the command's output if needed.
-Use an absolute executable/script path or a trusted PATH, not project-relative
-code: the agent chooses the working directory.
-
-Print one JSON object on stdout, e.g.
-`{"args":["--no-extensions","-e","/absolute/worker.ts"],"env":{"ROLE":"reviewer"}}`.
-Supply either or both fields. Use string arguments and string environment
-values. The command can load code with your permissions. Keep the child's
-provider enabled. If the parent uses a registered provider, the worker must
-also register it, even with normal discovery. A matching model in `models.json`
-alone is not enough. Model, thinking, session, output mode and guard settings
-belong to Pi Child. Do not supply prompts or @files. Diagnostics go to stderr.
-Invalid output, nonzero exit, cancellation, a 15-second timeout or output over
-256 KiB per stream stops the launch without falling back to normal discovery.
+**Upgrading to 0.15:** external launch commands are no longer supported.
+If `pi-child.json` contains `launchArgsCommand`, Pi Child stays disabled until
+you review the assignment and choose **Save repaired settings** in `/pi-child`.
+This removes the old command without running it. Other custom launcher
+arguments and environment variables are not migrated.
 
 ## Boundaries
 

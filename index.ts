@@ -62,7 +62,7 @@ export default function piChild(pi: ExtensionAPI) {
       // A nested call's signal can expire when its codemode script returns.
       signal?.throwIfAborted();
       const taskId = manager.submit(task, ctx.signal, childSignal =>
-        runChild(ctx, config, task, directory, childSignal));
+        runChild(pi.events, ctx, config, task, directory, childSignal));
       return {
         content: [{ type: "text", text: `Child #${taskId} accepted. Its result will arrive automatically.` }],
         details: { taskId, model: config.model, thinking: config.thinking, cwd: directory },
@@ -285,9 +285,11 @@ export default function piChild(pi: ExtensionAPI) {
       editing = new AbortController();
       try {
         let repair = false;
-        if (!manager) settings = await loadSettings(() => { repair = true; });
-        if (repair) ctx.ui.notify("Invalid pi-child.json. Review the settings and choose Save repaired settings to replace it.", "warning");
-        await menu(ctx, settings, next => {
+        if (!manager) settings = await loadSettings(reason => {
+          repair = true;
+          ctx.ui.notify(reason + " Review the settings and choose Save repaired settings to replace pi-child.json.", "warning");
+        });
+        await menu(pi.events, ctx, settings, next => {
           const limitsChanged = next.concurrency !== settings.concurrency || next.launches !== settings.launches ||
             next.timeoutMinutes !== settings.timeoutMinutes;
           settings = next;

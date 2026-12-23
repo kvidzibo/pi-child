@@ -10,6 +10,7 @@ import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { configured, defaults, loadSettings, menu } from "../src/config.ts";
 
+const noContext = { emit() {} };
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agent: string;
 before(async () => {
@@ -34,7 +35,7 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
 test("invalid settings stay disabled until explicitly repaired", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
-  for (const original of ["{", '{"launchArgsCommand":[],"launches":4}']) {
+  for (const original of ["{", '{"launchArgsCommand":["old-command"],"launches":4}']) {
     await writeFile(file, original);
     let open!: () => Promise<void>;
     let startup!: () => Promise<void>;
@@ -55,6 +56,7 @@ test("invalid settings stay disabled until explicitly repaired", async t => {
       },
     } as unknown as ExtensionCommandContext;
     piChild({
+      events: noContext,
       registerTool() { assert.fail("invalid settings must not enable tools"); },
       on(name: string, fn: Function) {
         if (name === "session_start") startup = () => fn({ reason: "startup" }, ctx);
@@ -73,7 +75,7 @@ test("invalid settings stay disabled until explicitly repaired", async t => {
     const saved = await loadSettings();
     assert.equal(saved.concurrency, 7);
     assert.equal(saved.launches, original === "{" ? defaults.launches : 4);
-    assert.equal(saved.launchArgsCommand, undefined);
+    assert.ok(!("launchArgsCommand" in JSON.parse(await readFile(file, "utf8"))));
   }
 });
 
@@ -97,7 +99,7 @@ test("a restricted tool allowlist does not interrupt settings edits", async t =>
   } as unknown as ExtensionCommandContext;
   let open!: () => Promise<void>;
   piChild({
-    on() {}, registerTool() {}, getActiveTools: () => ["read"],
+    events: noContext, on() {}, registerTool() {}, getActiveTools: () => ["read"],
     registerCommand(_name: string, command: { handler: Function }) {
       open = () => command.handler("", ctx);
     },
@@ -115,6 +117,7 @@ test("task selector and notifications omit terminal controls", async () => {
   const messages: string[] = [];
   const ctx = { ui: {
     select(title: string, items: string[]) {
+      assert.ok(items.every(item => !/^(Pi Context|Launch command)/.test(item)));
       if (title === "Tasks this request") {
         assert.deepEqual(items, [expected]);
         return items[0];
@@ -125,92 +128,55 @@ test("task selector and notifications omit terminal controls", async () => {
       }
     },
     notify(text: string) { messages.push(text); },
-  } } as unknown as ExtensionContext;
-  await menu(ctx, defaults, () => assert.fail(), () => [
+  } } as unknown as ExtensionCommandContext;
+  await menu(noContext, ctx, defaults, () => assert.fail(), () => [
     { state: "running", name: "\x1b[31mred\x1b[0m\n\t\x07next\x7f" },
   ]);
   assert.deepEqual(messages, [expected]);
 });
 
-test("launch command keeps invalid drafts for correction and cancels without saving", async () => {
-  const launchArgsCommand = ["pi-context", "launch", "--role", "pi-child"];
-  const drafts = [JSON.stringify(launchArgsCommand), "bad json", "null", "[]", '[" "]', '["node", 1]', '["x\\u0000"]'];
-  let warnings = 0;
-  const ctx = {
-    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }] },
-    ui: {
-      select(_title: string, choices: string[]) {
-        if (drafts.length) return choices.find(choice => choice.startsWith("Launch command"));
-      },
-      editor(_title: string, draft: string) {
-        assert.equal(draft, drafts.shift());
-        return drafts[0];
-      },
-      notify(_message: string, type: string) {
-        assert.equal(type, "warning");
-        warnings++;
-      },
-    },
-  } as unknown as ExtensionContext;
-  await menu(ctx, { ...defaults, model: "fixture/worker", thinking: "high", launchArgsCommand },
-    () => assert.fail("unexpected save"), () => [{ state: "running", name: "task" }]);
-  assert.equal(drafts.length, 0);
-  assert.equal(warnings, 6);
-});
-
-test("launch tests block overlapping menus and Escape returns to the draft without saving", async () => {
-  initTheme("dark", false);
+test("Pi Context edits the role assignment, not Pi Child settings, and prevents overlapping menus", async () => {
   let open!: () => Promise<void>;
-  const pi: Pick<ExtensionAPI, "on" | "registerCommand"> = {
-    on() { return () => {}; },
-    registerCommand(_name, options) { open = () => options.handler("", ctx); },
-  };
-  piChild(pi as ExtensionAPI);
-  const command = JSON.stringify([process.execPath, "-e", 'setTimeout(() => console.log(\'{"args":[]}\'), 500)']);
-  const drafts: string[] = [];
+  const edits: boolean[] = [];
   const messages: string[] = [];
-  let edit = true;
+  const labels: string[] = [];
   const ctx = {
-    mode: "tui", hasUI: true, cwd: agent,
-    modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "worker", reasoning: true }] },
+    hasUI: true,
     ui: {
-      theme: { fg: (_color: string, text: string) => text },
       notify(message: string) { messages.push(message); },
       select(_title: string, choices: string[]) {
-        if (edit) {
-          edit = false;
-          return choices.find(choice => choice.startsWith("Launch command"));
-        }
-      },
-      editor(_title: string, draft: string) {
-        drafts.push(draft);
-        if (drafts.length === 1) return command;
-      },
-      async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0]) {
-        const result = Promise.withResolvers<unknown>();
-        const tui = { requestRender() {} } as Parameters<typeof factory>[0];
-        const loader = await factory(tui, ctx.ui.theme, undefined!, result.resolve);
-        try {
-          await open();
-          loader.handleInput!("\x1b");
-          return await result.promise;
-        } finally {
-          loader.dispose?.();
-        }
+        const row = choices.find(choice => choice.startsWith("Pi Context"));
+        assert.ok(row);
+        labels.push(row.slice(27));
+        if (labels.length < 4) return row;
       },
     },
   } as unknown as ExtensionCommandContext;
-
+  const pi: Pick<ExtensionAPI, "on" | "registerCommand" | "events"> = {
+    on() { return () => {}; },
+    registerCommand(_name, options) { open = () => options.handler("", ctx); },
+    events: {
+      on() { return () => {}; },
+      emit(channel, payload) {
+        assert.equal(channel, "pi-context:assignment-v1");
+        const { role, ctx: supplied, edit, reply } = payload as {
+          role: string; ctx: ExtensionCommandContext; edit: boolean; reply(value: Promise<string>): void;
+        };
+        assert.equal(role, "pi-child");
+        assert.equal(supplied, ctx);
+        edits.push(edit);
+        if (edits.length === 2) reply(open().then(() => "Worker"));
+        else if (edits.length === 3) reply(Promise.reject(new Error("Cannot save preset")));
+        else reply(Promise.resolve("Default"));
+      },
+    },
+  };
+  piChild(pi as ExtensionAPI);
   await open();
-  assert.match(messages.shift()!, /model and thinking/);
-  assert.deepEqual(drafts, []);
-  const saved = { ...defaults, model: "fixture/worker", thinking: "high", launchArgsCommand: ["old"] };
-  await writeFile(join(agent, "pi-child.json"), JSON.stringify(saved));
-  edit = true;
-  await open();
-  assert.deepEqual(messages, ["Pi Child settings are already open."]);
-  assert.deepEqual(drafts, ['["old"]', command]);
-  assert.deepEqual(await loadSettings(), saved);
+  assert.deepEqual(edits, [false, true, true, true]);
+  assert.deepEqual(labels, ["Default", "Worker", "Worker", "Default"]);
+  assert.deepEqual(messages, ["Pi Child settings are already open.", "Pi Context: Cannot save preset"]);
+  await assert.rejects(readFile(join(agent, "pi-child.json")), { code: "ENOENT" });
 });
 
 test("refresh includes empty built-ins and new configured providers, and reports batch timeouts", async () => {
@@ -406,9 +372,9 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
         return selected;
       },
     },
-  } as unknown as ExtensionContext;
+  } as unknown as ExtensionCommandContext;
 
-  await menu(ctx, { ...defaults, model: "fixture/child" }, () => assert.fail("cancelled"), () => []);
+  await menu(noContext, ctx, { ...defaults, model: "fixture/child" }, () => assert.fail("cancelled"), () => []);
   assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
 });
 

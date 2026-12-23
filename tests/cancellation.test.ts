@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { defaults } from "../src/config.ts";
-import { launchOptions } from "../src/launch.ts";
+import { launchPlan } from "../src/context.ts";
 import { Manager } from "../src/manager.ts";
+import { spawnTask, waitForTask } from "../src/process.ts";
 import { runChild } from "../src/runner.ts";
 
 const config = { ...defaults, model: "fixture/worker", thinking: "off" };
@@ -63,17 +64,21 @@ async function fixture(t: TestContext) {
   return { dir, script, ready: () => until(pids, t.signal) };
 }
 
-function launch(code: string, cwd: string, signal: AbortSignal) {
-  return launchOptions({ ...config, launchArgsCommand: [process.execPath, "-e",
-    `const { spawn } = require("node:child_process"); ${code}`] }, cwd, signal);
+function startTask(script: string, cwd: string, signal: AbortSignal) {
+  const code = `const { spawn } = require("node:child_process"); ${script}`;
+  const child = spawnTask(process.execPath, ["-e", code], { cwd, env: process.env });
+  child.stdin.end();
+  child.stdout.resume();
+  child.stderr.resume();
+  return waitForTask(child, signal);
 }
 
 for (const exitFirst of [false, true]) {
-  test(`launcher cancellation kills descendants ${exitFirst ? "after" : "before"} direct exit`, posix, async t => {
+  test(`task cancellation kills descendants ${exitFirst ? "after" : "before"} direct exit`, posix, async t => {
     const f = await fixture(t);
     const controller = new AbortController();
-    const reason = new Error("launcher cancelled");
-    const result = launch(f.script + (exitFirst ? "" : "setInterval(() => {}, 1000);"), f.dir, controller.signal);
+    const reason = new Error("task cancelled");
+    const result = startTask(f.script + (exitFirst ? "" : "setInterval(() => {}, 1000);"), f.dir, controller.signal);
     const rejected = assert.rejects(result, error => error === reason);
     const [parent, descendant] = await f.ready();
     if (exitFirst) await until(() => !running(parent), t.signal);
@@ -85,27 +90,38 @@ for (const exitFirst of [false, true]) {
   });
 }
 
-test("interrupting a print-mode parent does not orphan its detached launch group", posix, async t => {
+test("interrupting a print-mode parent does not orphan its detached task group", posix, async t => {
   const f = await fixture(t);
-  const launchModule = new URL("../src/launch.ts", import.meta.url).href;
+  const processModule = new URL("../src/process.ts", import.meta.url).href;
   const code = `const { spawn } = require("node:child_process"); ${f.script} setInterval(() => {}, 1000);`;
   const parent = spawn(process.execPath, ["--input-type=module", "-e", `
-    import { launchOptions } from ${JSON.stringify(launchModule)};
-    await launchOptions({launchArgsCommand: [process.execPath, "-e", ${JSON.stringify(code)}]},
-      process.cwd(), new AbortController().signal);
+    import { spawnTask, waitForTask } from ${JSON.stringify(processModule)};
+    const child = spawnTask(process.execPath, ["-e", ${JSON.stringify(code)}], { cwd: process.cwd(), env: process.env });
+    await waitForTask(child, new AbortController().signal);
   `], { cwd: f.dir, stdio: "inherit" });
   t.after(() => { parent.kill("SIGKILL"); });
-  const [launcher, descendant] = await f.ready();
+  const [worker, descendant] = await f.ready();
   parent.kill("SIGINT");
-  await until(() => parent.signalCode === "SIGINT" && !running(launcher) && !running(descendant), t.signal, 2000);
+  await until(() => parent.signalCode === "SIGINT" && !running(worker) && !running(descendant), t.signal, 2000);
 });
 
-test("direct exit bounds launcher draining even when an inherited pipe keeps writing", posix, async t => {
+test("direct exit bounds draining even when an inherited pipe keeps writing", posix, async t => {
   const f = await fixture(t);
-  const result = launch(f.script + 'console.log(JSON.stringify({ args: ["--no-skills"] }));', f.dir, t.signal);
+  const result = startTask(f.script, f.dir, t.signal);
   const [, descendant] = await f.ready();
-  assert.deepEqual(await result, { args: ["--no-skills"], env: {} });
+  assert.deepEqual(await result, { code: 0, termination: null });
   await until(() => !running(descendant), t.signal, 1500);
+});
+
+test("cancelling a child does not wait for a pending preset lookup", async () => {
+  const controller = new AbortController();
+  const pending = launchPlan({
+    emit(_channel, payload) {
+      (payload as { reply(plan: Promise<never>): void }).reply(new Promise(() => {}));
+    },
+  }, config.model, process.cwd(), controller.signal);
+  controller.abort(new Error("Lookup cancelled"));
+  await assert.rejects(pending, /Lookup cancelled/);
 });
 
 test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdout and releases the slot", posix, async t => {
@@ -127,6 +143,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   await writeFile(extension, `
     import { spawn } from "node:child_process";
     export default function(pi) {
+      pi.events.on("pi-context:active-v1", ({ reply }) => reply("fixture"));
       pi.on("session_start", () => {
         ${f.script}
         return new Promise(() => setInterval(() => {}, 1000));
@@ -136,13 +153,17 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   const ctx = {
     hasUI: false, modelRegistry: { getRegisteredProviderIds: () => [] }, sessionManager: { getSessionId: () => "test" },
   } as unknown as ExtensionContext;
-  const worker = { ...config, launchArgsCommand: [process.execPath, "-e", `console.log(${JSON.stringify(JSON.stringify({
-    args: ["-e", extension],
-  }))});`] };
+  const events: Pick<ExtensionAPI["events"], "emit"> = {
+    emit(channel, payload) {
+      assert.equal(channel, "pi-context:launch-v1");
+      const { reply } = payload as { reply(plan: Promise<{ fingerprint: string; extensions: string[] }>): void };
+      reply(Promise.resolve({ fingerprint: "fixture", extensions: [extension] }));
+    },
+  };
   const manager = new Manager({ ...defaults, concurrency: 1 }, () => {});
   const controller = new AbortController();
   const first = manager.submit("worker", AbortSignal.any([controller.signal, t.signal]), signal =>
-    runChild(ctx, worker, "hold the slot", f.dir, signal));
+    runChild(events, ctx, config, "hold the slot", f.dir, signal));
   const second = manager.submit("queued", t.signal, async () => "slot reused");
   const [parent, descendant] = await f.ready();
   assert.ok(running(parent));

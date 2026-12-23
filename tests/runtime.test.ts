@@ -43,12 +43,28 @@ test("automatic parent activation across sessions, background delegation, worker
   await symlink(fileURLToPath(new URL("../", import.meta.url)), join(agent, "extensions", "pi-child"), "junction");
   await mkdir(join(dir, "work"));
   await writeFile(join(agent, "extensions", "z-automation.ts"), `
-    import { writeFileSync } from "node:fs";
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
     export default function automation(pi) {
+      const marker = join(process.env.HOME, "preset-mode");
+      const mode = () => readFileSync(marker, "utf8");
       if (process.env.PI_SUBAGENT_DEPTH) {
-        if (process.env.PI_CONTEXT_ROLE === "parent" || process.env.PI_CONTEXT_FINGERPRINT) process.exit(9);
-        if (process.env.PI_CONTEXT_ROLE) writeFileSync(join(process.env.HOME, "launched"), process.env.PI_CONTEXT_ROLE);
+        const { PI_CONTEXT_ROLE, PI_CONTEXT_FINGERPRINT } = process.env;
+        if (PI_CONTEXT_ROLE === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
+        if (PI_CONTEXT_ROLE === "pi-child") {
+          writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
+          pi.events.on("pi-context:active-v1", ({reply}) => reply(mode() === "changed" ? "changed" : "worker"));
+        }
+      } else if (existsSync(marker)) {
+        pi.events.on("pi-context:launch-v1", ({role, model, cwd, reply}) => {
+          if (role !== "pi-child" || model !== "fixture/worker" || cwd !== process.env.HOME) {
+            return reply(Promise.reject(new Error("Wrong launch request")));
+          }
+          appendFileSync(join(cwd, "checks"), "x");
+          if (mode() === "failed") return reply(Promise.reject(new Error("cannot resolve worker")));
+          reply(Promise.resolve({ fingerprint: "worker",
+            extensions: [join(process.env.PI_CODING_AGENT_DIR, "extensions", "z-automation.ts")] }));
+        });
       }
       let queue = false;
       pi.on("input", event => {
@@ -164,7 +180,6 @@ test("automatic parent activation across sessions, background delegation, worker
   const lines = createInterface({ input: pi.stdout })[Symbol.asyncIterator]();
   const sendRpc = (data: object) => pi.stdin.write(JSON.stringify(data) + "\n");
   const errors: string[] = [];
-  const drafts: string[] = [];
   async function command(message: string, answers: (string | null)[] = []) {
     const launches: string[] = [];
     const delivered: string[] = [];
@@ -176,11 +191,10 @@ test("automatic parent activation across sessions, background delegation, worker
       if (event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "error") {
         errors.push(event.message);
       }
-      if (event.type === "extension_ui_request" && ["select", "input", "editor"].includes(event.method)) {
+      if (event.type === "extension_ui_request" && ["select", "input"].includes(event.method)) {
         if (message === "/pi-child" && event.method === "select") {
           assert.ok(event.options.every((option: string) => !/^(Enable|Disable)\b/i.test(option)), JSON.stringify(event));
         }
-        if (event.method === "editor") drafts.push(event.prefill);
         const answer = answers.shift();
         assert.ok(answer !== undefined, JSON.stringify(event));
         if (answer === null) {
@@ -366,23 +380,10 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.doesNotMatch(failure, /No project session found/);
   assert.deepEqual(empty.delivered, [failure]);
 
-  const script = join(dir, "configure worker.js");
-  const launchArgsCommand = [process.execPath, script, "review; echo no-shell"];
   const settingsFile = join(agent, "pi-child.json");
-  await writeFile(settingsFile, JSON.stringify({ ...saved, launchArgsCommand: ["old-launcher"] }));
-  await writeFile(script, `
-    const { join } = require("node:path");
-    const { PI_CHILD_MODEL, PI_CHILD_THINKING, PI_CODING_AGENT_DIR, HOME } = process.env;
-    if (process.env.PI_CONTEXT_ROLE || process.env.PI_CONTEXT_FINGERPRINT) throw new Error("Inherited parent metadata");
-    if (PI_CHILD_MODEL !== "fixture/worker" || PI_CHILD_THINKING !== "high" || process.cwd() !== HOME) {
-      throw new Error("Wrong launch request");
-    }
-    require("node:fs").appendFileSync("checks", "x");
-    console.log(JSON.stringify({
-      args: ["--no-extensions", "-e", join(PI_CODING_AGENT_DIR, "extensions", "z-automation.ts")],
-      env: { PI_CONTEXT_ROLE: process.argv[2] }
-    }));
-  `);
+  await writeFile(settingsFile, JSON.stringify(saved));
+  const marker = join(dir, "preset-mode");
+  await writeFile(marker, "assigned");
   await command("/new");
   await writeFile(join(agent, "extensions", "unwanted.ts"), `
     import { writeFileSync } from "node:fs";
@@ -390,26 +391,20 @@ test("automatic parent activation across sessions, background delegation, worker
     export default function unwanted() {}
   `);
   await command("/pi-child", ["Max launches", "2", null]);
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).launchArgsCommand, ["old-launcher"]);
-  const invalid = JSON.stringify([process.execPath, "-e", 'console.log("invalid")']);
-  const broken = JSON.stringify([process.execPath, "-e", 'console.error("bad role"); process.exit(1)']);
-  await command("/pi-child", ["Launch command", invalid, broken, null, null]);
-  assert.deepEqual(drafts, ['["old-launcher"]', invalid, broken]);
-  assert.match(errors.shift()!, /Not saved.*JSON/);
-  assert.match(errors.shift()!, /Not saved.*bad role/);
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")).launchArgsCommand, ["old-launcher"]);
-  await command("/pi-child", ["Launch command", JSON.stringify(launchArgsCommand), null]);
-  assert.equal(await readFile(join(dir, "checks"), "utf8"), "x");
-  await assert.rejects(readFile(join(dir, "launched")), { code: "ENOENT" });
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, launchArgsCommand });
   const planned = await command("parallel checks");
   assert.equal(planned.launches.length, 2);
   assert.equal([...planned.delivered.join("\n").matchAll(/worker answer/g)].length, 2);
-  assert.equal(await readFile(join(dir, "checks"), "utf8"), "xxx");
-  assert.equal(await readFile(join(dir, "launched"), "utf8"), launchArgsCommand[2]);
+  assert.equal(await readFile(join(dir, "checks"), "utf8"), "xx");
+  assert.equal(await readFile(join(dir, "launched"), "utf8"), "worker");
   await assert.rejects(readFile(join(dir, "unwanted")), { code: "ENOENT" });
-  await writeFile(script, 'console.error("cannot resolve worker"); process.exit(1)');
+
+  await writeFile(marker, "changed");
   const before = requests.filter(r => r.model === "worker").length;
+  const changed = await command("parallel checks");
+  assert.equal(changed.launches.length, 2);
+  assert.equal([...changed.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2);
+  assert.equal(requests.filter(r => r.model === "worker").length, before);
+  await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
   const failures = failed.delivered.join("\n");
@@ -417,9 +412,9 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal([...failures.matchAll(/cannot resolve worker/g)].length, 2);
   assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /cannot resolve worker/);
   assert.equal(errors.length, 2);
-  for (const error of errors) assert.match(error, /Pi Child: Launch command failed.*cannot resolve worker/);
+  for (const error of errors) assert.match(error, /Pi Child: cannot resolve worker/);
   assert.equal(requests.filter(r => r.model === "worker").length, before);
-  await command("/pi-child", ["Launch command", "", null]);
+  await rm(marker);
   assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });
 
   async function print(args: string[]) {
@@ -532,7 +527,7 @@ test("A10: normal discovery must not fall back when the registered child provide
   assert.match(messageText(delegation.at(-1)?.messages.at(-1).content), /Child #\d+ failed:.*provider extension.*fixture/);
 });
 
-test("A4: a relative agent directory is resolved before the helper and child change cwd", { timeout: 30000 }, async t => {
+test("A4: a relative agent directory is resolved before the child changes cwd", { timeout: 30000 }, async t => {
   const { agent, parent, work, requests, provider, print } = await delegationFixture(t);
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
   await writeFile(join(agent, "extensions", "observe-worker.ts"), `
@@ -543,24 +538,12 @@ test("A4: a relative agent directory is resolved before the helper and child cha
       });
     }
   `);
-  const helper = join(parent, "launch.cjs");
-  await writeFile(helper, `
-    require("node:fs").writeFileSync("helper.json", JSON.stringify({
-      cwd: process.cwd(), agent: process.env.PI_CODING_AGENT_DIR,
-    }));
-    console.log(JSON.stringify({ args: [] }));
-  `);
-  await writeFile(join(agent, "pi-child.json"), JSON.stringify({
-    model: "fixture/worker", thinking: "off", launchArgsCommand: [process.execPath, helper],
-  }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
 
   const { stderr } = await print(["--no-approve", "-p", "delegate"], parent, "./agent");
   assert.equal(requests[0]?.model, "parent", stderr);
   const result = messageText(requests.at(-1)?.messages.at(-1).content);
-  assert.deepEqual({
-    helper: JSON.parse(await readFile(join(work, "helper.json"), "utf8")),
-    workerRequests: requests.filter(r => r.model === "worker").length,
-  }, { helper: { cwd: work, agent }, workerRequests: 1 }, result);
+  assert.equal(requests.filter(r => r.model === "worker").length, 1, result);
   assert.deepEqual(JSON.parse(await readFile(join(work, "worker.json"), "utf8")), { cwd: work, agent });
   assert.match(result, /worker answer/);
 });

@@ -10,7 +10,7 @@ export function spawnTask(file: string, args: string[], options: { cwd: string; 
   return spawn(file, args, { ...options, detached: !windows, windowsHide: true });
 }
 
-export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal, graceMs = 0) {
+export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal) {
   return new Promise<{ code: number | null; termination: NodeJS.Signals | null }>((resolve, reject) => {
     let exited = false, stopping = false, settled = false;
     // Detached groups no longer receive terminal Ctrl+C along with the parent.
@@ -56,10 +56,10 @@ export function waitForTask(child: ChildProcessWithoutNullStreams, signal: Abort
         const taskkill = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
         force = setTimeout(forceStop, drainMs);
         execFile(taskkill, ["/F", "/T", "/PID", String(child.pid)], { timeout: drainMs, windowsHide: true }, forceStop);
-      } else if (!windows && !exited && graceMs) {
+      } else if (!windows && !exited) {
         // Pi handles TERM to clean up shell jobs that it put in separate groups.
         killGroup("SIGTERM");
-        force = setTimeout(forceStop, graceMs);
+        force = setTimeout(forceStop, 3000);
       } else {
         forceStop();
       }
