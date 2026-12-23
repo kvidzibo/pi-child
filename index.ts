@@ -33,8 +33,8 @@ export default function piChild(pi: ExtensionAPI) {
   let status: ReturnType<typeof footer> | undefined;
   let userPrompt = false;
   let initialTurn: "prompt" | "steering" | undefined;
-  type QueuedInput = { text: string; user: boolean; batch: number; startsBatch: boolean };
-  let batch = 0;
+  type QueuedInput = { text: string; user: boolean; queued?: boolean; waitsFor?: number };
+  let queueStep = 0;
   const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
 
   function clearInputTracking() {
@@ -212,11 +212,21 @@ export default function piChild(pi: ExtensionAPI) {
     // An idle input may be intercepted or rejected. Never carry its source over to the next input.
     if (!event.streamingBehavior) userPrompt = event.source !== "extension";
     else {
-      // A new empty queue can mean withdrawal, but overlapping input
-      // hooks can also both see empty. Keep the candidates until delivery.
-      const startsBatch = !ctx.hasPendingMessages();
-      if (startsBatch) batch++;
-      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", batch, startsBatch });
+      const { steer, followUp } = queuedInputs;
+      const pending = ctx.hasPendingMessages();
+      if (!pending) {
+        // An empty queue proves withdrawal only for inputs known to have
+        // queued. Others could still be in a later extension's async hook.
+        queueStep++;
+        if (steer[0]?.queued) steer.shift();
+        if (followUp[0]?.queued) followUp.shift();
+      } else if (steer.length + followUp.length === 1) {
+        (steer[0] ?? followUp[0]).queued = true;
+      }
+      // A follow-up must wait behind an already queued message. A steer
+      // can jump the queue if that pending message was a follow-up.
+      const waitsFor = pending && (event.streamingBehavior === "followUp" || !followUp.length) ? queueStep : undefined;
+      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", waitsFor });
     }
   });
   pi.on("before_agent_start", event => {
@@ -243,31 +253,25 @@ export default function piChild(pi: ExtensionAPI) {
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
     const match = pending.findIndex(item => item.text === text);
-    let end = Math.max(0, match);
-    // Pending follow-ups alone don't prove that another steer was queued.
-    const more = ctx.hasPendingMessages() && !(initialTurn === "steering" && followUp.length);
-    // Don't skip rewritten automation. Even a stale marker from before
-    // clearQueue counts if the match alone can't explain the remaining queue.
-    const automation = pending.findIndex(item => !item.user && (item.text === text ||
-      item.batch >= pending[end].batch || (more && end === pending.length - 1)));
-    if (automation !== -1) end = Math.min(end, automation);
-    // Consume only through this candidate. If a user and later automation
-    // could both explain it, the automation could also be the NEXT delivery.
+    // Never skip a possible rewrite on the way to a text match. Either
+    // neighbor of an automated input may have been handled by a later hook.
+    const automation = pending.findIndex(item => !item.user);
+    const end = match < 0 ? 0 : automation < 0 ? match : Math.min(match, automation);
     const consumed = steer.splice(0, end + 1).length;
     followUp.splice(0, end + 1 - consumed);
-    const candidate = pending[end];
-    if (end !== match || !candidate.user || pending.some(item => !item.user && item.text === text)) return;
 
-    // A steer can sort ahead of the very follow-up that made the batch
-    // nonempty. Only the batch opener is known not to have been handled.
-    const later = pending.findIndex((item, i) => i > end && !item.user && (item.batch > candidate.batch ||
-      (item.batch === candidate.batch && !candidate.startsBatch)));
-    if (later !== -1 && !(more && later === pending.length - 1)) {
-      // A withdrawn user may have resubmitted the same text in the new batch.
-      const resubmitted = candidate.batch !== pending[later].batch && pending.slice(end + 1, later)
-        .some(item => item.user && item.text === text && item.batch === pending[later].batch);
-      if (!resubmitted) return;
-    }
+    // A nonempty queue observed on input rules out a later submission
+    // only until the next delivery, not for the rest of the batch.
+    const step = queueStep++;
+    if (end !== match || !pending[end].user) return;
+    const more = ctx.hasPendingMessages() && !(initialTurn === "steering" && followUp.length);
+    const ambiguous = pending.some((item, i) => {
+      if (item.user) return false;
+      if (item.text === text) return true;
+      // With another delivery pending, the last marker can't explain both.
+      return item.waitsFor !== step && !(more && i === pending.length - 1);
+    });
+    if (ambiguous) return;
     manager.newRequest();
   });
   pi.on("agent_start", (_event, ctx) => {

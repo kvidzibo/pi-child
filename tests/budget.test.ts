@@ -24,7 +24,8 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   let automation!: ExtensionAPI;
   let handleAutomation = false;
   let aliasTarget = "X";
-  const delayed = Promise.withResolvers<void>();
+  let delayed = Promise.withResolvers<void>();
+  let delayX = false;
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
@@ -32,7 +33,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     pi => {
       automation = pi;
       pi.on("input", event => {
-        if (event.text === "delayed") return delayed.promise;
+        if (event.text === "delayed" || (event.text === "X" && delayX)) return delayed.promise;
         if (event.source === "extension" && event.text === "alias for duplicate") {
           return { action: "transform", text: "duplicate" };
         }
@@ -149,13 +150,19 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["edited", 2], ["next user", 3]]);
 
-  await run(async () => {
-    await enqueueAutomation("withdrawn automation", "withdrawn automation");
-    session.clearQueue();
-    await session.followUp("genuine resubmission");
-    await session.followUp("another follow-up");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2], ["another follow-up", 3]]);
+  // Only an intervening observation of the nonempty queue proves that
+  // the automation was withdrawn, rather than still in an input hook.
+  for (const observed of [false, true]) {
+    await run(async () => {
+      await enqueueAutomation("withdrawn automation", "withdrawn automation");
+      if (observed) assert.equal(await session.followUp("swallowed"), "handled");
+      session.clearQueue();
+      await session.followUp("genuine resubmission");
+      await session.followUp("another follow-up");
+    });
+    const count = observed ? 2 : 1;
+    assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", count], ["another follow-up", count + 1]]);
+  }
 
   await run(async () => {
     await session.followUp("original");
@@ -202,6 +209,42 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       });
     }
   }
+
+  // Both hooks can see an empty queue, without a withdrawal between them.
+  for (const lane of ["steer", "followUp"] as const) {
+    await t.test(`overlapping automation and handled ${lane}`, async () => {
+      await run(async () => {
+        assert.deepEqual(await Promise.all([
+          session.followUp("alias for X", undefined, { source: "extension" }),
+          session[lane]("X"),
+        ]), ["queued", "handled"]);
+      });
+      assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+    });
+  }
+
+  await t.test("repeated handled steer is not a resubmission", async () => {
+    await run(async () => {
+      assert.equal(await session.steer("X"), "handled");
+      await session.followUp("Y");
+      assert.equal(await session.steer("X"), "handled");
+      await enqueueAutomation("alias for X", "X", "steer");
+      await session.followUp("Z");
+    });
+    // X could also be a genuine steer with automation still due at Y.
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["Y", 1], ["Z", 2]]);
+  });
+
+  await t.test("an older delayed hook can fill the queue instead of the latest input", async () => {
+    await run(async () => {
+      const older = session.followUp("delayed");
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      assert.equal(await older, "queued");
+      await enqueueAutomation("alias for X", "X");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["delayed", 2], ["X", 2]]);
+  });
 
   // With another item already pending these histories look identical to Pi
   // Child: either the automation or the user was handled by a later hook.
@@ -350,18 +393,28 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.deepEqual(deliveries, [["start", 1], ["A", 1], [second === "B" ? "B" : "duplicate", 1], ["duplicate", 2]]);
   }
 
-  const queueAfterDrain = session.subscribe(event => {
-    if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
-      void session.followUp("alias for X", undefined, { source: "extension" });
-      void session.followUp("B");
-    }
-  });
-  await run(async () => {
-    await session.followUp("drain");
-    assert.equal(await session.followUp("X"), "handled");
-  });
-  queueAfterDrain();
-  assert.deepEqual(deliveries, [["start", 1], ["drain", 2], ["X", 2], ["B", 3]]);
+  // A drain doesn't resolve whether X was handled or is still in a hook.
+  for (aliasTarget of ["X", "B"]) {
+    delayed = Promise.withResolvers<void>();
+    delayX = aliasTarget === "B";
+    const queueAfterDrain = session.subscribe(event => {
+      if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
+        delayed.resolve();
+        void session.followUp("alias for X", undefined, { source: "extension" });
+        void session.followUp("B");
+      }
+    });
+    await run(async () => {
+      await session.followUp("drain");
+      if (delayX) void session.followUp("X");
+      else assert.equal(await session.followUp("X"), "handled");
+    });
+    queueAfterDrain();
+    assert.deepEqual(deliveries, [["start", 1], ["drain", 2], ["X", 2], ["B", 2]]);
+  }
+  delayX = false;
+  aliasTarget = "X";
+  delayed = Promise.withResolvers<void>();
 
   // A later input may still be inside another extension when the first
   // message leaves an apparently empty queue.
