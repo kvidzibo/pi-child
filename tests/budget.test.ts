@@ -29,7 +29,14 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   let rewriting = Promise.withResolvers<void>();
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
+  let beforeDelivery: (() => Promise<void>) | undefined;
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
+    pi => {
+      pi.on("message_start", ({ message }) => {
+        if (message.role === "user" && typeof message.content !== "string" &&
+            message.content.some(part => part.type === "text" && part.text === "X")) return beforeDelivery?.();
+      });
+    },
     piChild,
     pi => {
       automation = pi;
@@ -69,6 +76,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const errors: string[] = [];
   await session.bindExtensions({ onError: error => errors.push(error.error) });
   assert.ok(session.getActiveToolNames().includes("pi_child"));
+  let abortNext = false;
   session.agent.streamFunction = model => {
     const stream = createAssistantMessageEventStream();
     const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
@@ -77,7 +85,11 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       model: model.id, timestamp: Date.now(), stopReason: "stop",
       usage: { ...counts, totalTokens: 0, cost: counts },
     };
-    stream.push({ type: "done", reason: "stop", message });
+    if (abortNext) {
+      abortNext = false;
+      void session.abort();
+      stream.push({ type: "error", reason: "aborted", error: { ...message, stopReason: "aborted" } });
+    } else stream.push({ type: "done", reason: "stop", message });
     return stream;
   };
 
@@ -267,6 +279,36 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       assert.equal(await alias, "queued");
     }, ["start", ...overtaking, "X"].map(text => [text, 1]));
   }
+
+  await checkBudget("an empty queue during delivery is not a withdrawal", async () => {
+    await enqueueAutomation("alias for X", "X");
+    assert.equal(await session.followUp("X"), "handled");
+    beforeDelivery = async () => {
+      assert.equal(session.pendingMessageCount, 0);
+      assert.equal(await session.followUp("C"), "queued");
+    };
+  }, [["start", 1], ["X", 1], ["C", 1]]);
+  beforeDelivery = undefined;
+
+  await run(async () => {
+    await enqueueAutomation("continue", "continue");
+    abortNext = true;
+  });
+  assert.equal(session.pendingMessageCount, 1);
+  await checkBudget("aborting preserves the source of a surviving follow-up", async () => {
+    assert.equal(await session.followUp("continue"), "queued");
+  }, [["start", 1], ["continue", 1], ["continue", 2]]);
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  const idleAutomation = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
+  await rewriting.promise;
+  await checkBudget("an idle prompt can queue when its rewrite finishes during a run", async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    delayed.resolve();
+    await idleAutomation;
+  }, [["start", 1], ["X", 1]]);
+  delayed = Promise.withResolvers<void>();
 
   // Both hooks can see an empty queue, without a withdrawal between them.
   for (const lane of ["steer", "followUp"] as const) {

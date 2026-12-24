@@ -31,8 +31,8 @@ export default function piChild(pi: ExtensionAPI) {
   let manager: Manager<Answer> | undefined;
   let unsubscribe: (() => void) | undefined;
   let status: ReturnType<typeof footer> | undefined;
-  let userPrompt = false;
-  let initialTurn: "prompt" | "steering" | undefined;
+  let userPrompt: boolean | undefined;
+  let initialTurn: "preparing" | "prompt" | "steering" | undefined;
   type QueuedInput = {
     text: string;
     user: boolean;
@@ -42,10 +42,9 @@ export default function piChild(pi: ExtensionAPI) {
   const queuedInputs: QueuedInput[] = [];
   let uncertain = 0;
 
-  function clearInputTracking() {
-    userPrompt = false;
-    initialTurn = undefined;
-    queuedInputs.length = uncertain = 0;
+  function clearInputTracking(keepQueue = false) {
+    userPrompt = initialTurn = undefined;
+    if (!keepQueue) queuedInputs.length = uncertain = 0;
   }
 
   const tool: ToolDefinition<typeof parameters> = {
@@ -214,19 +213,27 @@ export default function piChild(pi: ExtensionAPI) {
   });
   pi.on("input", (event, ctx) => {
     if (!manager) return;
-    // An idle input may be intercepted or rejected. Never carry its source over to the next input.
     if (!event.streamingBehavior) {
+      // Pi checks streaming again after async input hooks. An overlapping
+      // idle prompt may queue without a second input event or a known lane.
+      if (userPrompt !== undefined) {
+        uncertain += queuedInputs.length + 1;
+        queuedInputs.length = 0;
+      }
       userPrompt = event.source !== "extension";
       return;
     }
+    const pending = ctx.hasPendingMessages();
+    // An earlier run may have left an unknown number of messages queued.
+    if (pending && !queuedInputs.length && !uncertain) uncertain = Infinity;
     if (uncertain) {
       uncertain++;
       return;
     }
-    const pending = ctx.hasPendingMessages();
     const first = queuedInputs[0];
-    if (!pending && first?.head === "confirmed") {
-      // Only a marker previously seen in the queue is known withdrawn.
+    if (!pending && first?.head === "confirmed" && initialTurn === "preparing") {
+      // Only before agent_start can we rule out a delivery already in
+      // progress. Pi removes queue text before calling message_start hooks.
       queuedInputs.shift();
     } else if (pending && queuedInputs.length === 1 && first.head === "alone") {
       first.head = "confirmed";
@@ -239,17 +246,13 @@ export default function piChild(pi: ExtensionAPI) {
   pi.on("before_agent_start", event => {
     // Only a newly accepted run consumes the idle input marker. A rejected RPC
     // prompt during streaming must not give the next follow-up a new budget.
-    initialTurn = event.messageType === "user" ? "prompt" : undefined;
+    initialTurn = event.messageType === "user" ? "preparing" : undefined;
     if (initialTurn && userPrompt) manager?.newRequest();
-    userPrompt = false;
+    userPrompt = undefined;
   });
   pi.on("message_start", ({ message }, ctx) => {
     if (message.role === "assistant") initialTurn = undefined;
     if (!manager || message.role !== "user") return;
-    // Pi removes queue text on every user message, including a matching
-    // initial prompt. An empty queue seen here isn't proof of withdrawal.
-    const pending = ctx.hasPendingMessages();
-    if (!pending && queuedInputs[0]?.head === "confirmed") queuedInputs[0].head = undefined;
     // The initial prompt was accounted for above. Before the first response
     // Pi can deliver steers, but it cannot have drained any follow-ups yet.
     if (initialTurn === "prompt") {
@@ -271,7 +274,7 @@ export default function piChild(pi: ExtensionAPI) {
       // An isolated FIFO pair proves order if the first was already queued
       // before the second, and both must have survived withdrawal.
       if (queuedInputs.length !== 2 || first.head !== "confirmed" ||
-          first.lane !== candidates[1].lane || !pending) {
+          first.lane !== candidates[1].lane || !ctx.hasPendingMessages()) {
         // Never guess which source to retire. Each submission can deliver
         // at most once. Handled or withdrawn inputs can leave us uncertain
         // until settlement, even if the queue temporarily looks empty.
@@ -286,6 +289,7 @@ export default function piChild(pi: ExtensionAPI) {
     if (delivered.user && delivered.text === text) manager.newRequest();
   });
   pi.on("agent_start", (_event, ctx) => {
+    if (initialTurn === "preparing") initialTurn = "prompt";
     // Automatic retries can replace the run signal without settling.
     const current = manager;
     if (current?.outstanding) {
@@ -293,7 +297,9 @@ export default function piChild(pi: ExtensionAPI) {
     }
   });
   async function settle(aborted: boolean, ctx: ExtensionContext) {
-    clearInputTracking();
+    // Aborting a run doesn't clear Pi's queues. Their inputs can be
+    // delivered after the next prompt and must retain their sources.
+    clearInputTracking(aborted || ctx.hasPendingMessages());
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;
