@@ -53,8 +53,10 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
     bold: (value: string) => `\x1b[1m${value}\x1b[22m`,
     fg: (_color: string, value: string) => `\x1b[35m${value}\x1b[39m`,
   } as ExtensionUIContext["theme"];
+  const notifications: string[] = [];
   const ui = {
     theme,
+    notify(message: string) { notifications.push(message); },
     setStatus(key: string, value?: string) {
       if (value === undefined) statuses.delete(key);
       else statuses.set(key, value);
@@ -78,7 +80,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-  } satisfies Pick<ExtensionUIContext, "theme" | "setStatus" | "setWidget" | "onTerminalInput">;
+  } satisfies Pick<ExtensionUIContext, "theme" | "notify" | "setStatus" | "setWidget" | "onTerminalInput">;
   const manager = new Manager<void>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
   const bar = footer(ui as ExtensionUIContext, manager, undefined, view, save);
   let cleared = false;
@@ -99,7 +101,8 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
     });
   }
   return {
-    tui, prompt, editor, above, below, bottom, builtin, originalMouse, manager, click, clear, listeners, statuses, originalStatuses,
+    tui, prompt, editor, above, below, bottom, builtin, originalMouse, manager, bar, click, clear,
+    listeners, statuses, originalStatuses, notifications,
     advance(ms: number) {
       now += ms;
       bar.paint();
@@ -172,6 +175,59 @@ test("F3 previews filters, saves on Enter, and leaves real counts and actions in
   await Promise.resolve();
   assert.deepEqual(writes[1], defaultView);
   assert.match(overview().join("\n"), /Earlier request/);
+});
+
+test("F3 keeps its draft and owns Enter and Esc after the Running-only footer disappears", async t => {
+  const writes: View[] = [];
+  const { bar, submit, click, input, overview, statuses } = setup(t, undefined, defaultView,
+    async (_, next) => { writes.push(next); return true; });
+  bar.setBar([{ id: "running", format: "short" }]);
+
+  for (const key of [escape, enter]) {
+    const child = submit("Last running child");
+    click("▪");
+    assert.match(overview()[1], key === escape ? /Children  1 / : /Children  2 /);
+    assert.equal(input(f3), true);
+    assert.equal(input(right), true); // Hide completed children.
+    child.resolve();
+    await child.result;
+    assert.equal(statuses.has("pi-workers"), false);
+    assert.match(overview()[1], /Preview  0\//);
+    assert.match(overview().join("\n"), /No matching children/);
+    assert.equal(input(key), true, "the parent prompt must not receive the key");
+    if (key === enter) {
+      bar.paint();
+      assert.match(overview()[1], /Saving/);
+      assert.equal(input(enter), true);
+      await Promise.resolve();
+    }
+    assert.deepEqual(writes, key === escape ? [] : [{ ...defaultView, completed: false }]);
+    assert.deepEqual(overview(), []);
+    assert.equal(input(enter), false);
+  }
+
+  const next = submit("Next child");
+  click("▪");
+  assert.match(overview()[1], /Children  1\/3/);
+  next.resolve();
+  await next.result;
+  assert.deepEqual(overview(), [], "a plain overview still closes with the footer");
+});
+
+test("a failed F3 save still reports the conflict if the footer vanishes while saving", async t => {
+  const pending = Promise.withResolvers<boolean>();
+  const { bar, submit, click, input, overview, notifications } = setup(t, undefined, defaultView, () => pending.promise);
+  bar.setBar([{ id: "running", format: "short" }]);
+  const child = submit("Finishing");
+  click("▪");
+  for (const key of [f3, right, enter]) assert.equal(input(key), true);
+  child.resolve();
+  await child.result;
+  assert.match(overview()[1], /Saving/);
+  pending.resolve(false);
+  await pending.promise;
+  assert.deepEqual(overview(), []);
+  assert.match(notifications[0], /Settings changed/);
 });
 
 test("a completed-only branch can be emptied and restored by keyboard without touching the footer", async t => {
