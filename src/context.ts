@@ -38,7 +38,6 @@ export async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal) 
 }
 
 export async function launchPlan(events: Events, model: string, cwd: string, signal: AbortSignal, preset = "Default") {
-  if (typeof preset !== "string" || !preset.trim()) throw new Error("Invalid Pi Context preset.");
   signal.throwIfAborted();
   const pending = request<Plan | undefined>(events, "pi-context:launch-v2", { preset, model, cwd });
   const plan = pending && await untilAborted(pending, signal);
