@@ -23,22 +23,39 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const resets = t.mock.method(Manager.prototype, "newRequest");
   let automation!: ExtensionAPI;
   let handleAutomation = false;
-  const delayed = Promise.withResolvers<void>();
+  let aliasTarget = "X";
+  let delayed = Promise.withResolvers<void>();
+  let delayText: string | undefined;
+  let rewriting = Promise.withResolvers<void>();
   let gate: { started: PromiseWithResolvers<void>; resume: PromiseWithResolvers<void> } | undefined;
   const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
+  let beforeDelivery: (() => Promise<void>) | undefined;
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [
+    pi => {
+      pi.on("message_start", ({ message }) => {
+        if (message.role === "user" && typeof message.content !== "string" &&
+            message.content.some(part => part.type === "text" && part.text === "X")) return beforeDelivery?.();
+      });
+    },
     piChild,
     pi => {
       automation = pi;
       pi.on("input", event => {
-        if (event.text === "delayed") return delayed.promise;
+        if (event.text === "delayed" || event.text === delayText) {
+          delayText = undefined;
+          return delayed.promise;
+        }
         if (event.source === "extension" && event.text === "alias for duplicate") {
           return { action: "transform", text: "duplicate" };
         }
-        if (event.text === "alias for X") {
-          return handleAutomation ? { action: "handled" } : { action: "transform", text: "X" };
+        if (event.text === "delayed alias") {
+          rewriting.resolve();
+          return delayed.promise.then(() => ({ action: "transform" as const, text: "X" }));
         }
-        if (event.text === "X" && !handleAutomation) return { action: "handled" };
+        if (event.text === "alias for X") {
+          return handleAutomation ? { action: "handled" } : { action: "transform", text: aliasTarget };
+        }
+        if (event.text === aliasTarget && !handleAutomation) return { action: "handled" };
         if (event.text === "swallowed") return { action: "handled" };
         if (event.source !== "extension" && event.text === "original") return { action: "transform", text: "rewritten" };
         if (event.source === "extension" && event.text === "alias") return { action: "transform", text: "original" };
@@ -59,6 +76,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const errors: string[] = [];
   await session.bindExtensions({ onError: error => errors.push(error.error) });
   assert.ok(session.getActiveToolNames().includes("pi_child"));
+  let abortNext = false;
   session.agent.streamFunction = model => {
     const stream = createAssistantMessageEventStream();
     const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
@@ -67,7 +85,11 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       model: model.id, timestamp: Date.now(), stopReason: "stop",
       usage: { ...counts, totalTokens: 0, cost: counts },
     };
-    stream.push({ type: "done", reason: "stop", message });
+    if (abortNext) {
+      abortNext = false;
+      void session.abort();
+      stream.push({ type: "error", reason: "aborted", error: { ...message, stopReason: "aborted" } });
+    } else stream.push({ type: "done", reason: "stop", message });
     return stream;
   };
 
@@ -92,13 +114,13 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       unsubscribe();
     }
   }
-  async function run(whileStarting: () => Promise<void>) {
+  async function run(whileStarting: () => Promise<void>, prompt = "start") {
     deliveries.length = 0;
     resets.mock.resetCalls();
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     gate = { started, resume };
-    const completion = session.prompt("start", { source: "rpc" });
+    const completion = session.prompt(prompt, { source: "rpc" });
     await Promise.race([started.promise, completion]);
     assert.equal(gate, undefined, "the prompt must enter before_agent_start");
     try {
@@ -108,6 +130,10 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       await completion;
     }
     assert.deepEqual(errors, []);
+  }
+
+  function sharesBudget(...texts: string[]) {
+    assert.deepEqual(deliveries, ["start", ...texts].map(text => [text, 1]));
   }
 
   for (const input of ["original", "alias"]) {
@@ -148,13 +174,36 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["edited", 2], ["next user", 3]]);
 
-  await run(async () => {
-    await enqueueAutomation("withdrawn automation", "withdrawn automation");
-    session.clearQueue();
-    await session.followUp("genuine resubmission");
-    await session.followUp("another follow-up");
+  await t.test("initial prompt can hide a queued copy from pending-message observations", async t => {
+    let queued = false;
+    t.after(automation.on("turn_end", async () => {
+      if (!queued) {
+        queued = true;
+        await session.followUp("Q");
+      }
+    }));
+    await run(async () => {
+      await enqueueAutomation("start", "start");
+      aliasTarget = "start";
+      assert.equal(await session.followUp("start"), "handled");
+      aliasTarget = "X";
+    });
+    sharesBudget("start", "Q");
   });
-  assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2], ["another follow-up", 3]]);
+
+  // Only an intervening observation of the nonempty queue proves that
+  // the automation was withdrawn, rather than still in an input hook.
+  for (const observed of [false, true]) {
+    await run(async () => {
+      await enqueueAutomation("withdrawn automation", "withdrawn automation");
+      if (observed) assert.equal(await session.followUp("swallowed"), "handled");
+      session.clearQueue();
+      await session.followUp("genuine resubmission");
+      await session.followUp("another follow-up");
+    });
+    if (observed) assert.deepEqual(deliveries, [["start", 1], ["genuine resubmission", 2], ["another follow-up", 3]]);
+    else sharesBudget("genuine resubmission", "another follow-up");
+  }
 
   await run(async () => {
     await session.followUp("original");
@@ -163,11 +212,290 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
 
-  await run(async () => {
+  async function checkBudget(name: string, prepare: () => Promise<void>, expected: [string, number][]) {
+    await t.test(name, async t => {
+      const before = session.sessionManager.getBranch().length;
+      const accepted: string[] = [];
+      const ids: number[] = [];
+      const previous = resets.mock.calls.at(-1)?.this;
+      // Try to spend the one launch on every delivery, including automated X.
+      t.after(session.subscribe(event => {
+        if (event.type !== "message_start" || event.message.role !== "user") return;
+        const manager = (resets.mock.calls[0]?.this ?? previous) as Manager<unknown>;
+        const text = deliveries.at(-1)![0];
+        try {
+          ids.push(manager.submit(text, undefined, async () => ({ text, sessionId: "fixture", sessionFile: "fixture" })));
+          accepted.push(text);
+        } catch (error) {
+          assert.match((error as Error).message, /launch limit reached/);
+        }
+      }));
+      await run(prepare, expected[0][0]);
+      assert.deepEqual(accepted, expected.filter(([, count], i) => count > (expected[i - 1]?.[1] ?? 0)).map(([text]) => text));
+      assert.deepEqual(deliveries, expected);
+      const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
+        entry.type === "custom_message" && entry.customType === "pi-child" ? [(entry.details as { taskId: number }).taskId] : []);
+      assert.deepEqual(results, ids);
+    });
+  }
+
+  for (const [automated, handled] of [["followUp", "steer"], ["followUp", "followUp"], ["steer", "steer"]] as const) {
+    for (const prefix of [[], ["first", "second"]]) {
+      await checkBudget(`${automated} rewritten to handled ${handled} after ${prefix.length} genuine inputs`, async () => {
+        for (const text of prefix) assert.equal(await session[automated](text), "queued");
+        await enqueueAutomation("alias for X", "X", automated);
+        assert.equal(await session[handled]("X"), "handled");
+      }, ["start", ...prefix, "X"].map(text => [text, 1]));
+    }
+  }
+
+  await checkBudget("two genuine follow-ups renew the budget independently", async () => {
+    await session.followUp("first");
+    await session.followUp("second");
+  }, [["start", 1], ["first", 2], ["second", 3]]);
+
+  await checkBudget("refill hides withdrawal of the only confirmed user", async () => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    handleAutomation = true;
+    assert.equal(await session.followUp("X"), "queued");
+    handleAutomation = false;
+    const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+    await rewriting.promise;
+    assert.deepEqual(session.clearQueue().followUp, ["X"]);
+    delayed.resolve();
+    assert.equal(await alias, "queued");
+    await session.followUp("Q");
+  }, [["start", 1], ["X", 1], ["Q", 1]]);
+
+  for (const overtaking of [["D"], ["D", "E"]]) {
+    await checkBudget(`delayed automation overtaken by ${overtaking.join(", ")}`, async () => {
+      delayed = Promise.withResolvers<void>();
+      rewriting = Promise.withResolvers<void>();
+      const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      for (const text of overtaking) assert.equal(await session.followUp(text), "queued");
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      assert.equal(await alias, "queued");
+    }, ["start", ...overtaking, "X"].map(text => [text, 1]));
+  }
+
+  await checkBudget("an empty queue during delivery is not a withdrawal", async () => {
     await enqueueAutomation("alias for X", "X");
     assert.equal(await session.followUp("X"), "handled");
+    beforeDelivery = async () => {
+      assert.equal(session.pendingMessageCount, 0);
+      assert.equal(await session.followUp("C"), "queued");
+    };
+  }, [["start", 1], ["X", 1], ["C", 1]]);
+  beforeDelivery = undefined;
+
+  await run(async () => {
+    await enqueueAutomation("continue", "continue");
+    abortNext = true;
   });
-  assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+  assert.equal(session.pendingMessageCount, 1);
+  await checkBudget("aborting preserves the source of a surviving follow-up", async () => {
+    assert.equal(await session.followUp("continue"), "queued");
+  }, [["start", 1], ["continue", 1], ["continue", 2]]);
+
+  await run(async () => {
+    await enqueueAutomation("start", "start");
+    abortNext = true;
+  });
+  assert.equal(session.pendingMessageCount, 0);
+  await checkBudget("abort preserves a follow-up hidden by the initial prompt", async () => {
+    aliasTarget = "start";
+    assert.equal(await session.followUp("start"), "handled");
+    aliasTarget = "X";
+  }, [["go", 1], ["start", 1]]);
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  const idleAutomation = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
+  await rewriting.promise;
+  await checkBudget("an idle prompt can queue when its rewrite finishes during a run", async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    delayed.resolve();
+    await idleAutomation;
+  }, [["start", 0], ["X", 0]]);
+
+  await session.prompt("swallowed");
+  await checkBudget("a handled idle user prompt does not taint genuine follow-ups", async () => {
+    await session.followUp("first");
+    await session.followUp("second");
+  }, [["start", 1], ["first", 2], ["second", 3]]);
+
+  await run(async () => {
+    await enqueueAutomation("withdrawn", "withdrawn");
+    session.clearQueue();
+    abortNext = true;
+  });
+  await checkBudget("clearing before abort leaves no stale automation", async () => {
+    await session.followUp("Q");
+    await session.followUp("R");
+  }, [["start", 1], ["Q", 2], ["R", 3]]);
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  let held: Promise<unknown>;
+  await run(async () => {
+    held = session.followUp("delayed alias", undefined, { source: "extension" });
+    await rewriting.promise;
+  });
+  await checkBudget("a hook still rewriting at settlement can queue in the next run", async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    delayed.resolve();
+    assert.equal(await held, "queued");
+  }, [["start", 1], ["X", 1]]);
+
+  for (const custom of [false, true]) {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    resets.mock.resetCalls();
+    deliveries.length = 0;
+    const idle = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
+    await rewriting.promise;
+    if (custom) {
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      gate = { started, resume };
+      const runCustom = session.sendCustomMessage({ customType: "trigger", content: "go", display: false, details: {} },
+        { triggerTurn: true });
+      await started.promise;
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      await idle;
+      resume.resolve();
+      await runCustom;
+    } else {
+      await session.prompt("X");
+      delayed.resolve();
+      await idle;
+    }
+    assert.deepEqual(deliveries, [["X", 0]]);
+  }
+  delayed = Promise.withResolvers<void>();
+
+  // Both hooks can see an empty queue, without a withdrawal between them.
+  for (const lane of ["steer", "followUp"] as const) {
+    await t.test(`overlapping automation and handled ${lane}`, async () => {
+      await run(async () => {
+        assert.deepEqual(await Promise.all([
+          session.followUp("alias for X", undefined, { source: "extension" }),
+          session[lane]("X"),
+        ]), ["queued", "handled"]);
+      });
+      assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+    });
+  }
+
+  await t.test("repeated handled steer is not a resubmission", async () => {
+    await run(async () => {
+      assert.equal(await session.steer("X"), "handled");
+      await session.followUp("Y");
+      assert.equal(await session.steer("X"), "handled");
+      await enqueueAutomation("alias for X", "X", "steer");
+      await session.followUp("Z");
+    });
+    // X could also be a genuine steer with automation still due at Y.
+    sharesBudget("X", "Y", "Z");
+  });
+
+  await t.test("an older delayed hook can fill the queue instead of the latest input", async () => {
+    await run(async () => {
+      const older = session.followUp("delayed");
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      assert.equal(await older, "queued");
+      await enqueueAutomation("alias for X", "X");
+    });
+    // Both user markers saw empty; Pi doesn't say which one filled it.
+    assert.deepEqual(deliveries, [["start", 1], ["delayed", 1], ["X", 1]]);
+  });
+
+  await t.test("a delayed input can queue behind later automation", async () => {
+    delayed = Promise.withResolvers<void>();
+    await run(async () => {
+      assert.equal(await session.followUp("X"), "handled");
+      const older = session.followUp("delayed");
+      await enqueueAutomation("alias for X", "X");
+      delayed.resolve();
+      assert.equal(await older, "queued");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["delayed", 1]]);
+  });
+
+  await t.test("clearing the queue during a rewrite removes the message ahead of automation", async () => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    await run(async () => {
+      await session.followUp("P");
+      assert.equal(await session.followUp("X"), "handled");
+      const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      assert.deepEqual(session.clearQueue().followUp, ["P"]);
+      delayed.resolve();
+      assert.equal(await alias, "queued");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
+  });
+
+  await t.test("a refill after clearQueue is not proof of a pending handled user", async () => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    await run(async () => {
+      assert.equal(await session.followUp("X"), "handled");
+      await session.followUp("P");
+      const alias = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      assert.deepEqual(session.clearQueue().followUp, ["P"]);
+      delayed.resolve();
+      assert.equal(await alias, "queued");
+      await session.followUp("Q");
+    });
+    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ["Q", 1]]);
+  });
+
+  await t.test("a rewritten steer can consume the text match of a still-pending follow-up", async t => {
+    let turn = 0;
+    t.after(automation.on("turn_end", async () => {
+      if (++turn === 1) {
+        assert.equal(await session.steer("X"), "handled");
+        await session.followUp("rewritten");
+        await session.steer("original");
+      } else if (turn === 2) {
+        await enqueueAutomation("alias for X", "X", "steer");
+      }
+    }));
+    await run(async () => {});
+    assert.deepEqual(deliveries, [["start", 1], ["rewritten", 2], ["X", 2], ["rewritten", 2]]);
+  });
+
+  for (const automate of [false, true]) {
+    await t.test(`overtaken follow-up queues late, automated steer: ${automate}`, async t => {
+      delayed = Promise.withResolvers<void>();
+      let older: Promise<unknown>;
+      t.after(automation.on("message_start", async ({ message }) => {
+        if (message.role !== "user" || typeof message.content === "string" ||
+            !message.content.some(part => part.type === "text" && part.text === "overtook")) return;
+        delayed.resolve();
+        assert.equal(await older, "queued");
+        assert.equal(await session.steer("X"), "handled");
+        if (automate) await enqueueAutomation("alias for X", "X", "steer");
+      }));
+      await run(async () => {
+        older = session.followUp("delayed");
+        await session.followUp("overtook");
+      });
+      // Without automation the late input is identifiable. Otherwise X
+      // could have been genuine with the rewritten steer still to come.
+      assert.deepEqual(deliveries, automate
+        ? [["start", 1], ["overtook", 2], ["X", 2], ["delayed", 2]]
+        : [["start", 1], ["overtook", 2], ["delayed", 3]]);
+    });
+  }
 
   // With another item already pending these histories look identical to Pi
   // Child: either the automation or the user was handled by a later hook.
@@ -178,39 +506,57 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         handleAutomation ? "handled" : "queued");
       assert.equal(await session.followUp("X"), handleAutomation ? "queued" : "handled");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
+    sharesBudget("first", "X");
   }
 
-  // The handled user marker can also precede the rewritten automation
-  // in the same batch. Neither neighboring genuine input should be lost.
+  // Exactly the same markers and deliveries whether X or B was handled.
+  // This also holds when overlapping hooks both see an empty queue.
+  // A handled input leaves the source unresolved even when C arrives.
   handleAutomation = false;
-  for (const trailing of [[], ["B"], ["B", "C"]]) {
+  for (aliasTarget of ["X", "B"]) {
+    for (const prefix of [false, true]) {
+      for (const trailing of [false, true]) {
+        await run(async () => {
+          if (prefix) assert.equal(await session.followUp("first"), "queued");
+          if (aliasTarget === "X") {
+            assert.equal(await session.followUp("X"), "handled");
+            await enqueueAutomation("alias for X", "X");
+            assert.equal(await session.followUp("B"), "queued");
+          } else {
+            assert.deepEqual(await Promise.all([
+              session.followUp("X"),
+              session.followUp("alias for X", undefined, { source: "extension" }),
+            ]), ["queued", "queued"]);
+            assert.equal(await session.followUp("B"), "handled");
+          }
+          if (trailing) assert.equal(await session.followUp("C"), "queued");
+        });
+        sharesBudget(...(prefix ? ["first"] : []), "X", "B", ...(trailing ? ["C"] : []));
+      }
+    }
+  }
+  aliasTarget = "X";
+
+  for (const intervening of [false, true]) {
     await run(async () => {
-      assert.equal(await session.followUp("first"), "queued");
+      await session.followUp("first");
       assert.equal(await session.followUp("X"), "handled");
+      if (intervening) assert.equal(await session.followUp("swallowed"), "handled");
       await enqueueAutomation("alias for X", "X");
-      for (const text of trailing) assert.equal(await session.followUp(text), "queued");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2], ...trailing.map((text, i) => [text, 3 + i])]);
+    sharesBudget("first", "X");
   }
 
-  await run(async () => {
-    await session.followUp("first");
-    assert.equal(await session.followUp("X"), "handled");
-    assert.equal(await session.followUp("swallowed"), "handled");
-    await enqueueAutomation("alias for X", "X");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
-
-  // If both ambiguous inputs actually reached Pi, the extra delivery
-  // must not spend the next genuine user's marker on rewritten automation.
+  // Identical deliveries alone don't tell us which hook finished first.
+  // A distinct tail submitted in the same batch doesn't prove order either.
   await run(async () => {
     await session.followUp("first");
     await session.followUp("second");
     await enqueueAutomation("alias for duplicate", "duplicate");
     await session.followUp("duplicate");
+    await session.followUp("tail");
   });
-  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 2], ["duplicate", 2], ["duplicate", 3]]);
+  sharesBudget("first", "second", "duplicate", "duplicate", "tail");
 
   // A handled steer can leave the same stale marker ahead of follow-ups.
   await run(async () => {
@@ -220,14 +566,29 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["X", 2]]);
 
-  // With only two candidates left and another delivery pending, both
-  // inputs must have made it through the later hook.
+  // Even two remaining deliveries don't identify which came first. The
+  // extension can queue a rewrite to "second" before the user's hook ends.
+  for (aliasTarget of ["X", "second"]) {
+    delayed = Promise.withResolvers<void>();
+    await run(async () => {
+      await session.followUp("first");
+      if (aliasTarget === "second") delayText = "second";
+      const second = session.followUp("second");
+      if (aliasTarget === "X") await second;
+      await enqueueAutomation("alias for X", aliasTarget);
+      delayed.resolve();
+      assert.equal(await second, "queued");
+    });
+    sharesBudget("first", "second", aliasTarget);
+  }
+  aliasTarget = "X";
+
+  // With no intervening delivery the user was already queued ahead of automation.
   await run(async () => {
-    await session.followUp("first");
     await session.followUp("second");
     await enqueueAutomation("alias for X", "X");
   });
-  assert.deepEqual(deliveries, [["start", 1], ["first", 2], ["second", 3], ["X", 3]]);
+  assert.deepEqual(deliveries, [["start", 1], ["second", 2], ["X", 2]]);
 
   for (const input of ["duplicate", "alias for duplicate"]) {
     await run(async () => {
@@ -236,8 +597,25 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         session.followUp("duplicate"),
       ]);
     });
+    assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 1]]);
+
+    await run(async () => {
+      await enqueueAutomation(input, "duplicate");
+      assert.equal(await session.followUp("duplicate"), "queued");
+    });
     assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 2]]);
   }
+
+  // Reverse the actual delivery order without changing either input marker.
+  delayed = Promise.withResolvers<void>();
+  await run(async () => {
+    delayText = "duplicate";
+    const older = session.followUp("duplicate", undefined, { source: "extension" });
+    assert.equal(await session.followUp("duplicate"), "queued");
+    delayed.resolve();
+    assert.equal(await older, "queued");
+  });
+  assert.deepEqual(deliveries, [["start", 1], ["duplicate", 1], ["duplicate", 1]]);
 
   for (const [first, second] of [["extension", "rpc"], ["rpc", "extension"], ["rpc", "rpc"]] as const) {
     await run(async () => {
@@ -246,9 +624,22 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         session.followUp("B", undefined, { source: second }),
       ]);
     });
-    const count = first === "rpc" ? 2 : 1;
-    assert.deepEqual(deliveries, [["start", 1], ["A", count], ["B", second === "rpc" ? count + 1 : count]]);
+    if (first === "rpc" && second === "rpc") assert.deepEqual(deliveries, [["start", 1], ["A", 2], ["B", 3]]);
+    else sharesBudget("A", "B");
   }
+
+  // Once every ambiguous input has delivered, a new user is identifiable
+  // even before the current run settles.
+  const afterPair = session.subscribe(event => {
+    if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "B") {
+      void session.followUp("fresh");
+    }
+  });
+  await run(async () => {
+    await Promise.all([session.followUp("A", undefined, { source: "extension" }), session.followUp("B")]);
+  });
+  afterPair();
+  assert.deepEqual(deliveries, [["start", 1], ["A", 1], ["B", 1], ["fresh", 2]]);
 
   // The same visible history as a withdrawn user followed by a rewritten
   // extension input. Pi never reports which input the later hook handled.
@@ -267,24 +658,27 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["X", 1]]);
 
+  // At B, a withdrawn "continue" and a delayed one still waiting behind
+  // automated B are indistinguishable. Neither submission was observed alone.
   handleAutomation = false;
-  for (const trailing of [["B"], ["B", "C"]]) {
+  for (aliasTarget of ["X", "B"]) {
+    delayed = Promise.withResolvers<void>();
     await run(async () => {
-      assert.equal(await session.followUp("X"), "handled");
-      await enqueueAutomation("alias for X", "X");
-      for (const text of trailing) await session.followUp(text);
+      delayText = aliasTarget === "B" ? "continue" : undefined;
+      const older = session.followUp("continue");
+      if (aliasTarget === "X") {
+        await older;
+        session.clearQueue();
+      }
+      await session.followUp("continue");
+      assert.equal(await session.followUp("B"), aliasTarget === "B" ? "handled" : "queued");
+      await enqueueAutomation("alias for X", aliasTarget);
+      delayed.resolve();
+      await older;
     });
-    assert.deepEqual(deliveries, [["start", 1], ["X", 1], ...trailing.map((text, i) => [text, 2 + i])]);
+    assert.deepEqual(deliveries, [["start", 1], ["continue", 1], ["B", 1], [aliasTarget === "B" ? "continue" : "X", 1]]);
   }
-
-  await run(async () => {
-    await session.followUp("continue");
-    session.clearQueue();
-    await session.followUp("continue");
-    await session.followUp("B");
-    await enqueueAutomation("E", "E");
-  });
-  assert.deepEqual(deliveries, [["start", 1], ["continue", 2], ["B", 3], ["E", 3]]);
+  aliasTarget = "X";
 
   await run(async () => {
     await session.followUp("original");
@@ -302,21 +696,31 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       ]);
       await session.followUp("duplicate");
     });
-    assert.deepEqual(deliveries, [["start", 1], ["A", 1], [second === "B" ? "B" : "duplicate", 1], ["duplicate", 2]]);
+    sharesBudget("A", second === "B" ? "B" : "duplicate", "duplicate");
   }
 
-  const queueAfterDrain = session.subscribe(event => {
-    if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
-      void session.followUp("alias for X", undefined, { source: "extension" });
-      void session.followUp("B");
-    }
-  });
-  await run(async () => {
-    await session.followUp("drain");
-    assert.equal(await session.followUp("X"), "handled");
-  });
-  queueAfterDrain();
-  assert.deepEqual(deliveries, [["start", 1], ["drain", 2], ["X", 2], ["B", 3]]);
+  // A drain doesn't resolve whether X was handled or is still in a hook.
+  for (aliasTarget of ["X", "B"]) {
+    delayed = Promise.withResolvers<void>();
+    delayText = aliasTarget === "B" ? "X" : undefined;
+    const queueAfterDrain = session.subscribe(event => {
+      if (event.type === "message_start" && event.message.role === "user" && deliveries.at(-1)?.[0] === "drain") {
+        delayed.resolve();
+        void session.followUp("alias for X", undefined, { source: "extension" });
+        void session.followUp("B");
+      }
+    });
+    await run(async () => {
+      await session.followUp("drain");
+      if (delayText) void session.followUp("X");
+      else assert.equal(await session.followUp("X"), "handled");
+    });
+    queueAfterDrain();
+    assert.deepEqual(deliveries, [["start", 1], ["drain", 2], ["X", 2], ["B", 2]]);
+  }
+  delayText = undefined;
+  aliasTarget = "X";
+  delayed = Promise.withResolvers<void>();
 
   // A later input may still be inside another extension when the first
   // message leaves an apparently empty queue.

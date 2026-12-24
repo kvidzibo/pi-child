@@ -31,15 +31,23 @@ export default function piChild(pi: ExtensionAPI) {
   let manager: Manager<Answer> | undefined;
   let unsubscribe: (() => void) | undefined;
   let status: ReturnType<typeof footer> | undefined;
-  let userPrompt = false;
-  let startingUserMessage = false;
-  type QueuedInput = { text: string; user: boolean; batch: number; startsBatch: boolean; possiblyDelivered?: boolean };
-  let batch = 0;
-  const queuedInputs = { steer: [] as QueuedInput[], followUp: [] as QueuedInput[] };
+  let initialTurn: "preparing" | "prompt" | "steering" | undefined;
+  type QueuedInput = {
+    text: string;
+    user: boolean;
+    lane: "steer" | "followUp" | "unknown";
+    head?: "alone" | "confirmed";
+  };
+  const idleInputs: QueuedInput[] = [];
+  const queuedInputs: QueuedInput[] = [];
+  let uncertain = 0;
+  let queuedAtAbort = false;
 
-  function clearInputTracking() {
-    userPrompt = startingUserMessage = false;
-    queuedInputs.steer.length = queuedInputs.followUp.length = 0;
+  function clearInputTracking(keepQueue = false) {
+    idleInputs.length = 0;
+    initialTurn = undefined;
+    queuedAtAbort = false;
+    if (!keepQueue) queuedInputs.length = uncertain = 0;
   }
 
   const tool: ToolDefinition<typeof parameters> = {
@@ -175,6 +183,9 @@ export default function piChild(pi: ExtensionAPI) {
     manager = new Manager<Answer>(settings, () => status?.paint());
     restoreStats(ctx);
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
+      // The agent queue can still contain an input whose text Pi removed
+      // from its display queue when delivering an identical initial prompt.
+      queuedAtAbort = event.outcome === "aborted" && event.context.pendingMessages.some(message => message.role === "user");
       const current = manager;
       if (!current?.outstanding || event.outcome !== "completed") return;
       // Tool turns can keep working. Join on a final response while Esc still
@@ -208,67 +219,87 @@ export default function piChild(pi: ExtensionAPI) {
   });
   pi.on("input", (event, ctx) => {
     if (!manager) return;
-    // An idle input may be intercepted or rejected. Never carry its source over to the next input.
-    if (!event.streamingBehavior) userPrompt = event.source !== "extension";
-    else {
-      // A new empty queue can mean withdrawal, but overlapping input
-      // hooks can also both see empty. Keep the candidates until delivery.
-      const startsBatch = !ctx.hasPendingMessages();
-      if (startsBatch) batch++;
-      queuedInputs[event.streamingBehavior].push({ text: event.text, user: event.source !== "extension", batch, startsBatch });
-    }
-  });
-  pi.on("before_agent_start", event => {
-    // Only a newly accepted run consumes the idle input marker. A rejected RPC
-    // prompt during streaming must not give the next follow-up a new budget.
-    startingUserMessage = event.messageType === "user";
-    if (startingUserMessage && userPrompt) manager?.newRequest();
-    userPrompt = false;
-  });
-  pi.on("message_start", ({ message }, ctx) => {
-    if (!manager || message.role !== "user") return;
-    // The run's first user message was already accounted for above, even if
-    // other inputs queued while before_agent_start was running.
-    if (startingUserMessage) {
-      startingUserMessage = false;
+    if (!event.streamingBehavior) {
+      // Pi checks streaming again after async input hooks. An overlapping
+      // idle prompt may queue without a second input event or a known lane.
+      idleInputs.push({ text: event.text, user: event.source !== "extension", lane: "unknown" });
       return;
     }
-    // Pi drains steering before follow-ups but doesn't report removals
-    // (clearQueue, handled input) or attach source IDs to deliveries.
-    const { steer, followUp } = queuedInputs;
-    if (!steer.length && !followUp.length) return;
+    const pending = ctx.hasPendingMessages();
+    // An earlier run may have left an unknown number of messages queued.
+    if (pending && !queuedInputs.length && !uncertain) uncertain = Infinity;
+    if (uncertain) {
+      uncertain++;
+      return;
+    }
+    const first = queuedInputs[0];
+    if (!pending && first?.head === "confirmed" && initialTurn === "preparing") {
+      // Only before agent_start can we rule out a delivery already in
+      // progress. Pi removes queue text before calling message_start hooks.
+      queuedInputs.shift();
+    } else if (pending && queuedInputs.length === 1 && first.head === "alone") {
+      first.head = "confirmed";
+    }
+    queuedInputs.push({
+      text: event.text, user: event.source !== "extension", lane: event.streamingBehavior,
+      head: !pending && !queuedInputs.length ? "alone" : undefined,
+    });
+  });
+  pi.on("before_agent_start", event => {
+    // Only an accepted user run consumes an idle input. A custom trigger
+    // consumes none. If sources overlap, any automation may still queue.
+    initialTurn = event.messageType === "user" ? "preparing" : undefined;
+    if (initialTurn && idleInputs.length) {
+      if (idleInputs.every(item => item.user)) manager?.newRequest();
+      // With mixed sources, keep the extension marker as a possible
+      // queued input. Otherwise consume the most recent submission.
+      const user = idleInputs.findLastIndex(item => item.user);
+      idleInputs.splice(user === -1 ? idleInputs.length - 1 : user, 1);
+    }
+    if (uncertain) uncertain += idleInputs.length;
+    else queuedInputs.push(...idleInputs);
+    idleInputs.length = 0;
+  });
+  pi.on("message_start", ({ message }, ctx) => {
+    if (message.role === "assistant") initialTurn = undefined;
+    if (!manager || message.role !== "user") return;
+    // The initial prompt was accounted for above. Before the first response
+    // Pi can deliver steers, but it cannot have drained any follow-ups yet.
+    if (initialTurn === "prompt") {
+      initialTurn = "steering";
+      return;
+    }
+    if (uncertain) {
+      uncertain--;
+      return;
+    }
+    const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane !== "followUp") : queuedInputs;
+    if (!candidates.length) return;
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
-    const pending = [...steer, ...followUp];
-    const match = pending.findIndex(item => item.text === text);
-    let end = Math.max(0, match);
-    // Don't skip possible rewritten automation. Stale markers (clearQueue
-    // or an ambiguous delivery) still count if Pi has more deliveries
-    // waiting than the matching input alone can explain.
-    const more = ctx.hasPendingMessages();
-    const automation = pending.findIndex(item => !item.user && (item.text === text ||
-      (item.batch >= pending[end].batch && !item.possiblyDelivered) || (more && end === pending.length - 1)));
-    if (automation !== -1) end = Math.min(end, automation);
-    // Rewritten automation may match a withdrawn user in an earlier batch.
-    // Within a batch the first input made the queue nonempty, but a later
-    // user may have been handled while that first input was still pending.
-    const candidate = pending[end];
-    const later = pending.findIndex(item => !item.user && !item.possiblyDelivered && (item.batch > candidate.batch ||
-      (item.batch === candidate.batch && !candidate.startsBatch && !item.startsBatch)));
-    // If Pi still has a delivery queued, the last marker can't explain this
-    // one too. An adjacent pair may have produced one message or two.
-    const ambiguous = end === match && candidate.user && later > end && !(more && later === pending.length - 1) &&
-      (candidate.batch === pending[later].batch ||
-        !pending.slice(end + 1, later).some(item => item.user && item.text === text && item.batch === pending[later].batch));
-    if (ambiguous && later === end + 1) pending[later].possiblyDelivered = true;
-    // Later inputs may still be inside async hooks, even if Pi's queue is empty.
-    const consumed = steer.splice(0, end + 1).length;
-    followUp.splice(0, end + 1 - consumed);
-    if (!ambiguous && end === match && pending[end].user && !pending.some(item => !item.user && item.text === text)) {
-      manager.newRequest();
+    const first = candidates[0];
+    let delivered = candidates.find(item => item.text === text) ?? first;
+    if (candidates.some(item => item.user !== first.user)) {
+      // Pi reports neither clearQueue nor which async hook finished first.
+      // An isolated FIFO pair proves order if the first was already queued
+      // before the second, and both must have survived withdrawal.
+      if (queuedInputs.length !== 2 || first.head !== "confirmed" ||
+          first.lane !== candidates[1].lane || !ctx.hasPendingMessages()) {
+        // Never guess which source to retire. Each submission can deliver
+        // at most once. Handled or withdrawn inputs can leave us uncertain
+        // until settlement, even if the queue temporarily looks empty.
+        uncertain = queuedInputs.length - 1;
+        queuedInputs.length = 0;
+        return;
+      }
+      delivered = first;
     }
+    if (candidates.length > 1) first.head = undefined;
+    queuedInputs.splice(queuedInputs.indexOf(delivered), 1);
+    if (delivered.user && delivered.text === text) manager.newRequest();
   });
   pi.on("agent_start", (_event, ctx) => {
+    if (initialTurn === "preparing") initialTurn = "prompt";
     // Automatic retries can replace the run signal without settling.
     const current = manager;
     if (current?.outstanding) {
@@ -276,7 +307,13 @@ export default function piChild(pi: ExtensionAPI) {
     }
   });
   async function settle(aborted: boolean, ctx: ExtensionContext) {
-    clearInputTracking();
+    // RPC abort can leave Pi's queue intact; Escape clears it first. On
+    // normal completion an unobserved extension input may still be in a
+    // hook and queue after settlement. Carry that uncertainty forward.
+    const pending = queuedAtAbort || ctx.hasPendingMessages();
+    const inFlight = !pending && !aborted ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
+    clearInputTracking(pending);
+    queuedInputs.push(...inFlight);
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;
