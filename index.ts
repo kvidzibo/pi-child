@@ -41,10 +41,12 @@ export default function piChild(pi: ExtensionAPI) {
   const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
   let uncertain = 0;
+  let queuedAtAbort = false;
 
   function clearInputTracking(keepQueue = false) {
     idleInputs.length = 0;
     initialTurn = undefined;
+    queuedAtAbort = false;
     if (!keepQueue) queuedInputs.length = uncertain = 0;
   }
 
@@ -181,6 +183,9 @@ export default function piChild(pi: ExtensionAPI) {
     manager = new Manager<Answer>(settings, () => status?.paint());
     restoreStats(ctx);
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
+      // The agent queue can still contain an input whose text Pi removed
+      // from its display queue when delivering an identical initial prompt.
+      queuedAtAbort = event.outcome === "aborted" && event.context.pendingMessages.some(message => message.role === "user");
       const current = manager;
       if (!current?.outstanding || event.outcome !== "completed") return;
       // Tool turns can keep working. Join on a final response while Esc still
@@ -305,7 +310,7 @@ export default function piChild(pi: ExtensionAPI) {
     // RPC abort can leave Pi's queue intact; Escape clears it first. On
     // normal completion an unobserved extension input may still be in a
     // hook and queue after settlement. Carry that uncertainty forward.
-    const pending = ctx.hasPendingMessages();
+    const pending = queuedAtAbort || ctx.hasPendingMessages();
     const inFlight = !pending && !aborted ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
     clearInputTracking(pending);
     queuedInputs.push(...inFlight);

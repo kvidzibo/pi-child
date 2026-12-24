@@ -114,13 +114,13 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       unsubscribe();
     }
   }
-  async function run(whileStarting: () => Promise<void>) {
+  async function run(whileStarting: () => Promise<void>, prompt = "start") {
     deliveries.length = 0;
     resets.mock.resetCalls();
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     gate = { started, resume };
-    const completion = session.prompt("start", { source: "rpc" });
+    const completion = session.prompt(prompt, { source: "rpc" });
     await Promise.race([started.promise, completion]);
     assert.equal(gate, undefined, "the prompt must enter before_agent_start");
     try {
@@ -230,7 +230,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
           assert.match((error as Error).message, /launch limit reached/);
         }
       }));
-      await run(prepare);
+      await run(prepare, expected[0][0]);
       assert.deepEqual(accepted, expected.filter(([, count], i) => count > (expected[i - 1]?.[1] ?? 0)).map(([text]) => text));
       assert.deepEqual(deliveries, expected);
       const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
@@ -299,6 +299,17 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   await checkBudget("aborting preserves the source of a surviving follow-up", async () => {
     assert.equal(await session.followUp("continue"), "queued");
   }, [["start", 1], ["continue", 1], ["continue", 2]]);
+
+  await run(async () => {
+    await enqueueAutomation("start", "start");
+    abortNext = true;
+  });
+  assert.equal(session.pendingMessageCount, 0);
+  await checkBudget("abort preserves a follow-up hidden by the initial prompt", async () => {
+    aliasTarget = "start";
+    assert.equal(await session.followUp("start"), "handled");
+    aliasTarget = "X";
+  }, [["go", 1], ["start", 1]]);
 
   delayed = Promise.withResolvers<void>();
   rewriting = Promise.withResolvers<void>();
@@ -418,6 +429,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
 
   await t.test("clearing the queue during a rewrite removes the message ahead of automation", async () => {
     delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
     await run(async () => {
       await session.followUp("P");
       assert.equal(await session.followUp("X"), "handled");
