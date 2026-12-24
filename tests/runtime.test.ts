@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,6 +11,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Manager } from "../src/manager.ts";
 import { runChild, sessionUsage } from "../src/runner.ts";
 import type { ChildUsage } from "../src/usage.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
@@ -682,17 +684,8 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
   assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
 }
 
-test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {
-  let wrapUp = new AbortController();
-  let calls = 0;
-  const { agent, work, requests, provider } = await delegationFixture(t, (res, model) => {
-    if (requests.length !== 1 || wrapUp.signal.aborted) return false;
-    wrapUp.abort();
-    complete(res, model, "", ["read", "missing_tool", "read"].map((name, index) => ({
-      id: `call_${index}`, index, type: "function", function: { name, arguments: JSON.stringify({ path: "file.txt" }) },
-    })));
-    return true;
-  });
+async function directWorker(t: TestContext, respond?: Parameters<typeof delegationFixture>[1]) {
+  const { agent, work, requests, provider } = await delegationFixture(t, respond);
   const oldAgent = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agent;
   t.after(() => {
@@ -701,17 +694,95 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   });
   const route = provider("models", "worker");
   route.models[0].cost = workerRates;
-  const liveCosts: (number | undefined)[] = [];
-  let finalUsage: Promise<ChildUsage> | undefined;
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: route } }));
-  await writeFile(join(work, "file.txt"), "fixture");
   const ctx = { hasUI: false, sessionManager: { getSessionId: () => "controls" },
     modelRegistry: { getProviderAuth: async () => undefined } } as unknown as ExtensionContext;
+  const config = { model: "fixture/worker", provider: "fixture", requiresProvider: false,
+    api: route.api, baseUrl: route.baseUrl, thinking: "off" };
+  return { agent, work, requests, ctx, config };
+}
+
+for (const action of ["cancel", "timeout", "complete"]) {
+  test(`post-exit session lookup: ${action} with a queued sibling`, { timeout: 10000 }, async t => {
+    const { agent, work, ctx, config } = await directWorker(t);
+    const dir = join(agent, "pi-child", "sessions", "controls");
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const read = fs.readdir;
+    const delayed = t.mock.method(fs, "readdir", async (...args: Parameters<typeof read>) => {
+      const files = await read(...args);
+      if (args[0] === dir) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return files;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      resume.resolve();
+      delayed.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 });
+    const manager = new Manager<Awaited<ReturnType<typeof runChild>> | string>(
+      { concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
+    const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx, config, "do work", work, ...args));
+    manager.submit("queued", t.signal, async (_, record) => {
+      record(Promise.resolve({ tokens: 10, cost: 0.25 }));
+      return "slot reused";
+    });
+    await entered.promise;
+    assert.equal(manager.tasks[1].state, "queued");
+    if (action === "complete") resume.resolve();
+    if (action === "timeout") deadline.abort(new DOMException("execution timed out", "TimeoutError"));
+    const results = action === "cancel" ? await manager.cancelTask(id) : [];
+    results.push(...await manager.collect(true));
+    assert.equal(results.length, 2);
+    assert.deepEqual(results[1], { taskId: 2, value: "slot reused" });
+    const first = results[0];
+    if (action === "complete") {
+      assert.ok("value" in first && typeof first.value === "object");
+      const { text, sessionId, sessionFile } = first.value;
+      assert.equal(text, "worker answer");
+      assert.equal(dirname(sessionFile), dir);
+      assert.ok(sessionFile.endsWith(`_${sessionId}.jsonl`));
+    } else {
+      assert.ok("error" in first);
+      assert.equal(first.cancelled, action === "cancel");
+      assert.match(first.error, action === "cancel" ? /Stopped by parent/ : /execution timed out/);
+    }
+    // A cancelled job can still contribute usage. For timeout, keep storage
+    // blocked through settlement and check that the IPC subtotal survives.
+    if (action === "cancel") resume.resolve();
+    const { tasks } = await manager.snapshot();
+    assert.partialDeepStrictEqual(tasks[0], action === "timeout"
+      ? { cost: answerCost, partial: true } : { tokens: 5206, cost: answerCost });
+    assert.partialDeepStrictEqual(tasks[1], { tokens: 10, cost: 0.25 });
+    resume.resolve();
+    assert.deepEqual(await manager.collect(true), []);
+  });
+}
+
+test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {
+  let wrapUp = new AbortController();
+  let calls = 0;
+  const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
+    if (requests.length !== 1 || wrapUp.signal.aborted) return false;
+    wrapUp.abort();
+    complete(res, model, "", ["read", "missing_tool", "read"].map((name, index) => ({
+      id: `call_${index}`, index, type: "function", function: { name, arguments: JSON.stringify({ path: "file.txt" }) },
+    })));
+    return true;
+  });
+  const liveCosts: (number | undefined)[] = [];
+  let finalUsage: Promise<ChildUsage> | undefined;
+  await writeFile(join(work, "file.txt"), "fixture");
   function run(requiresProvider = false) {
     liveCosts.length = 0;
     finalUsage = undefined;
-    return runChild({ emit() {} }, ctx, { model: "fixture/worker", provider: "fixture", requiresProvider,
-      api: route.api, baseUrl: route.baseUrl, thinking: "off" }, "do work", work, t.signal,
+    return runChild({ emit() {} }, ctx, { ...config, requiresProvider }, "do work", work, t.signal,
       usage => { finalUsage = usage; }, (_, price) => liveCosts.push(price.cost), undefined,
       { commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
   }

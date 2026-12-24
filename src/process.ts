@@ -74,6 +74,9 @@ export function waitForTask(child: ChildProcessWithoutNullStreams, signal: Abort
         // Pi's grace period is over; don't wait for EOF or interrupt taskkill.
         if (!windows) forceStop();
       } else {
+        // A nonzero or signaled exit can leave helpers with independent stdio.
+        // Kill them now, but still drain the worker's buffered diagnostics.
+        if (!windows && child.exitCode !== 0) killGroup("SIGKILL");
         // Use a hard deadline, not an idle timer: a descendant may keep writing.
         drain = setTimeout(forceStop, drainMs);
       }

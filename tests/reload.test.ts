@@ -187,4 +187,14 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.deepEqual([clean.manager.completed, clean.manager.failed], [3, 1]);
   assert.equal(clean.manager.lastFinished?.tokens, 512);
   assert.deepEqual(clean.manager.allTasks.map(task => task.cost), [undefined, 0.8412, 0.0936, 0.0512]);
+
+  // A stalled transcript scan cannot keep the parent from settling or reloading.
+  parentError = false;
+  beforeSave = undefined;
+  await prompt(fresh, ["completed"], new Promise(() => {}));
+  await fresh.reload();
+  const afterStall = await prompt(fresh, []);
+  assert.deepEqual(afterStall.totals, [4, 1]);
+  assert.equal(afterStall.manager.lastFinished?.partial, true);
+  assert.equal(afterStall.manager.lastFinished?.cost, undefined);
 });
