@@ -28,7 +28,8 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
    Enter to open it. Choose **Model** and a supported **Thinking** level.
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
-3. With [Pi Context](#pi-context), choose **Pi Context → Bundled · Worker** or another preset.
+3. With [Pi Context](#pi-context), save a local copy of **Bundled · Worker** in
+   **/pi-context → Presets**. Select the copy under **/pi-child → Pi Context**.
 4. Close the menu and ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
