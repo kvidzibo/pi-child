@@ -217,10 +217,11 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       const before = session.sessionManager.getBranch().length;
       const accepted: string[] = [];
       const ids: number[] = [];
+      const previous = resets.mock.calls.at(-1)?.this;
       // Try to spend the one launch on every delivery, including automated X.
       t.after(session.subscribe(event => {
         if (event.type !== "message_start" || event.message.role !== "user") return;
-        const manager = resets.mock.calls[0].this as Manager<unknown>;
+        const manager = (resets.mock.calls[0]?.this ?? previous) as Manager<unknown>;
         const text = deliveries.at(-1)![0];
         try {
           ids.push(manager.submit(text, undefined, async () => ({ text, sessionId: "fixture", sessionFile: "fixture" })));
@@ -230,7 +231,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         }
       }));
       await run(prepare);
-      assert.deepEqual(accepted, expected.filter(([, count], i) => !i || count > expected[i - 1][1]).map(([text]) => text));
+      assert.deepEqual(accepted, expected.filter(([, count], i) => count > (expected[i - 1]?.[1] ?? 0)).map(([text]) => text));
       assert.deepEqual(deliveries, expected);
       const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
         entry.type === "custom_message" && entry.customType === "pi-child" ? [(entry.details as { taskId: number }).taskId] : []);
@@ -307,7 +308,63 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.equal(await session.followUp("X"), "handled");
     delayed.resolve();
     await idleAutomation;
+  }, [["start", 0], ["X", 0]]);
+
+  await session.prompt("swallowed");
+  await checkBudget("a handled idle user prompt does not taint genuine follow-ups", async () => {
+    await session.followUp("first");
+    await session.followUp("second");
+  }, [["start", 1], ["first", 2], ["second", 3]]);
+
+  await run(async () => {
+    await enqueueAutomation("withdrawn", "withdrawn");
+    session.clearQueue();
+    abortNext = true;
+  });
+  await checkBudget("clearing before abort leaves no stale automation", async () => {
+    await session.followUp("Q");
+    await session.followUp("R");
+  }, [["start", 1], ["Q", 2], ["R", 3]]);
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  let held: Promise<unknown>;
+  await run(async () => {
+    held = session.followUp("delayed alias", undefined, { source: "extension" });
+    await rewriting.promise;
+  });
+  await checkBudget("a hook still rewriting at settlement can queue in the next run", async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    delayed.resolve();
+    assert.equal(await held, "queued");
   }, [["start", 1], ["X", 1]]);
+
+  for (const custom of [false, true]) {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    resets.mock.resetCalls();
+    deliveries.length = 0;
+    const idle = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
+    await rewriting.promise;
+    if (custom) {
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      gate = { started, resume };
+      const runCustom = session.sendCustomMessage({ customType: "trigger", content: "go", display: false, details: {} },
+        { triggerTurn: true });
+      await started.promise;
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      await idle;
+      resume.resolve();
+      await runCustom;
+    } else {
+      await session.prompt("X");
+      delayed.resolve();
+      await idle;
+    }
+    assert.deepEqual(deliveries, [["X", 0]]);
+  }
   delayed = Promise.withResolvers<void>();
 
   // Both hooks can see an empty queue, without a withdrawal between them.

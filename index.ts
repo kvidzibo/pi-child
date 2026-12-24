@@ -31,19 +31,20 @@ export default function piChild(pi: ExtensionAPI) {
   let manager: Manager<Answer> | undefined;
   let unsubscribe: (() => void) | undefined;
   let status: ReturnType<typeof footer> | undefined;
-  let userPrompt: boolean | undefined;
   let initialTurn: "preparing" | "prompt" | "steering" | undefined;
   type QueuedInput = {
     text: string;
     user: boolean;
-    lane: "steer" | "followUp";
+    lane: "steer" | "followUp" | "unknown";
     head?: "alone" | "confirmed";
   };
+  const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
   let uncertain = 0;
 
   function clearInputTracking(keepQueue = false) {
-    userPrompt = initialTurn = undefined;
+    idleInputs.length = 0;
+    initialTurn = undefined;
     if (!keepQueue) queuedInputs.length = uncertain = 0;
   }
 
@@ -216,11 +217,7 @@ export default function piChild(pi: ExtensionAPI) {
     if (!event.streamingBehavior) {
       // Pi checks streaming again after async input hooks. An overlapping
       // idle prompt may queue without a second input event or a known lane.
-      if (userPrompt !== undefined) {
-        uncertain += queuedInputs.length + 1;
-        queuedInputs.length = 0;
-      }
-      userPrompt = event.source !== "extension";
+      idleInputs.push({ text: event.text, user: event.source !== "extension", lane: "unknown" });
       return;
     }
     const pending = ctx.hasPendingMessages();
@@ -244,11 +241,19 @@ export default function piChild(pi: ExtensionAPI) {
     });
   });
   pi.on("before_agent_start", event => {
-    // Only a newly accepted run consumes the idle input marker. A rejected RPC
-    // prompt during streaming must not give the next follow-up a new budget.
+    // Only an accepted user run consumes an idle input. A custom trigger
+    // consumes none. If sources overlap, any automation may still queue.
     initialTurn = event.messageType === "user" ? "preparing" : undefined;
-    if (initialTurn && userPrompt) manager?.newRequest();
-    userPrompt = undefined;
+    if (initialTurn && idleInputs.length) {
+      if (idleInputs.every(item => item.user)) manager?.newRequest();
+      // With mixed sources, keep the extension marker as a possible
+      // queued input. Otherwise consume the most recent submission.
+      const user = idleInputs.findLastIndex(item => item.user);
+      idleInputs.splice(user === -1 ? idleInputs.length - 1 : user, 1);
+    }
+    if (uncertain) uncertain += idleInputs.length;
+    else queuedInputs.push(...idleInputs);
+    idleInputs.length = 0;
   });
   pi.on("message_start", ({ message }, ctx) => {
     if (message.role === "assistant") initialTurn = undefined;
@@ -263,7 +268,7 @@ export default function piChild(pi: ExtensionAPI) {
       uncertain--;
       return;
     }
-    const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane === "steer") : queuedInputs;
+    const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane !== "followUp") : queuedInputs;
     if (!candidates.length) return;
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
@@ -297,9 +302,13 @@ export default function piChild(pi: ExtensionAPI) {
     }
   });
   async function settle(aborted: boolean, ctx: ExtensionContext) {
-    // Aborting a run doesn't clear Pi's queues. Their inputs can be
-    // delivered after the next prompt and must retain their sources.
-    clearInputTracking(aborted || ctx.hasPendingMessages());
+    // RPC abort can leave Pi's queue intact; Escape clears it first. On
+    // normal completion an unobserved extension input may still be in a
+    // hook and queue after settlement. Carry that uncertainty forward.
+    const pending = ctx.hasPendingMessages();
+    const inFlight = !pending && !aborted ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
+    clearInputTracking(pending);
+    queuedInputs.push(...inFlight);
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;

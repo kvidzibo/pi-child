@@ -199,8 +199,9 @@ input Pi omits the source on delivery, so only a matching user submission resets
 the budget. If Pi Child cannot distinguish queued user input from automation,
 the entire ambiguous group shares the previous budget. This can include genuine
 steers or follow-ups. New inputs can reset the budget again once all outstanding
-submissions have been delivered. If another extension handles an input or the
-queue is cleared, that may take until the current run settles.
+submissions have been delivered. A handled or withdrawn input can leave the
+group ambiguous until the run settles. Messages still queued after an abort,
+or still being processed by an extension, can carry over to the next run.
 
 Jobs queue in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
