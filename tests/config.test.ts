@@ -304,7 +304,6 @@ test("Pi Context saves explicit choices locally and prevents overlapping menus",
   t.after(() => rm(file, { force: true }));
   const picks = [undefined, "Worker", "Default"];
   let open!: () => Promise<void>;
-  const edits: boolean[] = [];
   const messages: string[] = [];
   const labels: string[] = [];
   const ctx = {
@@ -313,7 +312,7 @@ test("Pi Context saves explicit choices locally and prevents overlapping menus",
       notify(message: string) { messages.push(message); },
       async select(title: string, choices: string[]) {
         if (title === "Pi Context") {
-          assert.deepEqual(choices, ["Worker", "Default"]);
+          assert.deepEqual(choices, picks.length === 1 ? ["Worker", "Default"] : ["Default", "Worker"]);
           await open();
           return picks.shift();
         }
@@ -330,19 +329,10 @@ test("Pi Context saves explicit choices locally and prevents overlapping menus",
     events: {
       on() { return () => {}; },
       emit(channel, payload) {
-        if (channel === "pi-context:presets-v1") {
-          const { reply, ...data } = payload as { reply(value: Promise<string[]>): void };
-          assert.deepEqual(data, {});
-          return reply(Promise.resolve(["Default", "Worker"]));
-        }
-        assert.equal(channel, "pi-context:assignment-v1");
-        const { role, ctx: supplied, edit, reply } = payload as {
-          role: string; ctx: ExtensionCommandContext; edit: boolean; reply(value: Promise<string>): void;
-        };
-        assert.equal(role, "pi-child");
-        assert.equal(supplied, undefined);
-        edits.push(edit);
-        reply(Promise.resolve("Worker"));
+        assert.equal(channel, "pi-context:presets-v1");
+        const { reply, ...data } = payload as { reply(value: Promise<string[]>): void };
+        assert.deepEqual(data, {});
+        reply(Promise.resolve(["Default", "Worker"]));
       },
     },
   };
@@ -353,8 +343,7 @@ test("Pi Context saves explicit choices locally and prevents overlapping menus",
   assert.equal((await loadSettings()).contextPreset, "Worker");
   await open();
   assert.equal((await loadSettings()).contextPreset, "Default");
-  assert.deepEqual(edits, [false, false]);
-  assert.deepEqual(labels, ["Worker", "Worker", "Worker", "Worker", "Worker", "Default"]);
+  assert.deepEqual(labels, ["Default", "Default", "Default", "Worker", "Worker", "Default"]);
   assert.deepEqual(messages, Array(3).fill("Pi Child settings are already open."));
 });
 

@@ -286,10 +286,10 @@ local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact n
 `contextPreset` in `pi-child.json`. Choose **Default** to follow the child
 model's assignment, or use normal discovery if there is none.
 
-Until you make a selection, Pi Child reads the old `pi-child` assignment, if
-present, and can still launch through older versions of Pi Context. Opening
-or cancelling the picker changes nothing. Confirming even the same name or
-**Default** saves your choice locally and stops using the old assignment.
+**Breaking change:** Update Pi Context to 0.36.0 or later and update all its
+consumers together. Old role assignments are ignored. Before launching any
+children, manually reselect your saved local preset in **/pi-child → Pi Context**.
+Until you do, an unset `contextPreset` behaves exactly like **Default**.
 
 Each child resolves its preset when it leaves the queue. A saved name other
 than **Default** requires Pi Context 0.36.0+ and a matching preset; otherwise
@@ -304,7 +304,7 @@ changes or fails to load, the child fails before sending the task to the model.
 
 **Upgrading to 0.15:** external launch commands are no longer supported.
 If `pi-child.json` contains `launchArgsCommand`, Pi Child stays disabled until
-you review the assignment and choose **Save repaired settings** in `/pi-child`.
+you review the preset and choose **Save repaired settings** in `/pi-child`.
 This removes the old command without running it. Other custom launcher
 arguments and environment variables are not migrated.
 

@@ -1,58 +1,48 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchPlan, type Events } from "../src/context.ts";
+import { launchPlan, presets, type Events } from "../src/context.ts";
 
 const model = "fixture/worker";
 const cwd = process.cwd();
 const plan = { fingerprint: "verified", extensions: ["worker.ts"] };
-const assignment = "pi-context:assignment-v1";
-const v1 = "pi-context:launch-v1";
-const v2 = "pi-context:launch-v2";
 
-function launch(responses: Record<string, () => unknown>, selected?: string) {
-  const calls: [string, object][] = [];
+function launch(selected?: string, ...responses: unknown[]) {
   const events: Events = {
     emit(channel, payload) {
+      assert.equal(channel, "pi-context:launch-v2");
       const { reply, ...data } = payload as { reply(result: Promise<unknown>): void };
-      calls.push([channel, data]);
-      if (responses[channel]) reply(Promise.resolve().then(responses[channel]));
+      assert.deepEqual(data, { preset: selected ?? "Default", model, cwd });
+      for (const response of responses) reply(Promise.resolve(response));
     },
   };
-  return { calls, result: launchPlan(events, model, cwd, new AbortController().signal, selected) };
+  return launchPlan(events, model, cwd, new AbortController().signal, selected);
 }
 
-test("legacy names migrate at launch without editing; v2 wins over v1", async () => {
-  const { calls, result } = launch({ [assignment]: () => "Worker", [v2]: () => plan, [v1]: () => plan });
-  assert.deepEqual(await result, { ...plan, preset: "Worker" });
-  assert.deepEqual(calls, [[assignment, { role: "pi-child", edit: false }], [v2, { preset: "Worker", model, cwd }]]);
-  const fresh = launch({ [v2]: () => plan });
-  assert.deepEqual(await fresh.result, { ...plan, preset: "Default" });
-  assert.deepEqual(fresh.calls.at(-1), [v2, { preset: "Default", model, cwd }]);
-  for (const preset of ["Default", "Local · Worker"]) {
-    const local = launch({ [assignment]: () => "Stale", [v2]: () => plan }, preset);
-    assert.deepEqual(await local.result, { ...plan, preset });
-    assert.deepEqual(local.calls, [[v2, { preset, model, cwd }]]);
+test("unset and Default follow the model or allow normal discovery", async () => {
+  for (const selected of [undefined, "Default"]) {
+    assert.deepEqual(await launch(selected, plan), { ...plan, preset: "Default" });
+    assert.equal(await launch(selected), undefined);
+    assert.equal(await launch(selected, undefined), undefined);
   }
 });
 
-test("only absent settings use old launchers; Default can run standalone", async () => {
-  const old = { [assignment]: () => "Legacy", [v1]: () => plan };
-  const { calls, result } = launch(old);
-  assert.deepEqual(await result, { ...plan, preset: undefined });
-  assert.deepEqual(calls.at(-1), [v1, { role: "pi-child", model, cwd }]);
-  assert.equal(await launch({}).result, undefined);
-  for (const responses of [{}, old, { ...old, [v2]: () => undefined }]) {
-    const local = launch(responses, "Default");
-    assert.equal(await local.result, undefined);
-    assert.deepEqual(local.calls, [[v2, { preset: "Default", model, cwd }]]);
-    await assert.rejects(launch(responses, "Missing").result, /Missing/);
-  }
+test("named presets require a matching launch plan", async () => {
+  const preset = "Local · Worker";
+  assert.deepEqual(await launch(preset, plan), { ...plan, preset });
+  await assert.rejects(launch(preset), /Cannot load Pi Context preset "Local · Worker"/);
+  await assert.rejects(launch(preset, undefined), /Cannot load Pi Context preset "Local · Worker"/);
 });
 
-test("lookup and plan failures never retry via a less restrictive launcher", async () => {
-  const fail = () => { throw new Error("lookup failed"); };
-  await assert.rejects(launch({ [assignment]: fail, [v2]: () => plan }).result, /lookup failed/);
-  await assert.rejects(launch({ [assignment]: () => "Worker", [v1]: () => undefined }).result, /Worker/);
-  await assert.rejects(launch({ [v2]: fail, [v1]: () => plan }).result, /lookup failed/);
-  await assert.rejects(launch({ [v2]: () => ({}), [v1]: () => plan }).result, /fingerprint/);
+test("failed, incomplete and duplicate replies block even Default", async () => {
+  await assert.rejects(launch(undefined, Promise.reject(new Error("lookup failed"))), /lookup failed/);
+  await assert.rejects(launch(undefined, {}), /fingerprint/);
+  await assert.rejects(launch(undefined, undefined, undefined), /Multiple Pi Context replies/);
+  await assert.rejects(presets({
+    emit(channel, payload) {
+      assert.equal(channel, "pi-context:presets-v1");
+      const { reply } = payload as { reply(result: Promise<string[]>): void };
+      reply(Promise.resolve(["Default"]));
+      reply(Promise.reject(new Error("lookup failed")));
+    },
+  })!, /Multiple Pi Context replies/);
 });

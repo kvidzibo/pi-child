@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { launchPlan, role, untilAborted, type Events } from "./context.ts";
+import { launchPlan, untilAborted, type Events } from "./context.ts";
 import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls, RecordUsage } from "./manager.ts";
@@ -132,7 +132,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
-        PI_CONTEXT_ROLE: plan && !plan.preset ? role : undefined,
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout),
         PI_CHILD_MONITOR: monitor ? "1" : undefined,

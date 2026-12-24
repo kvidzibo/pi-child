@@ -134,7 +134,8 @@ test("direct exit bounds draining even when an inherited pipe keeps writing", po
 test("cancelling a child does not wait for a pending preset lookup", async () => {
   const controller = new AbortController();
   const pending = launchPlan({
-    emit(_channel, payload) {
+    emit(channel, payload) {
+      assert.equal(channel, "pi-context:launch-v2");
       (payload as { reply(plan: Promise<never>): void }).reply(new Promise(() => {}));
     },
   }, config.model, process.cwd(), controller.signal);
@@ -185,7 +186,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   await writeFile(extension, `
     import { spawn } from "node:child_process";
     export default function(pi) {
-      if (process.env.PI_CONTEXT_ROLE !== "pi-child" || process.env.PI_CONTEXT_PRESET) process.exit(9);
+      if (process.env.PI_CONTEXT_ROLE || process.env.PI_CONTEXT_PRESET !== "Default") process.exit(9);
       pi.events.on("pi-context:active-v1", ({ reply }) => reply("fixture"));
       pi.on("session_start", () => {
         ${f.script}
@@ -198,9 +199,9 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   } as unknown as ExtensionContext;
   const events: Pick<ExtensionAPI["events"], "emit"> = {
     emit(channel, payload) {
-      if (channel === "pi-context:assignment-v1" || channel === "pi-context:launch-v2") return;
-      assert.equal(channel, "pi-context:launch-v1");
-      const { reply } = payload as { reply(plan: Promise<{ fingerprint: string; extensions: string[] }>): void };
+      assert.equal(channel, "pi-context:launch-v2");
+      const { reply, ...data } = payload as { reply(plan: Promise<{ fingerprint: string; extensions: string[] }>): void };
+      assert.deepEqual(data, { preset: "Default", model: config.model, cwd: f.dir });
       reply(Promise.resolve({ fingerprint: "fixture", extensions: [extension] }));
     },
   };

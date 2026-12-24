@@ -132,7 +132,7 @@ test("automatic parent activation across sessions, background delegation, worker
             return reply(Promise.reject(new Error("Wrong launch request")));
           }
           appendFileSync(join(cwd, "checks"), "x");
-          if (mode() === "default") return reply(Promise.resolve(undefined));
+          if (mode() === "default" || mode() === "missing") return reply(Promise.resolve(undefined));
           if (mode().startsWith("failed")) return reply(Promise.reject(new Error("cannot resolve worker")));
           reply(Promise.resolve({ fingerprint: "worker",
             extensions: [join(process.env.PI_CODING_AGENT_DIR, "extensions", "z-automation.ts")] }));
@@ -543,6 +543,10 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal([...conflict.delivered.join("\n").matchAll(/Multiple Pi Context replies/g)].length, 2);
     assert.equal(workerRequests(), after);
   }
+  await writeFile(marker, "missing");
+  const missing = await command("parallel checks");
+  assert.equal([...missing.delivered.join("\n").matchAll(/Cannot load Pi Context preset "Worker"/g)].length, 2);
+  assert.equal(workerRequests(), after);
   await writeFile(marker, "default");
   await command("/pi-child", ["Pi Context", "Default", null]);
   await command("parallel checks");

@@ -14,7 +14,7 @@ import { selectSetting, type SettingRow } from "./settings-menu.ts";
 import type { Manager } from "./manager.ts";
 import { defaultStalls, editStalls, readStalls, type StallSettings } from "./stall-settings.ts";
 import type { Activity } from "./stalls.ts";
-import { legacyPreset, presets, type Events } from "./context.ts";
+import { presets, type Events } from "./context.ts";
 
 export interface Settings {
   bottomBar?: BarItem[];
@@ -228,12 +228,9 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
   type Field = keyof Settings | "repair" | "tasks";
   type Row = SettingRow & { field: Field };
   let names: string[] | undefined;
-  let legacy: string | undefined;
   try {
     names = await presets(events);
-    if (names && settings.contextPreset === undefined) legacy = await legacyPreset(events);
   } catch (error) {
-    names = undefined;
     ui.notify("Pi Context: " + (error as Error).message, "error");
   }
   while (!signal.aborted) {
@@ -258,7 +255,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       "Time spent waiting in the queue does not count toward the timeout.", "edit");
     add("stalls", "Stall detection", (settings.stalls ?? defaultStalls).enabled ? "On" : "Off",
       "Configure warnings, timeouts and retries for stalled children.");
-    const preset = settings.contextPreset ?? (names ? legacy ?? "Default" : undefined);
+    const preset = settings.contextPreset ?? (names ? "Default" : undefined);
     if (preset !== undefined) add("contextPreset", "Pi Context", preset,
       "Assign a context preset to child sessions.", "open", true);
     if (ctx.mode === "tui") {
