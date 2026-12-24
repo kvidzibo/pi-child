@@ -299,20 +299,27 @@ test("task summaries refresh activity on opening and selection", async t => {
   assert.deepEqual(messages, ["running  ·  Retry 1:05  ·  work"]);
 });
 
-test("Pi Context edits the role assignment, not Pi Child settings, and prevents overlapping menus", async () => {
+test("Pi Context saves explicit choices locally and prevents overlapping menus", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const picks = [undefined, "Worker", "Default"];
   let open!: () => Promise<void>;
-  const edits: boolean[] = [];
   const messages: string[] = [];
   const labels: string[] = [];
   const ctx = {
     hasUI: true,
     ui: {
       notify(message: string) { messages.push(message); },
-      select(_title: string, choices: string[]) {
+      async select(title: string, choices: string[]) {
+        if (title === "Pi Context") {
+          assert.deepEqual(choices, picks.length === 1 ? ["Worker", "Default"] : ["Default", "Worker"]);
+          await open();
+          return picks.shift();
+        }
         const row = choices.find(choice => choice.startsWith("Pi Context"));
         assert.ok(row);
         labels.push(row.slice(27));
-        if (labels.length < 4) return row;
+        if (labels.length % 2) return row;
       },
     },
   } as unknown as ExtensionCommandContext;
@@ -322,24 +329,37 @@ test("Pi Context edits the role assignment, not Pi Child settings, and prevents 
     events: {
       on() { return () => {}; },
       emit(channel, payload) {
-        assert.equal(channel, "pi-context:assignment-v1");
-        const { role, ctx: supplied, edit, reply } = payload as {
-          role: string; ctx: ExtensionCommandContext; edit: boolean; reply(value: Promise<string>): void;
-        };
-        assert.equal(role, "pi-child");
-        assert.equal(supplied, ctx);
-        edits.push(edit);
-        if (edits.length === 2) reply(open().then(() => "Worker"));
-        else if (edits.length === 3) reply(Promise.reject(new Error("Cannot save preset")));
-        else reply(Promise.resolve("Default"));
+        assert.equal(channel, "pi-context:presets-v1");
+        const { reply, ...data } = payload as { reply(value: Promise<string[]>): void };
+        assert.deepEqual(data, {});
+        reply(Promise.resolve(["Default", "Worker"]));
       },
     },
   };
   piChild(pi as ExtensionAPI);
   await open();
-  assert.deepEqual(edits, [false, true, true, true]);
-  assert.deepEqual(labels, ["Default", "Worker", "Worker", "Default"]);
-  assert.deepEqual(messages, ["Pi Child settings are already open.", "Pi Context: Cannot save preset"]);
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  await open();
+  assert.equal((await loadSettings()).contextPreset, "Worker");
+  await open();
+  assert.equal((await loadSettings()).contextPreset, "Default");
+  assert.deepEqual(labels, ["Default", "Default", "Default", "Worker", "Worker", "Default"]);
+  assert.deepEqual(messages, Array(3).fill("Pi Child settings are already open."));
+});
+
+test("a failed Pi Context lookup reports the error without writing settings", async () => {
+  const messages: string[] = [];
+  const ctx = { ui: {
+    notify(message: string) { messages.push(message); },
+    select(_title: string, choices: string[]) {
+      assert.ok(!choices.some(choice => choice.startsWith("Pi Context")));
+    },
+  } } as unknown as ExtensionCommandContext;
+  await menu({ emit(channel, payload) {
+    assert.equal(channel, "pi-context:presets-v1");
+    (payload as { reply(value: Promise<string[]>): void }).reply(Promise.reject(new Error("Cannot list presets")));
+  } }, ctx, () => assert.fail("unexpected save"), () => []);
+  assert.deepEqual(messages, ["Pi Context: Cannot list presets"]);
   await assert.rejects(readFile(join(agent, "pi-child.json")), { code: "ENOENT" });
 });
 

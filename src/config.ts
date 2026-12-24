@@ -14,12 +14,13 @@ import { selectSetting, type SettingRow } from "./settings-menu.ts";
 import type { Manager } from "./manager.ts";
 import { defaultStalls, editStalls, readStalls, type StallSettings } from "./stall-settings.ts";
 import type { Activity } from "./stalls.ts";
-import { assignment, type Events } from "./context.ts";
+import { presets, type Events } from "./context.ts";
 
 export interface Settings {
   bottomBar?: BarItem[];
   view?: View;
   stalls?: StallSettings;
+  contextPreset?: string;
   model?: string;
   thinking?: string;
   concurrency: number;
@@ -57,6 +58,9 @@ function parseSettings(source: string | undefined) {
   if (raw?.launchArgsCommand !== undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
   }
+  const name = raw?.contextPreset;
+  const contextPreset = typeof name === "string" && name.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(name) ? name : undefined;
+  if (raw?.contextPreset !== undefined && !contextPreset) repair ??= "Invalid Pi Context preset.";
   const bottomBar = readBar(raw?.bottomBar);
   const view = readView(raw?.view);
   const stalls = readStalls(raw?.stalls);
@@ -64,6 +68,7 @@ function parseSettings(source: string | undefined) {
     ...(bottomBar && { bottomBar }),
     ...(view && { view }),
     ...(stalls && { stalls }),
+    contextPreset,
     model: typeof raw?.model === "string" ? raw.model : undefined,
     thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
     concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
@@ -135,6 +140,7 @@ export function configured(ctx: ExtensionContext, settings: Settings) {
   // Snapshot the selected child's route at submission, before the task can queue.
   const { provider, api, baseUrl } = model;
   return { model: modelId(model), thinking: settings.thinking, provider, api, baseUrl,
+    ...(settings.contextPreset && { contextPreset: settings.contextPreset }),
     requiresProvider: ctx.modelRegistry.getRegisteredProviderIds().includes(provider) };
 }
 
@@ -219,17 +225,14 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     settings = { ...settings, ...patch };
     return true;
   }
-  type Field = keyof Settings | "repair" | "context" | "tasks";
+  type Field = keyof Settings | "repair" | "tasks";
   type Row = SettingRow & { field: Field };
-  let preset: string | undefined;
-  async function contextPreset(edit: boolean) {
-    try {
-      preset = await assignment(events, ctx, edit);
-    } catch (error) {
-      ui.notify("Pi Context: " + (error as Error).message, "error");
-    }
+  let names: string[] | undefined;
+  try {
+    names = await presets(events);
+  } catch (error) {
+    ui.notify("Pi Context: " + (error as Error).message, "error");
   }
-  await contextPreset(false);
   while (!signal.aborted) {
     const rows: Row[] = [];
     function add(field: Field, label: string, value: string | number, hint: string,
@@ -252,7 +255,8 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       "Time spent waiting in the queue does not count toward the timeout.", "edit");
     add("stalls", "Stall detection", (settings.stalls ?? defaultStalls).enabled ? "On" : "Off",
       "Configure warnings, timeouts and retries for stalled children.");
-    if (preset !== undefined) add("context", "Pi Context", preset,
+    const preset = settings.contextPreset ?? (names ? "Default" : undefined);
+    if (preset !== undefined) add("contextPreset", "Pi Context", preset,
       "Assign a context preset to child sessions.", "open", true);
     if (ctx.mode === "tui") {
       add("bottomBar", "Bottom bar", settings.bottomBar ? "Custom" : "Default",
@@ -281,10 +285,6 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!await editStalls(ui, settings.stalls, signal, stalls => apply({ stalls }))) return;
       continue;
     }
-    if (field === "context") {
-      await contextPreset(true);
-      continue;
-    }
     if (field === "tasks") {
       const current = activity();
       if (!current.length) continue;
@@ -295,7 +295,14 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       continue;
     }
     const patch: Partial<Settings> = {};
-    if (field === "model" || field === "thinking") {
+    if (field === "contextPreset") {
+      const choices = names ? [...names] : ["Default"];
+      const current = choices.indexOf(preset ?? "Default");
+      if (current > 0) choices.unshift(...choices.splice(current, 1));
+      const selected = await ui.select("Pi Context", choices, { signal });
+      if (selected === undefined || !choices.includes(selected)) continue;
+      patch.contextPreset = selected;
+    } else if (field === "model" || field === "thinking") {
       // Thinking levels are specific to the model. Check both for conflicts.
       patch.model = settings.model;
       if (field === "model") {

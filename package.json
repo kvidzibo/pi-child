@@ -1,6 +1,6 @@
 {
   "name": "@kvidzibo/pi-child",
-  "version": "0.29.4",
+  "version": "0.30.0",
   "description": "Delegate tasks to fresh Pi subagents with configurable models, concurrency limits and launch budgets.",
   "type": "module",
   "license": "MIT",

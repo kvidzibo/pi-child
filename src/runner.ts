@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { launchPlan, role, untilAborted, type Events } from "./context.ts";
+import { launchPlan, untilAborted, type Events } from "./context.ts";
 import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls, RecordUsage } from "./manager.ts";
@@ -78,7 +78,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     }
     const agentDir = resolve(getAgentDir());
     const sessionDir = join(agentDir, "pi-child", "sessions", parentId);
-    const plan = await launchPlan(events, config.model, cwd, startup).catch(error => {
+    const plan = await launchPlan(events, config.model, cwd, startup, config.contextPreset).catch(error => {
       if (ctx.hasUI && !startup.aborted) ctx.ui.notify("Pi Child: " + error.message, "error");
       throw error;
     });
@@ -125,14 +125,14 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     // Do not pass the parent's role or preset verification token to a fresh worker.
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (/^PI_(CHILD_ENABLED|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
+      if (/^PI_(CHILD_ENABLED|CONTEXT_PRESET|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
     const bundled = existsSync(cli);
     startupSafe = false;
     const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
-        PI_CONTEXT_ROLE: plan ? role : undefined, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
+        PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout),
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,

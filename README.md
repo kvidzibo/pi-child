@@ -28,7 +28,8 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
    Enter to open it. Choose **Model** and a supported **Thinking** level.
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
-3. With [Pi Context](#pi-context), choose **Pi Context → Bundled · Worker** or another preset.
+3. With [Pi Context](#pi-context), save a local copy of **Bundled · Worker** in
+   **/pi-context → Presets**. Select the copy under **/pi-child → Pi Context**.
 4. Close the menu and ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
@@ -280,15 +281,20 @@ and never change the independent child timeout.
 ## Pi Context
 
 [Pi Context](https://github.com/kvidzibo/pi-context) is optional. With version
-0.28.0+ loaded in the parent, open **/pi-child → Pi Context** to select a preset
-such as **Bundled · Worker**. This edits the same `pi-child` assignment as
-**/pi-context → Presets → Agent assignments**. **Default** removes the agent
-override and follows the child model's assignment, if any. Pi Context saves
-the assignment independently of `pi-child.json`.
+0.36.0+ loaded in the parent, open **/pi-child → Pi Context** to choose a saved
+local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact name as
+`contextPreset` in `pi-child.json`. Choose **Default** to follow the child
+model's assignment, or use normal discovery if there is none.
 
-Each child resolves its preset when it leaves the queue. With no Pi Context
-in the parent or no matching preset, Pi uses normal discovery. Older versions
-that support launch events can still resolve presets without the menu shortcut.
+**Breaking change:** Update Pi Context to 0.36.0 or later and update all its
+consumers together. Old role assignments are ignored. Before launching any
+children, manually reselect your saved local preset in **/pi-child → Pi Context**.
+Until you do, an unset `contextPreset` behaves exactly like **Default**.
+
+Each child resolves its preset when it leaves the queue. A saved name other
+than **Default** requires Pi Context 0.36.0+ and a matching preset; otherwise
+the launch fails. Without Pi Context, **Default** and an unset preference
+allow normal discovery.
 
 Enable Pi Context and the child's provider in user settings. When the preset
 filters extensions, only the selected user extensions and built-ins load
@@ -298,7 +304,7 @@ changes or fails to load, the child fails before sending the task to the model.
 
 **Upgrading to 0.15:** external launch commands are no longer supported.
 If `pi-child.json` contains `launchArgsCommand`, Pi Child stays disabled until
-you review the assignment and choose **Save repaired settings** in `/pi-child`.
+you review the preset and choose **Save repaired settings** in `/pi-child`.
 This removes the old command without running it. Other custom launcher
 arguments and environment variables are not migrated.
 
