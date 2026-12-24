@@ -141,7 +141,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
     let text = join(false);
     if (priced && visibleWidth(text) > space) text = join(true);
-    if (!text) panel.close();
+    panel.setFooterVisible(!!text);
     ui.setStatus(key, text ? statusMark + text + statusMark : undefined);
   }
   paint();

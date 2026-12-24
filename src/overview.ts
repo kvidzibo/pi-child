@@ -114,6 +114,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
   save: (base: View, next: View, signal: AbortSignal) => Promise<boolean>,
   fitStatus: (width: number, builtin: FooterComponent) => void) {
   let close: (() => void) | undefined;
+  let setFooterVisible: ((visible: boolean) => void) | undefined;
   ui.setWidget(key, tui => {
     let open = false;
     // setStatus is text-only. Listen on the footer container, leaving the built-in
@@ -149,6 +150,13 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       announce("");
     }
     close = () => { if (open) toggle(); };
+    // A Running-only footer can disappear mid-edit. Defer its automatic
+    // close until the draft is saved or cancelled, unless it reappears.
+    let footerVisible = false;
+    setFooterVisible = visible => {
+      footerVisible = visible;
+      if (!visible && open && !editor && !saving) toggle();
+    };
     // Pi replaces the prompt for inline dialogs. Never take input away from a
     // dialog, overlay, or the editor's autocomplete menu.
     function available() {
@@ -169,10 +177,18 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       focus = primary(task);
       announce("");
     }
-    function clearFocus() {
+    function clearFocus(message = "") {
       focus = pressed = undefined;
       hits = [];
-      announce("");
+      announce(message);
+    }
+    function finishEdit(message = "", problem?: "warning" | "error") {
+      editor = undefined;
+      if (open && footerVisible) clearFocus(message);
+      else {
+        close?.();
+        if (problem) ui.notify(message, problem);
+      }
     }
     async function persist(next: View) {
       saving = true;
@@ -183,15 +199,11 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
           saved = next;
           expanded.clear();
           offset = 0;
-        }
-        editor = undefined;
-        clearFocus();
-        announce(ok ? "Children view saved." : "Settings changed. Use /reload before editing the view again.");
+          finishEdit("Children view saved.");
+        } else finishEdit("Settings changed. Use /reload before editing the view again.", "warning");
       } catch (error) {
         if (!lifetime.signal.aborted) {
-          editor = undefined;
-          clearFocus();
-          announce("Could not save view: " + cleanPrompt((error as Error).message).replace(/[\r\n]/g, " "));
+          finishEdit("Could not save view: " + cleanPrompt((error as Error).message).replace(/[\r\n]/g, " "), "error");
         }
       } finally {
         saving = false;
@@ -200,10 +212,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     }
     function edit(result: ReturnType<ViewEditor["input"]>) {
       if (result === "save" && editor) void persist(editor.view);
-      if (result === "cancel") {
-        editor = undefined;
-        clearFocus();
-      }
+      if (result === "cancel") finishEdit();
     }
     function activate(target: Target) {
       if (saving || editor) return;
@@ -365,6 +374,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
   });
   return {
     setView(view = defaultView) { saved = view; },
+    setFooterVisible(visible: boolean) { setFooterVisible?.(visible); },
     close() { close?.(); },
     clear() { ui.setWidget(key, undefined); },
   };

@@ -37,7 +37,7 @@ export class UsageCounter {
     const valid = [input, output, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0);
     this.tokens = valid ? this.tokens + input + output + cacheRead + cacheWrite : NaN;
     // Aborted requests can carry an empty usage placeholder, not a known zero bill.
-    if (cost?.total === 0 && !cost.totalFromProvider && !(input || output || cacheRead || cacheWrite)) return;
-    addPrice(this.price, { cost: cost?.total });
+    const placeholder = cost?.total === 0 && cost.totalFromProvider !== true && !(input || output || cacheRead || cacheWrite);
+    addPrice(this.price, { cost: placeholder ? undefined : cost?.total });
   }
 }
