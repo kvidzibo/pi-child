@@ -90,9 +90,14 @@ test("session usage validates tokens and prices independently and distinguishes 
   const free = { ...turn, cost: { total: 0 } };
   assert.deepEqual(await scan(free), { tokens: 15, cost: 0 });
   const placeholder = { ...free, input: 0, output: 0 };
-  assert.deepEqual(await scan(placeholder), { tokens: undefined });
-  assert.deepEqual(await scan({ ...placeholder, cost: { total: 0, totalFromProvider: true } }),
-    { tokens: undefined, cost: 0 });
+  const confirmed = { ...placeholder, cost: { total: 0, totalFromProvider: true } };
+  assert.deepEqual(await scan(turn, placeholder), { tokens: 15, cost: 0.25, partial: true });
+  assert.deepEqual(await scan(placeholder, turn), { tokens: 15, cost: 0.25, partial: true });
+  assert.deepEqual(await scan(placeholder), { tokens: undefined, partial: true });
+  assert.deepEqual(await scan({ ...placeholder, cost: { total: 0, totalFromProvider: "false" } }),
+    { tokens: undefined, partial: true });
+  assert.deepEqual(await scan(confirmed), { tokens: undefined, cost: 0 });
+  assert.deepEqual(await scan(turn, confirmed), { tokens: 15, cost: 0.25 });
 });
 
 // Exercise the real Pi tool registry, RPC menu and print-mode subprocess with a local model.

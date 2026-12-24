@@ -4,6 +4,7 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { defaultBar, type BarItem } from "../src/bar.ts";
 import { Manager } from "../src/manager.ts";
 import { footer } from "../src/status.ts";
+import { UsageCounter } from "../src/usage.ts";
 
 const gap = "\u00a0\u00a0";
 
@@ -62,6 +63,39 @@ test("live costs replace estimates and accumulate across requests, failures and 
   manager.restore(undefined);
   bar.paint();
   assert.equal(status(), undefined);
+});
+
+test("an unconfirmed empty turn marks a live subtotal partial through completion and restore", async t => {
+  const { manager, bar, status } = setup(t);
+  bar.setBar([{ id: "cost", format: "short" }]);
+  const readings: (string | undefined)[] = [];
+  const finish = Promise.withResolvers<void>();
+  manager.submit("mixed usage", undefined, async (_, record, report) => {
+    const counter = new UsageCounter();
+    function turn(input: number, total: number, totalFromProvider = false) {
+      counter.add({
+        type: "usage", id: String(readings.length), parentId: null, timestamp: "", kind: "test", provider: "test", model: "test",
+        usage: { input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input,
+          cost: { input: total, output: 0, cacheRead: 0, cacheWrite: 0, total, totalFromProvider } },
+      });
+      report(undefined, counter.price);
+      readings.push(status());
+    }
+    turn(10, 0.25);
+    turn(0, 0, true);
+    turn(0, 0);
+    await finish.promise;
+    record(Promise.resolve(counter.price));
+  });
+  await Promise.resolve();
+  assert.deepEqual(readings, ["≈$0.250", "≈$0.250", "≈$0.250 partial"]);
+  finish.resolve();
+  await manager.collect(true);
+  const snapshot = await manager.snapshot();
+  assert.equal(status(), "≈$0.250 partial");
+  manager.restore(snapshot);
+  bar.paint();
+  assert.equal(status(), "≈$0.250 partial");
 });
 
 test("cancellation before run starts leaves the known branch total complete after restore", async t => {
