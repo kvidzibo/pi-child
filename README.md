@@ -114,6 +114,8 @@ and models configured with zero rates may not reflect actual charges.
 
 The amount stays hidden until a price is available. **partial** marks a
 known subtotal when some prices are missing, including on older sessions.
+If the final transcript scan is still pending one second after a child
+finishes, Pi Child keeps the available subtotal and marks it **partial**.
 In a tight footer the gaps shrink before Pi clips the right edge.
 
 In **Running → Short**, `▪▪▪▫▫▫` means three of six slots are occupied. Each

@@ -37,7 +37,7 @@ function running(pid: number) {
   }
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, stdio: "inherit" | "ignore" = "inherit") {
   const dir = await mkdtemp(join(tmpdir(), "pi-child-cancel-"));
   const ready = join(dir, "ready");
   async function pids() {
@@ -60,7 +60,7 @@ async function fixture(t: TestContext) {
       process.on("SIGTERM", () => {});
       require("node:fs").writeFileSync(${JSON.stringify(ready)}, process.argv[1] + " " + process.pid + "\\n");
       setInterval(() => { process.stderr.write("still writing\\n") }, 25);
-    `)}, String(process.pid)], { stdio: ["ignore", "inherit", "inherit"] });
+    `)}, String(process.pid)], { stdio: ["ignore", "${stdio}", "${stdio}"] });
     leaf.unref();
   `;
   return { dir, script, ready: () => until(pids, t.signal) };
@@ -89,6 +89,22 @@ for (const exitFirst of [false, true]) {
     controller.abort(reason);
     await rejected;
     await until(() => !running(parent) && !running(descendant), t.signal, 1500);
+  });
+}
+
+for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+  test(`${signal === "SIGTERM" ? "nonzero" : "signaled"} exit kills descendants with independent stdio`, posix, async t => {
+    const f = await fixture(t, "ignore");
+    const result = startTask(`
+      process.on("SIGTERM", () => process.exit(7));
+      ${f.script}
+      setInterval(() => {}, 1000);
+    `, f.dir, t.signal);
+    const [parent, descendant] = await f.ready();
+    assert.ok(running(descendant));
+    process.kill(parent, signal);
+    assert.deepEqual(await result, signal === "SIGTERM" ? { code: 7, termination: null } : { code: null, termination: signal });
+    await until(() => !running(descendant), t.signal, 1500);
   });
 }
 
