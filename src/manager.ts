@@ -12,7 +12,8 @@ export interface ChildControls {
   wrapUp: AbortSignal;
   toolStarted(): void;
 }
-type Run<T> = (signal: AbortSignal, recordUsage: (usage: Promise<ChildUsage>) => void,
+export type RecordUsage = (usage: Promise<ChildUsage>, stop?: () => ChildUsage) => void;
+type Run<T> = (signal: AbortSignal, recordUsage: RecordUsage,
   recordContext: (usage: unknown, price?: Price) => void, monitor: StallMonitor | undefined, controls: ChildControls) => Promise<T>;
 
 type ChildContext = { tokens: number; contextWindow: number };
@@ -245,6 +246,26 @@ export class Manager<T = unknown> {
     return taskId;
   }
 
+  // Give final scans their own grace period, even for cancelled workers. All
+  // tasks account concurrently, so settlement waits at most one grace period.
+  private async account(task: Task<T>, usage: Promise<ChildUsage>, stop?: () => ChildUsage) {
+    const expired = Promise.withResolvers<undefined>();
+    const timer = setTimeout(expired.resolve, 1000);
+    try {
+      const saved = await Promise.race([usage, expired.promise]).catch(() => undefined);
+      // Keep IPC estimates and any completed attempts, not a synthetic zero.
+      const totals = saved ?? stop?.();
+      if (totals) {
+        task.tokens = totals.tokens;
+        task.cost = totals.cost;
+      }
+      task.partial = !saved || saved.partial;
+      this.update();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>): Promise<Outcome<T>> {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
     const { timeoutMinutes, stalls = defaultStalls } = this.limits;
@@ -283,13 +304,8 @@ export class Manager<T = unknown> {
         });
         cleanup = addAbortListener(execution, () => task.monitor?.stop());
       }
-      const value = await run(execution, usage => {
-        task.accounting = usage.then(({ tokens, cost, partial }) => {
-          task.tokens = tokens;
-          task.cost = cost;
-          task.partial = partial;
-          this.update();
-        }).catch(() => {});
+      const value = await run(execution, (usage, stop) => {
+        task.accounting = this.account(task, usage, stop).catch(() => {});
       }, (usage, price) => {
         task.context = readContext(usage);
         if (price) {

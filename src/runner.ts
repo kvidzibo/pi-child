@@ -9,7 +9,7 @@ import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } 
 import { launchPlan, role, untilAborted, type Events } from "./context.ts";
 import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
-import type { ChildControls } from "./manager.ts";
+import type { ChildControls, RecordUsage } from "./manager.ts";
 import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "./usage.ts";
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
@@ -28,9 +28,9 @@ const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
 const cli = join(getPackageDir(), "dist", "bundle", "cli.js");
 
 // Match Pi's /session totals across all turns, not just the final context window.
-export async function sessionUsage(path: string): Promise<ChildUsage> {
+export async function sessionUsage(path: string, signal?: AbortSignal): Promise<ChildUsage> {
   // A worker may already have timed out; its recorded turns are still valid.
-  const stream = createReadStream(path);
+  const stream = createReadStream(path, { signal });
   const counter = new UsageCounter();
   try {
     for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
@@ -67,7 +67,7 @@ function combined(attempts: ChildUsage[]): ChildUsage {
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
-  signal: AbortSignal, recordUsage: (usage: Promise<ChildUsage>) => void,
+  signal: AbortSignal, recordUsage: RecordUsage,
   recordContext: (usage: unknown, price: Price) => void,
   monitor: StallMonitor | undefined, controls: ChildControls) {
   async function prepare(startup: AbortSignal) {
@@ -94,6 +94,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
   const attempts: ChildUsage[] = [];
   const scans: Promise<void>[] = [];
+  const accounting = new AbortController();
   const retryAttempt = new Error("Retry child.");
   async function attempt(retry: boolean) {
     const controller = new AbortController();
@@ -203,7 +204,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     });
     // Each scan replaces that attempt's cumulative IPC reading, never adds to it.
     scans.push(lookup.then(async path => {
-      const saved = path && await sessionUsage(path);
+      accounting.signal.throwIfAborted();
+      const saved = path && await sessionUsage(path, accounting.signal);
       if (saved) live.tokens = saved.tokens;
       if (saved && saved.cost !== undefined && saved.cost >= (live.cost ?? 0)) {
         live.cost = saved.cost;
@@ -225,7 +227,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
     }
     const text = output.length > outputLimit ? output.slice(0, outputLimit) + "\n[Child output truncated]" : output.trim();
-    const sessionFile = await lookup;
+    // The answer needs a session reference, but accounting can outlive execution.
+    const sessionFile = await untilAborted(lookup, signal);
     if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
     return { text, sessionId, sessionFile };
   }
@@ -239,6 +242,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       return await attempt(true);
     }
   } finally {
-    recordUsage(Promise.all(scans).then(() => combined(attempts)));
+    recordUsage(Promise.all(scans).then(() => combined(attempts)), () => {
+      accounting.abort();
+      return combined(attempts);
+    });
   }
 }
