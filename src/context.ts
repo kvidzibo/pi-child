@@ -1,13 +1,13 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export type Events = Pick<ExtensionAPI["events"], "emit">;
 export const role = "pi-child";
 
-// Pi's event bus is synchronous. No reply means Pi Context isn't loaded;
+// Pi's event bus is synchronous. No reply means the channel isn't supported;
 // a rejected reply is a real failure, never permission to launch unfiltered.
 function request<T>(events: Events, channel: string, data: object) {
   const replies: Promise<T>[] = [];
-  events.emit(channel, { role, ...data, reply(result: Promise<T>) { replies.push(result); } });
+  events.emit(channel, { ...data, reply(result: Promise<T>) { replies.push(Promise.resolve(result)); } });
   if (replies.length > 1) {
     // Observe every rejection without waiting for slow responders.
     void Promise.allSettled(replies);
@@ -16,8 +16,12 @@ function request<T>(events: Events, channel: string, data: object) {
   return replies.at(0);
 }
 
-export function assignment(events: Events, ctx: ExtensionCommandContext, edit: boolean) {
-  return request<string>(events, "pi-context:assignment-v1", { ctx, edit });
+export function presets(events: Events) {
+  return request<string[]>(events, "pi-context:presets-v1", {});
+}
+
+export function legacyPreset(events: Events) {
+  return request<string>(events, "pi-context:assignment-v1", { role, edit: false });
 }
 
 interface Plan {
@@ -38,10 +42,27 @@ export async function untilAborted<T>(pending: Promise<T>, signal: AbortSignal) 
   }
 }
 
-export async function launchPlan(events: Events, model: string, cwd: string, signal: AbortSignal) {
-  const pending = request<Plan | undefined>(events, "pi-context:launch-v1", { model, cwd });
-  if (!pending) return;
-  const plan = await untilAborted(pending, signal);
-  if (plan !== undefined && !plan?.fingerprint) throw new Error("Missing Pi Context preset fingerprint.");
-  return plan;
+export async function launchPlan(events: Events, model: string, cwd: string, signal: AbortSignal, selected?: string) {
+  let preset = selected;
+  if (preset === undefined) {
+    const legacy = legacyPreset(events);
+    preset = legacy ? await untilAborted(legacy, signal) : "Default";
+  }
+  if (typeof preset !== "string" || !preset.trim()) throw new Error("Invalid Pi Context preset.");
+  signal.throwIfAborted();
+  const named = request<Plan | undefined>(events, "pi-context:launch-v2", { preset, model, cwd });
+  // Only an unmigrated configuration may still use the role-based launcher.
+  const fallback = !named && selected === undefined
+    ? request<Plan | undefined>(events, "pi-context:launch-v1", { role, model, cwd })
+    : undefined;
+  const pending = named ?? fallback;
+  const plan = pending && await untilAborted(pending, signal);
+  if (plan === undefined) {
+    if (preset !== "Default") {
+      throw new Error(`Cannot load Pi Context preset "${preset}". Check /pi-child and Pi Context 0.36.0+.`);
+    }
+    return;
+  }
+  if (typeof plan?.fingerprint !== "string" || !plan.fingerprint) throw new Error("Missing Pi Context preset fingerprint.");
+  return { fingerprint: plan.fingerprint, extensions: plan.extensions, preset: named ? preset : undefined };
 }

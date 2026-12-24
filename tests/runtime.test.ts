@@ -117,17 +117,18 @@ test("automatic parent activation across sessions, background delegation, worker
       const marker = join(process.env.HOME, "preset-mode");
       const mode = () => readFileSync(marker, "utf8");
       if (process.env.PI_SUBAGENT_DEPTH) {
-        const { PI_CONTEXT_ROLE, PI_CONTEXT_FINGERPRINT } = process.env;
-        if (PI_CONTEXT_ROLE === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
-        if (PI_CONTEXT_ROLE === "pi-child") {
+        const { PI_CONTEXT_ROLE, PI_CONTEXT_PRESET, PI_CONTEXT_FINGERPRINT } = process.env;
+        if (PI_CONTEXT_ROLE || PI_CONTEXT_PRESET === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
+        if (PI_CONTEXT_PRESET === "Worker") {
           writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
           for (const fingerprint of JSON.parse(mode())) {
             pi.events.on("pi-context:active-v1", ({reply}) => reply(fingerprint));
           }
         }
       } else if (existsSync(marker)) {
-        pi.events.on("pi-context:launch-v1", ({role, model, cwd, reply}) => {
-          if (role !== "pi-child" || model !== "fixture/worker" || cwd !== process.env.HOME) {
+        pi.events.on("pi-context:presets-v1", ({reply}) => reply(Promise.resolve(["Default", "Worker"])));
+        pi.events.on("pi-context:launch-v2", ({role, preset, model, cwd, reply}) => {
+          if (role !== undefined || preset !== (mode() === "default" ? "Default" : "Worker") || model !== "fixture/worker" || cwd !== process.env.HOME) {
             return reply(Promise.reject(new Error("Wrong launch request")));
           }
           appendFileSync(join(cwd, "checks"), "x");
@@ -136,7 +137,7 @@ test("automatic parent activation across sessions, background delegation, worker
           reply(Promise.resolve({ fingerprint: "worker",
             extensions: [join(process.env.PI_CODING_AGENT_DIR, "extensions", "z-automation.ts")] }));
         });
-        pi.events.on("pi-context:launch-v1", ({reply}) => {
+        pi.events.on("pi-context:launch-v2", ({reply}) => {
           if (mode().endsWith("conflict")) reply(Promise.resolve(undefined));
         });
       }
@@ -249,7 +250,7 @@ test("automatic parent activation across sessions, background delegation, worker
   }));
   const pi = spawn(process.execPath, ["--unhandled-rejections=strict", cli, "--mode", "rpc", "--no-session", "--session-id", "parent.test", "--no-approve"], {
     cwd: dir, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1",
-      PI_CONTEXT_ROLE: "parent", PI_CONTEXT_FINGERPRINT: "parent-only" },
+      PI_CONTEXT_ROLE: "parent", PI_CONTEXT_PRESET: "parent", PI_CONTEXT_FINGERPRINT: "parent-only" },
     stdio: ["pipe", "pipe", "inherit"],
   });
   t.after(() => { pi.kill(); });
@@ -503,7 +504,7 @@ test("automatic parent activation across sessions, background delegation, worker
     writeFileSync("unwanted", "ran");
     export default function unwanted() {}
   `);
-  await command("/pi-child", ["Max launches", "2", null]);
+  await command("/pi-child", ["Max launches", "2", "Pi Context", "Worker", null]);
   const workerRequests = () => requests.filter(r => r.model === "worker").length;
   const before = workerRequests();
   const planned = await command("parallel checks");
@@ -543,11 +544,12 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal(workerRequests(), after);
   }
   await writeFile(marker, "default");
+  await command("/pi-child", ["Pi Context", "Default", null]);
   await command("parallel checks");
   assert.equal(workerRequests(), after + 2);
   assert.equal(await readFile(join(dir, "unwanted"), "utf8"), "ran", "one undefined reply permits normal discovery");
   await rm(marker);
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2 });
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, contextPreset: "Default" });
 
   async function print(args: string[]) {
     const result = promisify(execFile)(process.execPath, [cli, "--no-session", "--no-approve", ...args], {

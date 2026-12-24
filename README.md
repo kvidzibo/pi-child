@@ -280,15 +280,20 @@ and never change the independent child timeout.
 ## Pi Context
 
 [Pi Context](https://github.com/kvidzibo/pi-context) is optional. With version
-0.28.0+ loaded in the parent, open **/pi-child → Pi Context** to select a preset
-such as **Bundled · Worker**. This edits the same `pi-child` assignment as
-**/pi-context → Presets → Agent assignments**. **Default** removes the agent
-override and follows the child model's assignment, if any. Pi Context saves
-the assignment independently of `pi-child.json`.
+0.36.0+ loaded in the parent, open **/pi-child → Pi Context** to choose a saved
+local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact name as
+`contextPreset` in `pi-child.json`. Choose **Default** to follow the child
+model's assignment, or use normal discovery if there is none.
 
-Each child resolves its preset when it leaves the queue. With no Pi Context
-in the parent or no matching preset, Pi uses normal discovery. Older versions
-that support launch events can still resolve presets without the menu shortcut.
+Until you make a selection, Pi Child reads the old `pi-child` assignment, if
+present, and can still launch through older versions of Pi Context. Opening
+or cancelling the picker changes nothing. Confirming even the same name or
+**Default** saves your choice locally and stops using the old assignment.
+
+Each child resolves its preset when it leaves the queue. A saved name other
+than **Default** requires Pi Context 0.36.0+ and a matching preset; otherwise
+the launch fails. Without Pi Context, **Default** and an unset preference
+allow normal discovery.
 
 Enable Pi Context and the child's provider in user settings. When the preset
 filters extensions, only the selected user extensions and built-ins load

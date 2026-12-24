@@ -185,6 +185,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   await writeFile(extension, `
     import { spawn } from "node:child_process";
     export default function(pi) {
+      if (process.env.PI_CONTEXT_ROLE !== "pi-child" || process.env.PI_CONTEXT_PRESET) process.exit(9);
       pi.events.on("pi-context:active-v1", ({ reply }) => reply("fixture"));
       pi.on("session_start", () => {
         ${f.script}
@@ -197,6 +198,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   } as unknown as ExtensionContext;
   const events: Pick<ExtensionAPI["events"], "emit"> = {
     emit(channel, payload) {
+      if (channel === "pi-context:assignment-v1" || channel === "pi-context:launch-v2") return;
       assert.equal(channel, "pi-context:launch-v1");
       const { reply } = payload as { reply(plan: Promise<{ fingerprint: string; extensions: string[] }>): void };
       reply(Promise.resolve({ fingerprint: "fixture", extensions: [extension] }));
