@@ -90,7 +90,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const meter = layout.find(item => item.id === "running" && item.format !== "off");
     if (meter && (running.length || first === meter)) {
       const tiered = running.some(Boolean);
-      const individual = (!running.length || tiered) && limit <= 12 && running.length <= limit;
+      const individual = tiered && limit <= 12 && running.length <= limit;
       let slots = "";
       if (individual) {
         slots = running.map((tier, i) => icons.render(theme, "accent", tier ? tierIcon[tier] : "∴", i % 2 === 1)).join("") +

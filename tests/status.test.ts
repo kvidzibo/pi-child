@@ -235,7 +235,7 @@ test("the first enabled row pins either empty running slots or the shared indica
   const indicator = { id: "indicator", format: "short" } as const;
   const running = { id: "running", format: "long" } as const;
   const off = { ...indicator, format: "off" } as const;
-  const idle = "\u00a0▫\u00a0▫ 0/2 running";
+  const idle = "▫▫ 0/2 running";
   bar.setBar([off, running]);
   assert.equal(status(), idle);
   bar.setBar([running, indicator]);
@@ -255,11 +255,7 @@ test("the first enabled row pins either empty running slots or the shared indica
   await manager.collect(true);
   assert.equal(status(), idle);
   bar.setBar([{ id: "running", format: "short" }]);
-  assert.equal(status(), "\u00a0▫\u00a0▫");
-  manager.configure({ ...manager.limits, concurrency: Number.MAX_SAFE_INTEGER });
-  assert.equal(status(), "▫".repeat(12));
-  bar.setBar([running]);
-  assert.equal(status(), "0/9007199254740991 running");
+  assert.equal(status(), "▫▫");
 });
 
 test("tier counts replace individual slots when the limit cannot be drawn exactly", async t => {
@@ -278,7 +274,9 @@ test("tier counts replace individual slots when the limit cannot be drawn exactl
   assert.equal(status(), "🪶 2 🤖 1");
   gate.resolve();
   await manager.collect(true);
-  assert.equal(status(), undefined);
+  assert.equal(status(), "▫".repeat(12));
+  bar.setBar([{ id: "running", format: "long" }]);
+  assert.equal(status(), "0/24 running");
 });
 
 test("time follows the oldest running child, then the last to finish", async t => {
