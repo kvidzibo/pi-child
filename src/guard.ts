@@ -53,16 +53,38 @@ export default function guard(pi: ExtensionAPI) {
     process.off("disconnect", ready.resolve);
     process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
   });
-  pi.on("session_shutdown", () => { process.off("message", control); });
+  const deadline = Number(process.env.PI_CHILD_DEADLINE_MS);
+  const warningMs = 2 * 60_000;
+  let reminder: NodeJS.Timeout | undefined;
+  pi.on("agent_settled", () => { clearTimeout(reminder); });
+  pi.on("session_shutdown", () => {
+    clearTimeout(reminder);
+    process.off("message", control);
+  });
   pi.on("before_agent_start", (event, ctx) => {
     // With the legacy rule extension, Pi Context resolves the preset but skips rule injection.
     const fallback = process.env.PI_CHILD_LIGHT_FALLBACK;
     if (fallback && pi.getCommands().some(c => c.source === "extension" && c.name === "pi-model-rules")) {
       event.systemPromptOptions.appendSystemPrompt += " " + fallback;
     }
+    const remaining = deadline - Date.now();
+    if (Number.isFinite(remaining)) {
+      // Include startup time, but don't tell a short-budget worker to stop before it starts.
+      event.systemPromptOptions.sections.child_execution =
+        `Execution budget: ${Math.max(0, Math.ceil(remaining / 1000))}s left at start.` +
+        (remaining <= warningMs ? " Keep work brief and allow time to report partial results." : "");
+    }
     if (run) return;
     run = ctx;
     if (requested) return { message: wrapUp };
+    if (remaining > warningMs) {
+      reminder = setTimeout(() => {
+        if (requested || ctx.isIdle()) return;
+        pi.sendMessage({ customType: "pi-child-deadline", display: false,
+          content: "At most 2 minutes left before the execution timeout. Wrap up and report partial results and blockers." },
+          { deliverAs: "steer" });
+      }, remaining - warningMs).unref();
+    }
   });
 
   // Pi's native shell timeout stops the command, not the worker. This also

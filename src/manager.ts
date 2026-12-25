@@ -13,6 +13,7 @@ type ChildId = { taskId: number; tier?: Tier };
 export type Outcome<T> = ChildId & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
 export interface ChildControls {
   tier?: Tier;
+  deadline: number;
   commandTimeout: number;
   wrapUp: AbortSignal;
   toolStarted(): void;
@@ -294,7 +295,8 @@ export class Manager<T = unknown> {
     let cleanup: Disposable | undefined;
     try {
       const wrapUp = new AbortController();
-      const execution = await new Promise<AbortSignal>((resolve, reject) => {
+      const timeoutMs = timeoutMinutes * 60_000;
+      const { execution, deadline } = await new Promise<{ execution: AbortSignal; deadline: number }>((resolve, reject) => {
         const cancel = () => {
           this.pending.delete(start);
           reject(signal.reason);
@@ -305,8 +307,9 @@ export class Manager<T = unknown> {
           task.startedAt = performance.now();
           task.toolCalls = 0;
           task.wrapUp = wrapUp;
-          task.execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
-          resolve(task.execution);
+          task.execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+          // Workers have their own performance clock. Share one absolute deadline across attempts.
+          resolve({ execution: task.execution, deadline: Date.now() + timeoutMs });
         };
         signal.addEventListener("abort", cancel, { once: true });
         this.pending.add(start);
@@ -335,7 +338,7 @@ export class Manager<T = unknown> {
         }
         this.update();
       }, task.monitor, {
-        tier, commandTimeout: stalls.commandTimeout,
+        tier, deadline, commandTimeout: stalls.commandTimeout,
         wrapUp: wrapUp.signal,
         toolStarted: () => {
           task.toolCalls!++;

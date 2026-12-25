@@ -273,6 +273,13 @@ Jobs queue in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) s
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
 
+Light and Standard children see their remaining execution time in the system
+prompt, separate from the shell timeout. With two minutes left, Pi Child
+asks the worker to wrap up and report partial results. The reminder reaches
+the model at a turn boundary, even with stall detection off. A worker that
+starts or retries with two minutes or less gets the guidance in its prompt
+instead. Neither the reminder nor a retry extends the deadline.
+
 Child Bash and PowerShell commands default to **60 seconds**, including
 commands called through `codemode`. Change **/pi-child → Stall detection →
 Default command timeout (seconds)** (`stalls.commandTimeout` in `pi-child.json`).

@@ -274,10 +274,15 @@ test("each child gets its submitted timeout only when execution starts", async t
     timers.push(timer);
     return timer.signal;
   });
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
   const manager = new Manager({ concurrency: 1, launches: 3, timeoutMinutes: 7 }, () => {});
   manager.submit("running", undefined, signal =>
     new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
-  manager.submit("queued", undefined, async signal => signal.aborted);
+  manager.submit("queued", undefined, async (signal, _, __, ___, controls) => {
+    assert.equal(controls.deadline, Date.now() + 420_000);
+    return signal.aborted;
+  });
+  t.mock.timers.tick(90_000);
   manager.configure({ ...manager.limits, timeoutMinutes: 2 });
   await Promise.resolve();
   assert.deepEqual(delays, [420_000]);
