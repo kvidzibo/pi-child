@@ -90,9 +90,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
     const values: Partial<Record<BarId, string>> = {};
     const total = running.length + queued.length + completed + failed;
-    const first = layout.find(item => item.format !== "off");
+    const enabled = (id: BarId) => layout.find(item => item.id === id && item.format !== "off");
+    // Leading warnings don't displace the pinned indicator or idle slots.
+    const first = layout.find(item => item.format !== "off" && item.id !== "warnings");
     const pinned = first?.id === "indicator";
-    const meter = layout.find(item => item.id === "running" && item.format !== "off");
+    const meter = enabled("running");
     if (meter && (running.length || first === meter)) {
       const tiered = running.some(Boolean);
       const individual = tiered && limit <= 12 && running.length <= limit;
@@ -132,9 +134,21 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
       const elapsed = (timed.finishedAt ?? now) - timed.startedAt;
       values.elapsed = theme.fg(taskColor, duration(elapsed));
-      if (active?.activity && !active.activity.warning) {
-        values.elapsed += " " + theme.fg("muted", truncateToWidth(active.activity.label, 20, "…"));
-      }
+    }
+    const warning = enabled("warnings");
+    if (warning && warned?.activity) {
+      const { label, since, timeoutMinutes } = warned.activity;
+      const more = warnings > 1 ? ` +${warnings - 1}` : "";
+      const timeout = warning.format === "long" ? ` (${timeoutMinutes}m timeout)` : "";
+      values.warnings = theme.fg("warning",
+        `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
+    }
+    // Avoid repeating the same phase, but keep it visible if warnings are off.
+    const activity = enabled("activity");
+    if (activity && active?.activity && !(warning && active === warned)) {
+      const { label, since } = active.activity;
+      const time = activity.format === "long" ? " " + duration(now - since) : "";
+      values.activity = theme.fg("muted", truncateToWidth(label, 20, "…") + time);
     }
     if (queued.length) values.queued = queued.some(Boolean)
       ? icons.render(theme, "warning", "◕") + " " + counts(tally(queued), "warning")
@@ -148,21 +162,14 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const value = values[item.id];
       if (value) parts.push({ id: item.id, text: formatItem(item, value) });
     }
-    // Lead with the affected ID even if the timer is hidden or Pi clips the right edge.
-    let warning = "";
-    if (warned?.activity) {
-      const { label, since } = warned.activity;
-      const more = warnings > 1 ? ` +${warnings - 1}` : "";
-      warning = theme.fg("warning", `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}`);
-    }
     priced = parts.some(part => part.id === "cost");
     function join(tight: boolean) {
-      let text = warning;
+      let text = "";
       let previous: BarId | undefined;
       for (const part of parts) {
         const { id } = part;
         const compact = tight || (previous === "indicator" && (id === "total" || id === "taskId" || id === "elapsed")) ||
-          (previous === "taskId" && id === "elapsed");
+          (previous === "taskId" && id === "elapsed") || (previous === "elapsed" && id === "activity");
         // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
         const gap = !text ? "" : compact ? " " : "\u00a0\u00a0";
         // Don't show half a dollar amount or clip its partial-pricing qualifier.

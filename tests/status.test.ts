@@ -266,6 +266,8 @@ test("the first enabled row pins either empty running slots or the shared indica
   assert.equal(status(), idle);
   bar.setBar([running, indicator]);
   assert.equal(status(), idle);
+  bar.setBar([{ id: "warnings", format: "short" }, running, indicator]);
+  assert.equal(status(), idle);
   bar.setBar([{ id: "total", format: "short" }, running]);
   assert.equal(status(), undefined);
   bar.setBar([{ id: "cost", format: "off" }, indicator, running]);
@@ -331,7 +333,7 @@ test("time follows the oldest running child, then the last to finish", async t =
   assert.match(status()!, /^∴ ∴ 3\s+#2 0:06\s+✔ 2\s+✘ 1$/);
 });
 
-test("warnings lead the footer even for a newer child with hidden ID and timer", async t => {
+test("warnings and activity move independently of the ID and timer without repeating a phase", async t => {
   const { manager, status, bar, advance } = setup(t);
   const gate = Promise.withResolvers<void>();
   manager.submit("first", undefined, () => gate.promise);
@@ -342,18 +344,24 @@ test("warnings lead the footer even for a newer child with hidden ID and timer",
   second.activity = { label: "Tool: bash", since: 10_000, warning: true, timeoutMinutes: 10 };
   advance(65_000);
   assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}∴ ∴ 2${gap}#1 1:15 Model response${gap}▪▪`);
-  bar.setBar([{ id: "running", format: "short" }]);
-  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}▪▪`);
-  bar.setBar(defaultBar.map(item => ({ ...item, format: "off" })));
+  bar.setBar([{ id: "activity", format: "long" }, { id: "warnings", format: "long" }]);
+  assert.equal(status(), `Model response 1:10${gap}⚠ #2 Tool: bash 1:05 (10m timeout)`);
   first.activity.warning = true;
   advance(1000);
+  assert.equal(status(), "⚠ #1 +1 Model response 1:11 (10m timeout)");
+  bar.setBar([{ id: "warnings", format: "short" }]);
   assert.equal(status(), "⚠ #1 +1 Model response 1:11");
-  first.activity.warning = second.activity.warning = false;
-  bar.paint();
+  bar.setBar(defaultBar.map(item => ({ ...item, format: "off" })));
   assert.equal(status(), undefined);
-  bar.setBar([{ id: "elapsed", format: "long" }]);
+  bar.setBar([{ id: "warnings", format: "off" }, { id: "activity", format: "short" }]);
+  assert.equal(status(), "Model response");
+  first.activity.warning = second.activity.warning = false;
   first.activity.label = "Retry";
   bar.paint();
+  assert.equal(status(), "Retry");
+  bar.setBar([{ id: "elapsed", format: "long" }]);
+  assert.equal(status(), "Elapsed 1:16");
+  bar.setBar([{ id: "elapsed", format: "long" }, { id: "activity", format: "short" }]);
   assert.equal(status(), "Elapsed 1:16 Retry");
   gate.resolve();
   await manager.collect(true);

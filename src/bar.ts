@@ -1,9 +1,11 @@
 export const barLabels = {
+  warnings: "Warnings",
   indicator: "Indicator",
   total: "Total",
   cost: "Cost",
   taskId: "Task ID",
   elapsed: "Elapsed time",
+  activity: "Activity",
   running: "Running",
   queued: "Queued",
   completed: "Completed",
@@ -21,12 +23,14 @@ export function readBar(value: unknown): BarItem[] | undefined {
     if (!remaining.delete(item?.id) || !["off", "short", "long"].includes(item.format)) return;
     items.push({ id: item.id, format: item.format });
   }
-  // Migrate in order so older layouts inherit hidden formats through both additions.
-  for (const [id, after] of [["total", "indicator"], ["cost", "total"]] as const) {
+  // Warnings used to lead every layout, and activity was part of the timer.
+  if (remaining.delete("warnings")) items.unshift({ id: "warnings", format: "short" });
+  for (const [id, after] of [["total", "indicator"], ["cost", "total"], ["activity", "elapsed"]] as const) {
     if (!remaining.delete(id)) continue;
     const index = items.findIndex(item => item.id === after);
     if (index < 0) return;
-    items.splice(index + 1, 0, { id, format: items[index].format });
+    const format = items[index].format;
+    items.splice(index + 1, 0, { id, format: id === "activity" && format === "long" ? "short" : format });
   }
   if (!remaining.size) return items;
 }
@@ -35,6 +39,8 @@ export function formatItem({ id, format }: BarItem, value: string): string {
   if (format === "off") return "";
   if (format === "short") return value;
   switch (id) {
+    case "warnings":
+    case "activity": return value; // Long includes timing details instead of a label.
     case "indicator": return `${value} Pi Child`;
     case "taskId": return `Task ${value}`;
     case "elapsed": return `Elapsed ${value}`;
@@ -44,9 +50,13 @@ export function formatItem({ id, format }: BarItem, value: string): string {
 
 export const tierIcon = { light: "🪶", standard: "🤖" };
 
-const samples = { indicator: "🪶", total: "🪶 4 🤖 3", cost: "≈$1.284", taskId: "#4", elapsed: "1:11", running: "🪶🤖🪶", queued: "◕ 🤖 1", completed: "✔ 2", failed: "✘ 1" };
+const samples = {
+  warnings: "⚠ #2 Tool: bash 1:05", indicator: "🪶", total: "🪶 4 🤖 3", cost: "≈$1.284", taskId: "#4",
+  elapsed: "1:11", activity: "Tool: bash", running: "🪶🤖🪶", queued: "◕ 🤖 1", completed: "✔ 2", failed: "✘ 1",
+};
+const details: Partial<Record<BarId, string>> = { warnings: " (8m timeout)", activity: " 0:08", running: " 3/3" };
 
 export function example(id: BarId, format: BarItem["format"]) {
-  const value = id === "running" && format === "long" ? samples.running + " 3/3" : samples[id];
+  const value = samples[id] + (format === "long" ? details[id] ?? "" : "");
   return formatItem({ id, format }, value) || "—";
 }
