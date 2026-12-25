@@ -86,14 +86,15 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const original = methods();
   const retained = session.followUp.bind(session);
   const retainedPrompt = session.prompt.bind(session);
-  const originalPrompt = session.prompt;
-  const originalInput = session.extensionRunner.emitInput;
+  const preflight = () => [Reflect.get(session, "_preparePrompt"), Reflect.get(session, "_queueUserInput")];
+  const originalPreflight = preflight();
   await Promise.all([bind(), bind()]);
   assert.ok(session.getActiveToolNames().includes("pi_child"));
   await t.test("rebinding and disposing a second view of the same transcript leave this session intact", async () => {
-    const observed = session.prompt;
+    const observed = preflight();
+    assert.notDeepEqual(observed, originalPreflight);
     await bind();
-    assert.equal(session.prompt, observed);
+    assert.deepEqual(preflight(), observed);
     const otherLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [piChild] });
     await otherLoader.reload();
     const { session: other } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: otherLoader,
@@ -107,7 +108,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     } finally {
       other.dispose();
     }
-    assert.equal(session.prompt, observed);
+    assert.deepEqual(preflight(), observed);
     assert.deepEqual(methods(), original);
   });
   await t.test("rebind replaces the TUI without reinstalling submission hooks", async () => {
@@ -448,6 +449,47 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     resets.mock.resetCalls();
     await retainedPrompt("start", { source: "rpc" });
     sharesBudget("survivor");
+  });
+
+  await t.test("an automated follow-up completing idle cannot block a pre-bound user prompt", async () => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    let held!: Promise<unknown>;
+    await run(async () => {
+      held = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      abortNext = true;
+    });
+    delayed.resolve();
+    assert.equal(await held, "queued");
+    resets.mock.resetCalls();
+    deliveries.length = 0;
+    await retainedPrompt("start", { source: "rpc" });
+    sharesBudget("X");
+  });
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  const idleRejected = retainedPrompt("delayed alias", { source: "extension" });
+  await rewriting.promise;
+  await run(async () => { abortNext = true; });
+  await checkBudget("a pre-bound prompt submitted idle and rejected later leaves no marker", async () => {
+    delayed.resolve();
+    await assert.rejects(idleRejected, /already processing/);
+    assert.equal(await session.followUp("Y"), "queued");
+  }, [["start", 1], ["Y", 2]]);
+
+  await t.test("a pre-bound user prompt scheduled at settlement cannot inherit automation", async () => {
+    const next = Promise.withResolvers<void>();
+    const off = automation.on("agent_settled", () => {
+      off();
+      setImmediate(() => next.resolve(retainedPrompt("start", { source: "rpc" })));
+    });
+    resets.mock.resetCalls();
+    deliveries.length = 0;
+    await session.prompt("automated", { source: "extension" });
+    await next.promise;
+    assert.deepEqual(deliveries, [["automated", 0], ["start", 1]]);
   });
 
   // The no-lane prompt and the follow-up are both inside input hooks at
@@ -932,6 +974,5 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   await session.prompt("original");
   assert.deepEqual(deliveries.at(-1), ["rewritten", 1]);
   await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-  assert.equal(session.prompt, originalPrompt);
-  assert.equal(session.extensionRunner.emitInput, originalInput);
+  assert.deepEqual(preflight(), originalPreflight);
 });

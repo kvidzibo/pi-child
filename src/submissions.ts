@@ -21,70 +21,61 @@ export function activeTools(pi: ExtensionAPI, ctx: ExtensionContext) {
 }
 
 export interface Submission {
-  finished?: (queued: boolean) => void;
+  finished?: (canQueue: boolean) => void;
 }
 
-// Pi exposes the source before async input hooks but not at delivery. Observe
-// the whole hook chain, including callers that bound steer/followUp before
-// extensions loaded. A prompt can additionally wait for auth or start idle.
+// The public input event omits the requested lane while idle. These are
+// the two Pi 1.10/1.11 preflight boundaries used even by SDK methods bound
+// before extension loading. Keep the dependency on Pi internals here.
+interface Preflight {
+  _preparePrompt(...args: Parameters<AgentSession["prompt"]>): Promise<unknown>;
+  _queueUserInput(text: string, images: Parameters<AgentSession["followUp"]>[1],
+    lane: "steer" | "followUp", source: string): ReturnType<AgentSession["followUp"]>;
+}
+
 export function observeSubmissions(session: AgentSession) {
-  const current = new AsyncLocalStorage<Submission | "user">();
-  const { prompt, extensionRunner: runner } = session;
-  const { emitInput } = runner;
-  const awaitingInput = new WeakSet<Submission>();
+  const host = session as unknown as Preflight;
+  const { _preparePrompt: prepare, _queueUserInput: queue } = host;
+  if (typeof prepare !== "function" || typeof queue !== "function") return;
+  const current = new AsyncLocalStorage<Submission>();
   let possibleIdleStart = false;
-  const observePrompt: AgentSession["prompt"] = (text, options) => {
-    if (options?.source !== "extension") return current.run("user", () => prompt.call(session, text, options));
-    const submission: Submission = {};
-    awaitingInput.add(submission);
-    return current.run(submission, async () => {
-      let queued = false;
-      try {
-        await prompt.call(session, text, { ...options, preflightResult(result) {
-          queued = result === "queued";
-          options.preflightResult?.(result);
-        } });
-      } finally {
-        submission.finished?.(queued);
-        submission.finished = undefined;
-      }
-    });
-  };
-  const observeInput: typeof emitInput = (...args) => {
-    const send = () => emitInput.apply(runner, args);
-    if (args[2] !== "extension") return current.exit(send);
-    const prompt = current.getStore();
-    if (prompt && prompt !== "user" && awaitingInput.delete(prompt)) return send();
-    // When streaming, Pi always supplies a lane for steer/followUp. A
-    // pre-bound prompt without one cannot queue: Pi will reject it if
-    // still streaming, or it can become the next idle prompt.
-    const missingLane = session.isStreaming && !args[3];
+
+  function observe<T>(send: () => Promise<T>, disposition: (result: T) => boolean) {
     const submission: Submission = {};
     const result = current.run(submission, send);
-    function finish(queued: boolean) {
-      submission.finished?.(queued);
+    function finish(canQueue: boolean) {
+      submission.finished?.(canQueue);
       submission.finished = undefined;
     }
-    // Return Pi's original promise. An extra await here would let a
-    // concurrent user input overtake automation in the same queue.
-    void result.then(reply => {
-      const accepted = reply?.action !== "handled";
-      // A previously queued follow-up cannot be the initial prompt. Only
-      // an unwrapped submission leaving its hooks idle could start a run.
-      if (accepted && !session.isStreaming) possibleIdleStart = true;
-      finish(accepted && !missingLane);
-    }, () => finish(false));
+    // Return Pi's original promise: an extra await can reorder submissions.
+    void result.then(value => finish(disposition(value)), () => finish(false));
     return result;
+  }
+
+  const observePrompt: Preflight["_preparePrompt"] = (text, options) => {
+    const send = () => prepare.call(host, text, options);
+    if (options?.source !== "extension") return current.exit(send);
+    return observe(send, prepared => {
+      if (!prepared) return false;
+      // Only a prompt can start a run. Without an explicit lane it will
+      // be rejected, never queued, if Pi is streaming after the rewrite.
+      if (!session.isStreaming) possibleIdleStart = true;
+      return !!options.streamingBehavior;
+    });
   };
-  session.prompt = observePrompt;
-  runner.emitInput = observeInput;
+  const observeQueue: Preflight["_queueUserInput"] = (...args) => {
+    const send = () => queue.apply(host, args);
+    return args[3] === "extension" ? observe(send, result => result === "queued") : current.exit(send);
+  };
+  host._preparePrompt = observePrompt;
+  host._queueUserInput = observeQueue;
   return {
     current: () => current.getStore(),
     possibleIdleStart: () => possibleIdleStart,
     settled() { possibleIdleStart = false; },
     stop() {
-      if (session.prompt === observePrompt) session.prompt = prompt;
-      if (runner.emitInput === observeInput) runner.emitInput = emitInput;
+      if (host._preparePrompt === observePrompt) host._preparePrompt = prepare;
+      if (host._queueUserInput === observeQueue) host._queueUserInput = queue;
       current.disable();
     },
   };

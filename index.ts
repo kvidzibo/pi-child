@@ -5,7 +5,7 @@ import { configured, defaults, loadSettings, menu, type Settings } from "./src/c
 import { Manager, tierLabel, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
-import { activeTools, observeSubmissions, type Submission } from "./src/submissions.ts";
+import { activeTools, observeSubmissions } from "./src/submissions.ts";
 
 const parameters = Type.Object({
   task: Type.String({ minLength: 1, description: "Task, limits, deliverable." }),
@@ -45,8 +45,8 @@ export default function piChild(pi: ExtensionAPI) {
     head?: "alone" | "confirmed";
     carried?: boolean;
   };
-  let submissions: ReturnType<typeof observeSubmissions> | undefined;
-  const inFlight = new Map<Submission, QueuedInput>();
+  let submissions: ReturnType<typeof observeSubmissions>;
+  const inFlight = new Set<QueuedInput>();
   const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
   let uncertain: { remaining: number; members: WeakSet<QueuedInput> } | undefined;
@@ -278,10 +278,10 @@ export default function piChild(pi: ExtensionAPI) {
     };
     if (!input.user) {
       const submission = submissions?.current();
-      if (submission && submission !== "user") {
-        inFlight.set(submission, input);
-        submission.finished = queued => {
-          if (inFlight.delete(submission) && input.carried && !queued) forget(input);
+      if (submission) {
+        inFlight.add(input);
+        submission.finished = canQueue => {
+          if (inFlight.delete(input) && input.carried && !canQueue) forget(input);
         };
       }
     }
@@ -310,18 +310,9 @@ export default function piChild(pi: ExtensionAPI) {
     // Only an accepted user run consumes an idle input. A custom trigger
     // consumes none. If sources overlap, any automation may still queue.
     initialTurn = event.messageType === "user" ? "preparing" : undefined;
-    const submission = initialTurn && submissions?.current();
-    if (submission && submission !== "user") {
-      // A prompt can start idle instead of queuing, even if it saw a
-      // streaming lane before its rewrite. Consume only its own marker.
-      const input = inFlight.get(submission);
-      inFlight.delete(submission);
-      if (input) forget(input);
-    } else if (initialTurn && idleInputs.length) {
+    if (initialTurn && idleInputs.length) {
       const possibleAutomation = submissions ? submissions.possibleIdleStart() : queuedInputs.some(item => !item.user);
-      if (idleInputs.every(item => item.user) && (submission === "user" || !possibleAutomation)) {
-        manager?.newRequest();
-      }
+      if (!possibleAutomation && idleInputs.every(item => item.user)) manager?.newRequest();
       // With mixed sources, keep the extension marker as a possible
       // queued input. Otherwise consume the most recent submission.
       const user = idleInputs.findLastIndex(item => item.user);
@@ -385,7 +376,7 @@ export default function piChild(pi: ExtensionAPI) {
     clearInputTracking(pending);
     submissions?.settled();
     queuedInputs.push(...unresolved);
-    for (const input of inFlight.values()) {
+    for (const input of inFlight) {
       input.carried = true;
       // An overlapping idle submission may not yet belong to a surviving queue.
       if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
