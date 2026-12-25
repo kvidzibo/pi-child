@@ -15,9 +15,17 @@ import { Manager } from "../src/manager.ts";
 import { runChild, sessionUsage } from "../src/runner.ts";
 import type { ChildUsage } from "../src/usage.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
+import { monotonicMs } from "../src/stalls.ts";
 
 function messageText(content: any): string {
   return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
+}
+
+function executionSeconds(request: { messages: any[] }) {
+  const system = request.messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
+  const match = system.match(/Execution budget: (\d+)s left at start/);
+  assert.ok(match, system);
+  return Number(match[1]);
 }
 
 function autoResults(request: any) {
@@ -109,7 +117,7 @@ test("automatic parent activation across sessions, background delegation, worker
   await symlink(fileURLToPath(new URL("../", import.meta.url)), join(agent, "extensions", "pi-child"), "junction");
   await mkdir(join(dir, "work"));
   await writeFile(join(agent, "extensions", "z-automation.ts"), `
-    import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
     import { join } from "node:path";
     export default function automation(pi) {
       const marker = join(process.env.HOME, "preset-mode");
@@ -119,8 +127,17 @@ test("automatic parent activation across sessions, background delegation, worker
         if (PI_CONTEXT_ROLE || PI_CONTEXT_PRESET === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
         if (PI_CONTEXT_PRESET === "Worker") {
           writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
+          if (mode() === "[]" || mode().includes("lost")) writeSync(1, "Worker starting\\n");
+          if (mode().includes("priced")) pi.on("session_start", () => pi.appendUsage({
+            kind: "startup", provider: "fixture", model: "worker",
+            usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10,
+              cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 } },
+          }));
           for (const fingerprint of JSON.parse(mode())) {
-            pi.events.on("pi-context:active-v1", ({reply}) => reply(fingerprint));
+            pi.events.on("pi-context:active-v1", ({reply}) => {
+              if (fingerprint === "lost") process.send = () => true;
+              reply(fingerprint);
+            });
           }
         }
       } else if (existsSync(marker)) {
@@ -511,6 +528,8 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(failure, /Child returned no answer/);
   assert.doesNotMatch(failure, /No project session found/);
   assert.deepEqual(empty.delivered, [failure]);
+  assert.deepEqual(empty.tasks.map(task => [task.cost, task.partial]), [[undefined, true]],
+    "a clean exit without a transcript or a guard rejection has unknown cost");
 
   await writeFile(settingsFile, JSON.stringify(saved));
   const marker = join(dir, "preset-mode");
@@ -540,7 +559,18 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal(blocked.launches.length, 2, mode);
     assert.equal(workerRequests(), after, mode);
     assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
+    assert.deepEqual(blocked.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]], mode);
   }
+  await writeFile(marker, JSON.stringify(["priced"]));
+  const priced = await command("parallel checks");
+  assert.deepEqual(priced.tasks.map(task => [task.tokens, task.cost, task.partial]),
+    [[10, 0.25, undefined], [10, 0.25, undefined]], "keep usage recorded by startup extensions");
+  await writeFile(marker, JSON.stringify(["lost"]));
+  const lost = await command("parallel checks");
+  assert.equal(workerRequests(), after);
+  assert.match(lost.delivered.join("\n"), /Child preset changed/);
+  assert.deepEqual(lost.tasks.map(task => [task.cost, task.partial]), [[undefined, true], [undefined, true]],
+    "the same diagnostic without guard IPC is not confirmation");
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
@@ -703,7 +733,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   const fixture = provider("models", "parent", "worker", "cheap");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
   const file = join(agent, "pi-child.json");
-  const settings = { model: "fixture/worker", thinking: "off", launches: 2, concurrency: 1,
+  const settings = { model: "fixture/worker", thinking: "off", launches: 2, concurrency: 1, timeoutMinutes: 7,
     light: { model: "fixture/cheap", thinking: "off" } };
   await writeFile(file, JSON.stringify(settings));
   await print(["--no-approve", "-p", "check tiers"]);
@@ -717,6 +747,10 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assert.deepEqual(tool.parameters.properties.tier.enum, ["light", "standard"]);
   const workers = requests.filter(r => r.model !== "parent");
   assert.deepEqual(workers.map(r => r.model), ["cheap", "cheap", "worker"]);
+  for (const worker of [workers[0], workers[2]]) {
+    const seconds = executionSeconds(worker);
+    assert.ok(seconds > 390 && seconds <= 420, `7 minute execution budget, got ${seconds}s`);
+  }
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
   assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
@@ -822,7 +856,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
   });
   const run = (tier: "light" | "standard") =>
     runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-      { tier, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+      { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const [tier, limit] of [["light", 2_000], ["standard", 50_000]] as const) {
     answer = "a".repeat(limit);
     assert.equal((await run(tier)).text, answer);
@@ -848,8 +882,11 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     await runChild({ emit(_event, data) {
       (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified", ruleIds });
     } }, ctx, { ...config, contextPreset }, "check", work, t.signal, () => {}, () => {}, undefined,
-    { tier: "light", commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
-    const system = requests.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
+    { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
+    const worker = requests.at(-1)!;
+    assert.ok(executionSeconds(worker) <= 60);
+    const system = worker.messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
+    assert.match(system, /allow time to report partial results/);
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s.");
@@ -859,7 +896,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
   assert.match((await prompt("Legacy", [scope, report]))!, /Never delegate\..*Don't edit source or fix failures/);
 });
 
-for (const action of ["cancel", "timeout", "complete"]) {
+for (const action of ["cancel", "timeout", "complete", "rejected"]) {
   test(`post-exit session lookup: ${action} with a queued sibling`, { timeout: 10000 }, async t => {
     const { agent, work, ctx, config } = await directWorker(t);
     const dir = join(agent, "pi-child", "sessions", "controls");
@@ -885,11 +922,19 @@ for (const action of ["cancel", "timeout", "complete"]) {
     t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 });
     const manager = new Manager<Awaited<ReturnType<typeof runChild>> | string>(
       { concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
-    const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx, config, "do work", work, ...args));
+    const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx,
+      { ...config, requiresProvider: action === "rejected" }, "do work", work, ...args));
     manager.submit("queued", t.signal, async (_, record) => {
       record(Promise.resolve({ tokens: 10, cost: 0.25 }));
       return "slot reused";
     });
+    if (action === "rejected") {
+      await manager.collect(true);
+      const { tasks } = await manager.snapshot();
+      assert.match(tasks[0].output!, /must keep the provider extension/);
+      assert.deepEqual(tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0.25, undefined]]);
+      return;
+    }
     await entered.promise;
     assert.equal(manager.tasks[1].state, "queued");
     if (action === "complete") resume.resolve();
@@ -922,6 +967,49 @@ for (const action of ["cancel", "timeout", "complete"]) {
   });
 }
 
+test("the two-minute reminder reaches the next tool turn once and never restarts a final answer", { timeout: 30000 }, async t => {
+  let toolTurns = 3;
+  const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
+    if (requests.length > toolTurns) return false;
+    complete(res, model, "", [{ id: "call_" + requests.length, index: 0, type: "function",
+      function: { name: "read", arguments: JSON.stringify({ path: "file.txt" }) } }]);
+    return true;
+  });
+  await writeFile(join(work, "file.txt"), "fixture");
+  // Advance only the isolated worker's clock, just before and exactly at the threshold.
+  await writeFile(join(agent, "extensions", "clock.ts"), `
+    import { mock } from "node:test";
+    export default function(pi) {
+      pi.on("input", () => {
+        // Simulate a wall-clock rollback during startup with 121s of real budget left.
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() - 300000 });
+        let now = BigInt(process.env.PI_CHILD_DEADLINE_MS) - 121000n;
+        mock.method(process.hrtime, "bigint", () => now * 1000000n);
+        const steps = [999, 1, 1000];
+        pi.on("message_end", ({ message }) => {
+          if (message.role !== "assistant") return;
+          const ms = steps.shift() ?? 0;
+          now += BigInt(ms);
+          mock.timers.tick(ms);
+        });
+      });
+    }
+  `);
+  const run = () => runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
+    { tier: "light", deadline: monotonicMs() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(executionSeconds(requests[0]), 121);
+  assert.deepEqual(requests.map(r => r.messages.filter(m => m.role === "user" &&
+    /Wrap up.*partial results/.test(messageText(m.content))).length), [0, 0, 1, 0]);
+  assert.match(messageText(requests[2].messages.at(-1).content), /120s left before the execution timeout/);
+
+  // Now the second response crosses the threshold but has no tool calls.
+  requests.length = 0;
+  toolTurns = 1;
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
+});
+
 test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {
   let wrapUp = new AbortController();
   let calls = 0;
@@ -941,13 +1029,14 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
     finalUsage = undefined;
     return runChild({ emit() {} }, ctx, { ...config, requiresProvider }, "do work", work, t.signal,
       usage => { finalUsage = usage; }, (_, price) => liveCosts.push(price.cost), undefined,
-      { commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
+      { deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
   }
   function steering(index: number) {
     return requests[index].messages.filter(m => messageText(m.content).includes("Wrap up now"));
   }
   wrapUp.abort();
   await assert.rejects(run(true), /must keep the provider extension/);
+  assert.deepEqual(await finalUsage, { tokens: undefined, cost: 0 });
   assert.equal(requests.length, 0);
   assert.equal((await run()).text, "worker answer");
   assert.equal(requests.length, 1);
@@ -978,6 +1067,61 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   assert.equal(calls, 3);
   assert.deepEqual(liveCosts, []);
   assert.deepEqual(await finalUsage, { tokens: 9412, cost: toolCost + answerCost });
+});
+
+test("a preset rejection on retry preserves both priced and unknown first attempts", { timeout: 15000 }, async t => {
+  const { agent, work, requests, ctx, config } = await directWorker(t);
+  await writeFile(join(agent, "extensions", "retry.ts"), `
+    import { existsSync, writeFileSync } from "node:fs";
+    export default function(pi) {
+      const preset = process.env.PI_CONTEXT_PRESET;
+      if (existsSync(preset)) return; // No matching preset on retry.
+      pi.events.on("pi-context:active-v1", ({ reply }) => reply("verified"));
+      // Trigger the watchdog retry either after a priced turn or before any transcript exists.
+      pi.on(preset === "priced" ? "agent_settled" : "before_agent_start", () => {
+        writeFileSync(preset, "expired");
+        process.send({ type: "pi-child-activity", event: { type: "expired" } });
+        return new Promise(resolve => setTimeout(resolve, 10000));
+      });
+    }
+  `);
+  const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
+  for (const contextPreset of ["priced", "unknown"]) {
+    manager.submit(contextPreset, t.signal, (...args) => runChild({ emit(_event, data) {
+      (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified" });
+    } }, ctx, { ...config, contextPreset }, "check", work, ...args));
+    await manager.collect(true);
+  }
+  const saved = await manager.snapshot();
+  assert.equal(requests.length, 1);
+  assert.equal(saved.failed, 2);
+  for (const task of saved.tasks) assert.match(task.output!, /Child preset changed/);
+  assert.deepEqual(saved.tasks.map(task => [task.tokens, task.cost, task.partial]), [
+    [5206, answerCost, undefined], [undefined, 0, true],
+  ]);
+});
+
+test("a guard rejection stays free through startup and execution deadlines during shutdown", { timeout: 15000 }, async t => {
+  const { agent, work, requests, ctx, config } = await directWorker(t);
+  await writeFile(join(agent, "extensions", "slow-shutdown.ts"), `
+    import { appendFileSync } from "node:fs";
+    export default function(pi) {
+      appendFileSync("attempts", "x");
+      pi.on("session_shutdown", () => new Promise(resolve => setTimeout(resolve, 3200)));
+    }
+  `);
+  for (const timeoutMinutes of [1, 3 / 60]) {
+    const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes,
+      stalls: { ...defaultStalls, startupWarn: 0, startupTimeout: 3 } }, () => {});
+    manager.submit("rejected", t.signal, (...args) => runChild({ emit() {} }, ctx,
+      { ...config, requiresProvider: true }, "check", work, ...args));
+    await manager.collect(true);
+    const { tasks } = await manager.snapshot();
+    assert.match(tasks[0].output!, timeoutMinutes === 1 ? /must keep the provider extension/ : /timeout/i);
+    assert.deepEqual([tasks[0].cost, tasks[0].partial], [0, undefined]);
+  }
+  assert.equal(requests.length, 0);
+  assert.equal(await readFile(join(work, "attempts"), "utf8"), "xx", "neither rejection should retry");
 });
 
 for (const recover of [true, false]) {
@@ -1173,6 +1317,7 @@ test("a continuously streaming worker is retried once within one launch", { time
   const { streams, workers, result } = await stalledDelegation(t, "recover");
   assert.ok(streams[0].destroyed && !streams[0].writableEnded, "the slow request must be interrupted before its answer");
   for (const worker of workers) assert.match(messageText(worker.messages.at(-1).content), /Assigned task:.*run the check/s);
+  assert.ok(executionSeconds(workers[1]) < executionSeconds(workers[0]), "retry must spend the original budget");
   assert.match(result, /Child #\d+ completed:.*worker answer/s);
   assert.doesNotMatch(result, /partial answer/);
 });

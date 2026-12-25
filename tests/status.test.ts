@@ -113,6 +113,35 @@ test("cancellation before run starts leaves the known branch total complete afte
   assert.match(status()!, /∴ 2\s+≈\$1\.284\s+#2/);
 });
 
+test("a rejected preset stays failed without making the footer partial; unknown timeouts still do", async t => {
+  const { manager, bar, status } = setup(t);
+  bar.setBar([{ id: "cost", format: "short" }, { id: "failed", format: "short" }]);
+  manager.submit("paid", undefined, async (_, record) => record(Promise.resolve({ cost: 0.25 })));
+  manager.submit("rejected", undefined, async (_, record) => {
+    record(Promise.resolve({ cost: 0 }));
+    throw new Error("Child preset changed");
+  });
+  await manager.collect(true);
+  const first = await manager.snapshot();
+  assert.equal(status(), "≈$0.250" + gap + "✘ 1");
+  manager.restore(first);
+  bar.paint();
+  assert.equal(status(), "≈$0.250" + gap + "✘ 1");
+  assert.equal(manager.allTasks[1].output, "Child preset changed");
+
+  manager.newRequest();
+  for (let i = 0; i < 2; i++) manager.submit("timeout", undefined, async (_, record) => {
+    record(Promise.resolve({ partial: true }));
+    throw new DOMException("Timed out", "TimeoutError");
+  });
+  await manager.collect(true);
+  const second = await manager.snapshot(2);
+  assert.equal(status(), "≈$0.250 partial" + gap + "✘ 3");
+  manager.restore(second, [first]);
+  bar.paint();
+  assert.equal(status(), "≈$0.250 partial" + gap + "✘ 3");
+});
+
 test("partial prices, legacy data, queued cancellations and zero are distinct", t => {
   const { manager, bar, status } = setup(t);
   const done = { taskId: 1, state: "completed", elapsed: 20, name: "test" };

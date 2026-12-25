@@ -143,6 +143,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
+        PI_CHILD_DEADLINE_MS: String(controls.deadline),
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
@@ -150,6 +151,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
     });
     const live: ChildUsage = {};
+    let rejectedBeforeStart = false;
     if (child.pid) attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
@@ -186,9 +188,16 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
             if (error && child.connected) child.disconnect();
           });
         }
-      } else if (message.type === "pi-child-context") {
-        if ("cost" in message && validCost(message.cost)) live.cost = message.cost;
+      } else if (message.type === "pi-child-context" || message.type === "pi-child-rejected") {
+        if ("cost" in message && validCost(message.cost)) live.cost = Math.max(live.cost ?? 0, message.cost);
         if ("partial" in message && message.partial === true) live.partial = true;
+        if (message.type === "pi-child-rejected") {
+          rejectedBeforeStart = true;
+          monitor?.stop(); // Don't replay a rejected prompt during slow worker shutdown.
+          if ("tokens" in message && typeof message.tokens === "number" && Number.isSafeInteger(message.tokens) &&
+              message.tokens > 0) live.tokens = message.tokens;
+          return;
+        }
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
@@ -208,6 +217,15 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     child.stdin.end("Assigned task:\n" + task);
     const outcome = await done.catch(error => ({ error }));
     controls.wrapUp.removeEventListener("abort", sendControl);
+    // Pi warns on stderr when --session-id intentionally creates a fresh session.
+    const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
+    const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
+    // The guard supplies final startup usage. There is no turn to scan or retry,
+    // and startup output from an extension isn't an answer to a rejected prompt.
+    if (rejectedBeforeStart) {
+      if ("error" in outcome) throw outcome.error;
+      throw new Error(error || "Child rejected the prompt before startup.");
+    }
     // Match our ID even for a failed run: earlier turns may already have used tokens.
     const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
     const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
@@ -233,14 +251,11 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       if (code === startupAckTimeoutExit && startupSafe && !retry && monitor?.settings.retry && !monitor.toolStarted) {
         throw retryAttempt;
       }
-      // Pi warns on stderr when --session-id intentionally creates a fresh session.
-      const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
-      const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
       throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
     }
     // The answer needs a session reference, but accounting can outlive execution.
     const sessionFile = await untilAborted(lookup, signal);
-    if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
+    if (!sessionFile) throw new Error(error || `Child session ${sessionId} not found in ${sessionDir}.`);
     const truncated = output.length === captureLimit || output.trimEnd().length > outputLimit;
     const text = truncated
       ? output.slice(0, outputLimit).replace(/[\uD800-\uDBFF]$/, "") + "\n[Child output truncated] Transcript: " + sessionFile

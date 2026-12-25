@@ -147,9 +147,14 @@ The costs and timings are examples.
 **Cost** (`≈$1.284`) is the estimated USD total for all children on this
 branch across requests, separate from Pi’s parent cost. It updates after
 worker turns and includes recorded usage from retries, failures and
-cancellations. Queued children don’t add cost. Pi uses provider totals when
-available and model rates otherwise. This is not an invoice: subscriptions
-and models configured with zero rates may not reflect actual charges.
+cancellations. Queued children don’t add cost. When a worker confirms it
+rejected a prompt before the first model request, the child still shows as
+failed. That attempt adds $0 unless an extension recorded startup usage.
+A missing transcript alone doesn’t establish zero cost.
+
+Pi uses provider totals when available and model rates otherwise. This is
+not an invoice: subscriptions and models configured with zero rates may not
+reflect actual charges.
 
 The amount stays hidden until a price is available. **partial** marks a
 known subtotal when some prices are missing, including on older sessions.
@@ -276,6 +281,13 @@ or still being processed by an extension, can carry over to the next run.
 Jobs queue in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
 number from 1 to 35,791. Changes apply to newly submitted tasks.
+
+Light and Standard children see their remaining execution time in the system
+prompt, separate from the shell timeout. With two minutes left, Pi Child
+asks the worker to wrap up and report partial results on its next model
+request, even with stall detection off. It never forces an extra turn. A worker that
+starts or retries with two minutes or less gets the guidance in its prompt
+instead. Neither the reminder nor a retry extends the deadline.
 
 Child Bash and PowerShell commands default to **60 seconds**, including
 commands called through `codemode`. Change **/pi-child → Stall detection →
