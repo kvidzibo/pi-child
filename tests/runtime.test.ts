@@ -335,7 +335,6 @@ test("automatic parent activation across sessions, background delegation, worker
   function assertLimits(request: any, concurrency: number, launches: number, timeoutMinutes: number) {
     const tool = request.tools.find((t: any) => t.function.name === "pi_child");
     assert.ok(tool, "the parent must expose pi_child");
-    assert.match(tool.function.parameters.properties.inspect.description, /codemode.*MCP/);
     assert.ok(request.tools.some((t: any) => t.function.name === "pi_child_wait"), "the parent must expose pi_child_wait");
     assert.ok(tool.function.description.includes(
       `Limits: ${concurrency} concurrent, ${launches} attempts/request, ${timeoutMinutes} min/child.`,
@@ -603,12 +602,12 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   await mkdir(work);
   await mkdir(join(agent, "extensions"), { recursive: true });
   await symlink(fileURLToPath(new URL("../", import.meta.url)), join(agent, "extensions", "pi-child"), "junction");
-  const requests: { path: string | undefined; model: string; messages: any[]; tools: string[] }[] = [];
+  const requests: { path: string | undefined; model: string; messages: any[] }[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
-    const { model, messages, tools = [] } = JSON.parse(body);
-    requests.push({ path: req.url, model, messages, tools: tools.map((tool: any) => tool.function.name) });
+    const { model, messages } = JSON.parse(body);
+    requests.push({ path: req.url, model, messages });
     if (respond?.(res, model, messages)) return;
     const calls = model === "parent" && messageText(messages.at(-1).content) === "delegate" ? [{
       id: "call_child", index: 0, type: "function", function: {
@@ -642,30 +641,6 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   }
   return { agent, parent, work, requests, provider, print };
 }
-
-test("inspection trims only that worker's tools and never enables a disabled shell", { timeout: 30000 }, async t => {
-  const { agent, requests, provider, print } = await delegationFixture(t, (res, model, messages) => {
-    if (model !== "parent" || messageText(messages.at(-1).content) !== "compare") return false;
-    complete(res, model, "", ["inspect", "implement"].map((task, index) => ({
-      id: "call_" + task, index, type: "function",
-      function: { name: "pi_child", arguments: JSON.stringify(index ? { task } : { task, inspect: true }) },
-    })));
-    return true;
-  });
-  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
-  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
-  await writeFile(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "parent",
-    defaultTools: ["+codemode", "-bash"], retry: { enabled: false } }));
-  const { stderr } = await print(["--no-approve", "-p", "compare"]);
-  const workers = requests.filter(r => r.model === "worker");
-  assert.equal(workers.length, 2, stderr);
-  const inspection = workers.find(r => messageText(r.messages.at(-1).content).endsWith("inspect"))!;
-  const normal = workers.find(r => messageText(r.messages.at(-1).content).endsWith("implement"))!;
-  assert.deepEqual(inspection.tools, ["read"]);
-  assert.match(JSON.stringify(inspection.messages), /Investigate only. Do not modify files/);
-  assert.deepEqual(normal.tools, ["read", "edit", "write", "codemode"]);
-  assert.doesNotMatch(JSON.stringify(normal.messages), /Investigate only/);
-});
 
 for (const timeout of [undefined, 1, 0]) {
   test(`child shell timeouts with commandTimeout=${timeout} let the worker continue`, { timeout: 30000 },

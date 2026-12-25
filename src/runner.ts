@@ -14,13 +14,10 @@ import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
-function instructions(commandTimeout: number, inspect: boolean) {
-  const task = inspect
-    ? "Investigate only. Do not modify files. Report findings"
-    : "Complete and verify the task. Report changed files, checks, results";
+function instructions(commandTimeout: number) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
-  return `Never delegate. ${task} and blockers briefly. ${timeout} ` +
-    "On timeout check partial results; narrow the command or justify a longer timeout.";
+  return "Never delegate. Complete and verify the task. Report changed files, checks, results and blockers briefly. " +
+    timeout + " On timeout check partial results; narrow the command or justify a longer timeout.";
 }
 
 const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
@@ -69,7 +66,7 @@ function combined(attempts: ChildUsage[]): ChildUsage {
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
   signal: AbortSignal, recordUsage: RecordUsage,
   recordContext: (usage: unknown, price: Price) => void,
-  monitor: StallMonitor | undefined, controls: ChildControls, inspect = false) {
+  monitor: StallMonitor | undefined, controls: ChildControls) {
   async function prepare(startup: AbortSignal) {
     const parentId = ctx.sessionManager.getSessionId();
     // A resumed session's header need not have passed Pi's CLI session ID validation.
@@ -119,9 +116,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       "--print", "--session-dir", sessionDir, "--session-id", sessionId,
       "--model", config.model, "--thinking", config.thinking,
       "-e", guard,
-      "--append-system-prompt", instructions(controls.commandTimeout, inspect),
+      "--append-system-prompt", instructions(controls.commandTimeout),
     ];
-    if (inspect) args.push("--exclude-tools", "edit,write,codemode");
     if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
     // Do not pass the parent's role or preset verification token to a fresh worker.
     const env = { ...process.env };
