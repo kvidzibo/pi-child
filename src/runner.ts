@@ -143,6 +143,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
+        PI_CHILD_DEADLINE_MS: String(controls.deadline),
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,

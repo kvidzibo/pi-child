@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { toolLabel } from "./stalls.ts";
+import { monotonicMs, toolLabel } from "./stalls.ts";
 import { UsageCounter } from "./usage.ts";
 
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
@@ -54,15 +54,43 @@ export default function guard(pi: ExtensionAPI) {
     process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
   });
   pi.on("session_shutdown", () => { process.off("message", control); });
+  const deadline = Number(process.env.PI_CHILD_DEADLINE_MS);
+  const warningSeconds = 120;
+  const secondsLeft = () => Math.max(0, Math.ceil((deadline - monotonicMs()) / 1000));
+  let warned = false;
   pi.on("before_agent_start", (event, ctx) => {
     // With the legacy rule extension, Pi Context resolves the preset but skips rule injection.
     const fallback = process.env.PI_CHILD_LIGHT_FALLBACK;
     if (fallback && pi.getCommands().some(c => c.source === "extension" && c.name === "pi-model-rules")) {
       event.systemPromptOptions.appendSystemPrompt += " " + fallback;
     }
+    const seconds = secondsLeft();
+    if (Number.isFinite(seconds)) {
+      // Include startup time, but don't tell a short-budget worker to stop before it starts.
+      const short = seconds <= warningSeconds;
+      warned ||= short;
+      event.systemPromptOptions.sections.child_execution =
+        `Execution budget: ${seconds}s left at start.` +
+        (short ? " Keep work brief and allow time to report partial results." : "");
+    }
     if (run) return;
     run = ctx;
     if (requested) return { message: wrapUp };
+  });
+
+  // Warn on the next natural model request. Steering a streaming final
+  // answer would force another request and risk losing the completed answer.
+  pi.on("context", event => {
+    if (requested || warned) return;
+    const seconds = secondsLeft();
+    if (seconds <= warningSeconds) {
+      warned = true;
+      return { messages: [...event.messages, {
+        role: "custom", customType: "pi-child-deadline", display: false, timestamp: Date.now(),
+        content: `${seconds}s left before the execution timeout. ` +
+          "Wrap up and report partial results and blockers.",
+      }] };
+    }
   });
 
   // Pi's native shell timeout stops the command, not the worker. This also

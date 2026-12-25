@@ -2,7 +2,7 @@ import { addAbortListener } from "node:events";
 import type { Configured, Settings } from "./config.ts";
 import { validCost, type ChildUsage, type Price } from "./usage.ts";
 import { defaultStalls } from "./stall-settings.ts";
-import { StallMonitor, type Activity } from "./stalls.ts";
+import { monotonicMs, StallMonitor, type Activity } from "./stalls.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
 type State = "queued" | "running" | "completed" | "failed";
@@ -13,6 +13,7 @@ type ChildId = { taskId: number; tier?: Tier };
 export type Outcome<T> = ChildId & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
 export interface ChildControls {
   tier?: Tier;
+  deadline: number;
   commandTimeout: number;
   wrapUp: AbortSignal;
   toolStarted(): void;
@@ -294,7 +295,8 @@ export class Manager<T = unknown> {
     let cleanup: Disposable | undefined;
     try {
       const wrapUp = new AbortController();
-      const execution = await new Promise<AbortSignal>((resolve, reject) => {
+      const timeoutMs = timeoutMinutes * 60_000;
+      const { execution, deadline } = await new Promise<{ execution: AbortSignal; deadline: number }>((resolve, reject) => {
         const cancel = () => {
           this.pending.delete(start);
           reject(signal.reason);
@@ -305,8 +307,8 @@ export class Manager<T = unknown> {
           task.startedAt = performance.now();
           task.toolCalls = 0;
           task.wrapUp = wrapUp;
-          task.execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMinutes * 60_000)]);
-          resolve(task.execution);
+          task.execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+          resolve({ execution: task.execution, deadline: monotonicMs() + timeoutMs });
         };
         signal.addEventListener("abort", cancel, { once: true });
         this.pending.add(start);
@@ -335,7 +337,7 @@ export class Manager<T = unknown> {
         }
         this.update();
       }, task.monitor, {
-        tier, commandTimeout: stalls.commandTimeout,
+        tier, deadline, commandTimeout: stalls.commandTimeout,
         wrapUp: wrapUp.signal,
         toolStarted: () => {
           task.toolCalls!++;
