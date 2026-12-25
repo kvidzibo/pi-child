@@ -40,12 +40,13 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 ### Choosing a tier
 
-- **Light** is the default once configured. The parent is asked to offload tests,
-  builds and factual searches when they save time or keep large logs out of the
-  conversation. Short, quiet commands are usually faster to run directly.
-  Light starts with `--tools read,bash` and is instructed to report evidence
-  and blockers, not edit source or fix failures. Use Standard for Codemode or MCP.
-- **Standard** keeps the usual tools for implementation, debugging and review.
+- **Light** is the default once configured. The parent is asked to use Light
+  for tests, builds and searches, including reruns. Light starts with
+  `--tools read,bash` and reports evidence and blockers rather than editing
+  source or fixing failures.
+- **Standard** keeps the usual tools, including Codemode or MCP when available.
+  With Light configured, the parent is asked to use Standard only for edits,
+  debugging and review.
   Without Light, Standard remains the default and the parent is asked to
   delegate only when parallelism clearly saves time.
 
