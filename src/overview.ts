@@ -18,7 +18,7 @@ const states = {
 
 type Task = Manager["tasks"][number];
 type Action = { task: Task; op: "wrap" | "kill" | "cancel" | "confirm" };
-type Target = Action | { op: "prompt"; task: Task }
+type Target = Action | { op: "prompt" | "output"; task: Task }
   | { op: "focus" | "close" | "view" | "expand" | "reset"; task?: undefined };
 type Hit = Target & { x: number; y: number; end: number };
 const same = (a: Target | undefined, b: Target) => a?.op === b.op && a.task === b.task;
@@ -127,6 +127,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     let saving = false;
     const lifetime = new AbortController();
     const expanded = new Set<Task>();
+    const outputs = new Set<Task>();
+    let revealOutput: Task | undefined;
     let pressed: Target | undefined;
     let focus: Action | undefined;
     let running: Task[] = [], queued: Task[] = [];
@@ -187,6 +189,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       focus = pressed = undefined;
       hits = [];
       expanded.clear();
+      outputs.clear();
+      revealOutput = undefined;
       editor = undefined;
       running = queued = [];
       announce("");
@@ -266,6 +270,14 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       if (target.op === "reset") {
         clearFocus();
         void persist(defaultView);
+        return;
+      }
+      if (target.op === "output") {
+        clearFocus();
+        if (!outputs.delete(target.task)) {
+          outputs.add(target.task);
+          revealOutput = target.task;
+        }
         return;
       }
       if (target.op === "expand" || target.op === "prompt") {
@@ -409,8 +421,9 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
         if (focus && (!running.includes(focus.task) || !actionable(focus.task) || !available())) focus = undefined;
         const result = renderList(theme, width, Math.max(4, Math.floor(tui.terminal.rows / 2)), {
           running, queued, history: manager.allTasks, view: editor?.view ?? saved,
-          offset, editor, focus, expanded, saving, notice,
+          offset, editor, focus, expanded, outputs, revealOutput, saving, notice,
         });
+        revealOutput = undefined;
         if (!editor) ({ hits, offset, maxOffset } = result);
         return result.lines;
       },
@@ -472,6 +485,8 @@ interface ListOptions {
   offset: number;
   focus?: Action;
   expanded?: Set<Task>;
+  outputs?: Set<Task>;
+  revealOutput?: Task;
   saving?: boolean;
   notice?: string;
 }
@@ -603,14 +618,26 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
       prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
     }
-    if (shortened) {
-      const label = truncateToWidth(isExpanded ? "[ less ]" : "[ more ]", contentWidth, "");
+    function appendControl(op: "prompt" | "output", text: string) {
+      const label = truncateToWidth(text, contentWidth, "");
       const end = visibleWidth(prompt.at(-1)!) + 2;
       if (end + visibleWidth(label) <= contentWidth) {
-        prompt[prompt.length - 1] += "  " + button({ op: "prompt", task }, label, end, lines.length + prompt.length - 1);
-      } else prompt.push(button({ op: "prompt", task }, label, 0, lines.length + prompt.length));
+        prompt[prompt.length - 1] += "  " + button({ op, task }, label, end, lines.length + prompt.length - 1);
+      } else prompt.push(button({ op, task }, label, 0, lines.length + prompt.length));
     }
+    if (shortened) appendControl("prompt", isExpanded ? "[ less ]" : "[ more ]");
+    const showOutput = !editor && options.outputs?.has(task);
+    if (task.output) appendControl("output", showOutput ? "[ hide output ]" : "[ show output ]");
     for (const line of prompt) lines.push(truncateToWidth(inset + line, width, ""));
+    if (showOutput && task.output) {
+      const mark = contentWidth >= 4 ? theme.fg(task.state === "failed" ? "error" : "accent", "│ ") : "";
+      const output = wrapTextWithAnsi(cleanPrompt(task.output), Math.max(2, contentWidth - visibleWidth(mark)));
+      // Reveal the first lines on expansion, then leave scrolling to the user.
+      if (options.revealOutput === task) {
+        offset = Math.max(offset, lines.length + Math.min(output.length, 3, Math.max(1, size - 1)) - size);
+      }
+      for (const line of output) lines.push(truncateToWidth(inset + mark + line, width, ""));
+    }
   }
   if (!tasks.length) row(muted(!total ? "No children yet." :
     "No matching children. " + (editor ? "R to restore defaults." : "F3 to change the view.")));

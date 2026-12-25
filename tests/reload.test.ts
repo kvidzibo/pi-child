@@ -126,6 +126,8 @@ test("child session stats persist at settlement and survive reload, but not a fr
   const restored = await prompt(session, []);
   assert.deepEqual(restored.manager.allTasks.map(t => t.taskId), [1, 2, 3, 4]);
   assert.deepEqual(restored.manager.tasks, []);
+  assert.deepEqual(restored.manager.allTasks.map(t => t.output),
+    ["fixture success", "fixture failure", "fixture success", "fixture success"]);
 
   await session.navigateTree(answer.id);
   assert.deepEqual(stats(session.sessionManager), []);
@@ -138,6 +140,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await session.reload();
   const resumed = await prompt(session, []);
   assert.deepEqual(resumed.manager.allTasks.map(t => t.state), ["completed", "failed", "completed", "failed"]);
+  assert.equal(resumed.manager.allTasks.at(-1)?.output, "fixture failure", "same ID on another branch has its own report");
 
   const fresh = await createSession();
   assert.notEqual(fresh.sessionManager.getSessionId(), session.sessionManager.getSessionId());

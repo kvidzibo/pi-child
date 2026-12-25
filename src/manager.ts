@@ -34,6 +34,7 @@ function readContext(data: unknown) {
 interface Task<T> extends ChildUsage, ChildId {
   name: string;
   state: State;
+  output?: string;
   startedAt?: number;
   finishedAt?: number;
   context?: ChildContext;
@@ -93,8 +94,9 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, tier, name, state, startedAt, finishedAt, tokens, cost, partial, context, toolCalls, wrapRequested, killed }) => ({
+      tasks: tasks.map(({ taskId, tier, name, state, output, startedAt, finishedAt, tokens, cost, partial, context, toolCalls, wrapRequested, killed }) => ({
         taskId, ...(tier && { tier }), name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
+        ...(output && { output }),
         ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
         ...(cost !== undefined && { cost }), ...(partial && { partial }),
         ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
@@ -110,10 +112,11 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, tier, name, state, elapsed, tokens, cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
+      for (const { taskId, tier, name, state, output, elapsed, tokens, cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
+          output: typeof output === "string" ? output : undefined,
           tier: tier === "light" || tier === "standard" ? tier : undefined,
           cost: validCost(cost) ? cost : undefined, partial: partial === true,
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
@@ -328,6 +331,10 @@ export class Manager<T = unknown> {
         },
       });
       execution.throwIfAborted();
+      // Keep only the runner's bounded report after collect() releases the result.
+      if (value && typeof value === "object" && "text" in value && typeof value.text === "string") {
+        task.output = value.text;
+      }
       task.state = "completed";
       return { ...id, value };
     } catch (error) {
@@ -335,6 +342,7 @@ export class Manager<T = unknown> {
       if (error instanceof DOMException && error.name === "TimeoutError" && task.activity) {
         message += ` (last activity: ${task.activity.label}; ${task.monitor?.completed} tools completed)`;
       }
+      task.output = message;
       return { ...id, error: message, cancelled: signal.aborted && !task.killed };
     } finally {
       cleanup?.[Symbol.dispose]();

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="630" viewBox="0 0 1120 630"
+     role="group" aria-labelledby="title description" xml:space="preserve">
+  <title id="title">Pi Child · Output in the Children list</title>
+  <desc id="description">Interactive draft. Show or hide each finished child's final report or error below its prompt. Child 2 starts expanded. Child 3 is still running.</desc>
+  <style>
+    text { font: 17px 'DejaVu Sans Mono', monospace; fill: #e8ebf1; white-space: pre }
+    .label { font: bold 13px sans-serif; letter-spacing: 2px }
+    .title { font: bold 32px sans-serif; letter-spacing: -1px }
+    .hint { font: 17px sans-serif }
+    .bold { font-weight: bold }
+    .muted { fill: #a7afbd }
+    .accent, a text { fill: #c4a2ff }
+    .success { fill: #6bd5ad }
+    .error { fill: #ff8987 }
+    .rule { stroke: #404652 }
+    a:hover text, a:focus text { fill: #eadcff; text-decoration: underline }
+
+    /* Fragment links keep both toggles independent. Image previews show #2 open. */
+    .controls, #failure { display: none }
+    #report-controls { display: inline }
+    :target ~ #report-controls { display: none }
+    #closed:target ~ #closed-controls, #error:target ~ #error-controls,
+    #both:target ~ #both-controls, #report:target ~ #report-controls { display: inline }
+    #closed:target ~ #answer, #error:target ~ #answer { display: none }
+    #closed:target ~ #last, #error:target ~ #last { transform: translateY(-96px) }
+    #error:target ~ #last #failure, #both:target ~ #last #failure { display: inline }
+  </style>
+  <rect width="1120" height="630" fill="#0c0e13"/>
+  <text x="40" y="40" class="label accent">PI CHILD  /  INTERACTIVE DRAFT</text>
+  <text x="38" y="85" class="title">Output in the Children list</text>
+  <text x="1080" y="84" text-anchor="end" class="hint muted">Click a finished child’s output control to expand or collapse it.</text>
+
+  <rect x="32" y="116" width="1056" height="478" rx="12" fill="#161920" stroke="#373c48"/>
+  <path class="rule" d="M32 170H1088 M56 264H1064"/>
+  <text x="56" y="150" class="bold">Children<tspan class="accent">  3</tspan></text>
+  <text x="1064" y="150" text-anchor="end" class="muted"><tspan class="accent">F3  view</tspan>   F2  actions   Esc  close</text>
+
+  <text x="56" y="205" class="muted">#3  <tspan class="accent">● running</tspan>    ·  Standard  ·  0:03  ·  <tspan class="accent">Starting 0:03</tspan>  ·    0 tool calls    <tspan class="accent">[ Ask to wrap up ]</tspan></text>
+  <text x="56" y="237" class="bold">Run the full test suite.</text>
+
+  <text x="56" y="298" class="muted">#2  <tspan class="success">✓ completed</tspan>  ·     Light  ·  0:18  ·  8,412 tokens  ·  ctx 6k/128k (5%)  ·  4 tool calls</text>
+  <text x="56" y="330" class="bold">Check how the Children list handles long prompts.</text>
+
+  <g id="closed"/><g id="report"/><g id="error"/><g id="both"/>
+  <g id="answer">
+    <path stroke="#aa88ed" stroke-width="3" d="M62 355V429"/>
+    <text x="82" y="370">Prompts wrap at the terminal width, up to 140 columns.</text>
+    <text x="82" y="397">In the two-line view, [ more ] reveals the full prompt.</text>
+    <text x="82" y="424">The default view already shows it in full.</text>
+  </g>
+  <g id="last">
+    <path class="rule" d="M56 454H1064"/>
+    <text x="56" y="488" class="muted">#1  <tspan class="error">× failed</tspan>     ·     Light  ·  0:06  ·  2,153 tokens  ·  ctx 2k/128k (2%)  ·  1 tool call</text>
+    <text x="56" y="520" class="bold">Run the type checker.</text>
+    <g id="failure">
+      <path stroke="#ff8987" stroke-width="3" d="M62 545V566"/>
+      <text x="82" y="561">Child returned no answer.</text>
+    </g>
+  </g>
+
+  <g id="report-controls" class="controls">
+    <a href="#closed"><text x="568" y="330">[ hide output ]</text></a>
+    <a href="#both"><text x="292" y="520">[ show output ]</text></a>
+  </g>
+  <g id="closed-controls" class="controls">
+    <a href="#report"><text x="568" y="330">[ show output ]</text></a>
+    <a href="#error"><text x="292" y="424">[ show output ]</text></a>
+  </g>
+  <g id="error-controls" class="controls">
+    <a href="#both"><text x="568" y="330">[ show output ]</text></a>
+    <a href="#closed"><text x="292" y="424">[ hide output ]</text></a>
+  </g>
+  <g id="both-controls" class="controls">
+    <a href="#error"><text x="568" y="330">[ hide output ]</text></a>
+    <a href="#report"><text x="292" y="520">[ hide output ]</text></a>
+  </g>
+</svg>
