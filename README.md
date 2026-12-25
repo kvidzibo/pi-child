@@ -229,11 +229,12 @@ as you edit.
   children are visible out of seven on this branch.
 - **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)
   for prompts. Toggle model, reasoning, elapsed time, activity, tool calls,
-  context and tokens independently. Child IDs, states, tier icons and controls
-  remain visible.
+  context, tokens and cost independently. Child IDs, states, tier icons and
+  controls remain visible.
 
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.
-Scroll the preview with PgUp/PgDn or the wheel. Press R to preview defaults,
+Scroll the preview with PgUp/PgDn or the wheel. On short terminals, use the
+wheel over the settings to reach hidden rows. Press R to preview defaults,
 Enter to save in `pi-child.json`, or Esc to discard changes. In the list,
 use **[ more ]** or **[ less ]** for one shortened prompt, **F4** for all,
 and **F6** to restore the default list. These display settings never change
@@ -257,6 +258,9 @@ act. Use **←/→** in the confirmation or **Esc** to cancel.
 - **Tokens** appear after completion when available. This cumulative count
   includes input, output, cache reads and cache writes across the child’s
   session, as in Pi’s `/session`.
+- **Cost** (e.g. `≈$0.042`) shows the estimated USD cost of that child alone.
+  It updates after each turn and stays visible when the child finishes.
+  Missing prices are hidden; **partial** marks a known subtotal.
 
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 

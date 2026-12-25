@@ -7,7 +7,7 @@ const fields = [
   ["prompt", "Prompt"], ["model", "Model", "gpt-6.3-astra"], ["thinking", "Reasoning", "high"],
   ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
   ["toolCalls", "Tool calls", "6 tool calls"], ["context", "Context", "ctx 18.5k/128k (14%)"],
-  ["tokens", "Tokens", "131,920 tokens"],
+  ["tokens", "Tokens", "131,920 tokens"], ["cost", "Cost", "≈$1.284"],
 ] as const;
 const fullHeight = fields.length + 8;
 const prompts = ["full", "twoLines", "lead"] as const;
@@ -22,6 +22,7 @@ export class ViewEditor {
   private y = 0;
   private maxOffset = 0;
   private pageSize = 1;
+  private visibleFields: number = fields.length;
   offset = 0;
   private hits: { x: number; end: number; y: number; id: string }[] = [];
 
@@ -64,8 +65,15 @@ export class ViewEditor {
   }
 
   mouse(event: TuiMouseEvent, edit: (result: Result) => void) {
-    if (event.type === "wheel" && event.wheelDelta && this.maxOffset) {
-      this.scroll(Math.sign(event.wheelDelta));
+    if (event.type === "wheel" && event.wheelDelta) {
+      const step = Math.sign(event.wheelDelta);
+      if (event.y >= this.y && this.visibleFields < fields.length) {
+        // The selected field anchors the bottom of a scrolled settings list.
+        const last = Math.max(this.visibleFields - 1, this.selected);
+        if (step > 0) this.selected = Math.min(fields.length - 1, last + 1);
+        else if (this.selected >= this.visibleFields) this.selected--;
+      } else if (this.maxOffset) this.scroll(step);
+      else return;
       return { handled: true };
     }
     if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
@@ -125,8 +133,10 @@ export class ViewEditor {
       lines.push(buttons ? fit(title, start, true) + buttons : fit("View  ↵ save Esc cancel"));
     }
 
-    const help = height >= 4;
+    // Drop the help line if that lets every field fit without scrolling.
+    const help = height >= 4 && height - lines.length !== fields.length;
     const rows = Math.min(fields.length, height - lines.length - Number(help));
+    this.visibleFields = rows;
     const offset = Math.max(0, this.selected - rows + 1);
     const compact = width < 37;
     const cell = width >= 48 ? 10 : 7;

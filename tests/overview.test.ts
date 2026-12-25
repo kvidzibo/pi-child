@@ -716,6 +716,84 @@ test("F3 independently previews and saves model and reasoning visibility without
   assert.match(overview()[3], /🪶 terra$/);
 });
 
+test("each child shows its own known cost live, after failure and on restore", async t => {
+  const { manager, click, overview, tui } = setup(t);
+  tui.terminal.rows = 80;
+  const finish = Promise.withResolvers<void>();
+  manager.submit("First", undefined, async (_, record, report) => {
+    report(undefined, { cost: 0 });
+    await finish.promise;
+    record(Promise.resolve({ cost: 1.2836, partial: true }));
+    throw new Error("failure after usage");
+  });
+  manager.submit("Second", undefined, async (_, record) => record(Promise.resolve({ cost: 0.42 })));
+  click("0:00");
+  assert.doesNotMatch(overview().join("\n"), /≈|partial/);
+  await Promise.resolve();
+  assert.match(overview()[3], /running .*≈\$0\.000/);
+  assert.doesNotMatch(overview().find(line => line.includes("queued"))!, /≈/);
+  finish.resolve();
+  await manager.collect(true);
+  const snapshot = await manager.snapshot();
+  const final = overview().join("\n");
+  assert.match(final, /completed .*≈\$0\.420  ·/);
+  assert.match(final, /failed .*≈\$1\.284 partial/);
+  manager.restore(snapshot);
+  assert.equal(overview().join("\n"), final);
+  const narrow = overview(36);
+  assert.ok(narrow.every(line => visibleWidth(line) <= 36));
+  assert.match(narrow.join(" ").replace(/\s+/g, " "), /≈\$1\.284 partial/);
+});
+
+test("Cost remains reachable by mouse in a short F3 editor", async t => {
+  const { tui, manager, click, input, overview, above, target } = setup(t);
+  manager.submit("Short terminal", undefined, async (_, record) => record(Promise.resolve({ cost: 0.42 })));
+  await manager.collect(true);
+  click("0:00");
+  input(f3);
+  tui.terminal.rows = 36;
+  assert.match(overview().join("\n"), /Cost/);
+  tui.terminal.rows = 30;
+  const lines = overview();
+  assert.doesNotMatch(lines.join("\n"), /Cost/);
+  const y = lines.findIndex(line => line.includes("Prompt"));
+  for (let i = 0; i < 4; i++) {
+    above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 3, y, screenX: 3, screenY: y,
+      width, height: lines.length, shift: false, alt: false, ctrl: false });
+  }
+  assert.match(overview()[2], /≈\$0\.420/);
+  const cost = target("Cost");
+  assert.ok(cost("press"));
+  assert.ok(cost("click"));
+  assert.doesNotMatch(overview()[2], /≈/);
+});
+
+test("F3 previews and saves Cost independently of tokens and the bottom bar", async t => {
+  const writes: View[] = [];
+  const { manager, tui, click, overview, input, statuses } = setup(t, undefined, defaultView,
+    async (_, view) => { writes.push(view); return true; });
+  tui.terminal.rows = 80;
+  manager.submit("Check", undefined, async (_, record) => record(Promise.resolve({ tokens: 123, cost: 0.42 })),
+    "light", { model: "fixture/terra", thinking: "medium" });
+  await manager.collect(true);
+  click("≈$0.420");
+  input(f3);
+  input(up);
+  assert.match(overview().join("\n"), /→ Cost/);
+  assert.match(overview()[3], /123 tokens  ·  ≈\$0\.420/);
+  input(" ");
+  assert.doesNotMatch(overview()[3], /≈/);
+  input(enter);
+  await Promise.resolve();
+  assert.deepEqual(writes, [{ ...defaultView, cost: false }]);
+  assert.match(overview()[4], /123 tokens/);
+  assert.doesNotMatch(overview().join("\n"), /≈/);
+  assert.match(stripTerminalSequences(statuses.get("pi-workers")!), /≈\$0\.420/);
+  input(f6);
+  await Promise.resolve();
+  assert.match(overview()[4], /≈\$0\.420/);
+});
+
 test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {
   const { manager, click, overview, above } = setup(t);
   const running = Promise.withResolvers<(usage: unknown) => void>();
