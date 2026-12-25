@@ -720,6 +720,35 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   return { agent, parent, work, requests, provider, print };
 }
 
+const bookkeeping = `
+  pi.on("agent_settled", () => {
+    pi.sendMessage({ customType: "pinote-context", display: false, content: "private bookkeeping" }, { triggerTurn: false });
+  });
+`;
+
+test("print delivers a Light report once after late context updates without replaying the tool", { timeout: 15000 }, async t => {
+  const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
+    if (model !== "worker") return false;
+    complete(res, model, "142 checks passed", messages.at(-1).role === "tool" ? [] : [{
+      id: "check", index: 0, type: "function", function: { name: "bash", arguments: '{"command":"echo checked"}' },
+    }]);
+    return true;
+  });
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  const route = { model: "fixture/worker", thinking: "off" };
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ ...route, light: route }));
+  await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) {
+    if (!process.env.PI_SUBAGENT_DEPTH) return;
+    ${bookkeeping}
+  }`);
+  await print(["--no-approve", "-p", "delegate"]);
+  const delivered = requests.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
+  assert.match(delivered, /Light Child #1 completed:\s*142 checks passed/);
+  assert.equal([...delivered.matchAll(/142 checks passed/g)].length, 1);
+  assert.doesNotMatch(delivered, /private bookkeeping|Child returned no answer/);
+  assert.equal(requests.filter(r => r.model === "worker").length, 2);
+});
+
 test("Light defaults to compact checks, Standard stays explicit and both share limits", { timeout: 30000 }, async t => {
   const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
     const last = messages.at(-1);
@@ -864,23 +893,70 @@ async function directWorker(t: TestContext, respond?: Parameters<typeof delegati
 
 test("only oversized answers include a transcript path; Light and Standard keep separate limits", { timeout: 30000 }, async t => {
   let answer = "";
-  const { work, ctx, config } = await directWorker(t, (res, model) => {
+  const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
     complete(res, model, answer, []);
     return true;
   });
   const run = (tier: "light" | "standard") =>
     runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
       { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
-  for (const [tier, limit] of [["light", 2_000], ["standard", 50_000]] as const) {
-    answer = "a".repeat(limit);
-    assert.equal((await run(tier)).text, answer);
-    answer += "extra evidence";
-    const { text, sessionFile } = await run(tier);
-    assert.equal(text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + sessionFile);
-    assert.match(await readFile(sessionFile, "utf8"), /extra evidence/);
+  for (const context of ["", bookkeeping]) {
+    await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) { ${context} }`);
+    for (const [tier, limit] of [["light", 2_000], ["standard", 50_000]] as const) {
+      answer = "a".repeat(limit);
+      const exact = await run(tier);
+      assert.equal(exact.text, answer);
+      assert.ok(exact.sessionFile.endsWith(`_${exact.sessionId}.jsonl`));
+      answer += "extra evidence";
+      const { text, sessionFile } = await run(tier);
+      assert.equal(text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + sessionFile);
+      const entries = (await readFile(sessionFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+      assert.match(messageText(entries.findLast(e => e.message?.role === "assistant").message.content), /extra evidence/);
+      if (context) assert.equal(entries.at(-1).customType, "pinote-context");
+    }
   }
   answer = "x".repeat(1999) + "🧪";
   assert.ok((await run("light")).text.isWellFormed());
+});
+
+test("bookkeeping never revives an earlier answer or an unsuccessful final turn", { timeout: 30000 }, async t => {
+  const { agent, work, requests, ctx, config } = await directWorker(t);
+  for (const scenario of ["empty", "removed", "tool", "error", "aborted", "length", "abort at settlement", "nonzero", "rejected"]) {
+    await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) {
+      const scenario = ${JSON.stringify(scenario)};
+      let turn = 0;
+      pi.on("message_end", ({ message }) => {
+        if (message.role !== "assistant" || ++turn === 1) return;
+        if (scenario === "empty") return { message: { ...message, content: [] } };
+        if (scenario === "tool") return { message: { ...message, stopReason: "toolUse", content: [
+          { type: "toolCall", id: "read", name: "read", arguments: { path: "missing" } },
+        ] } };
+        if (["error", "aborted", "length"].includes(scenario)) return { message: { ...message, stopReason: scenario } };
+      });
+      pi.on("turn_end", ({ messageEntryId }) => {
+        if (turn === 2 && scenario === "removed") return { entries: [
+          { type: "context_edit", targetId: messageEntryId, replacement: null },
+        ] };
+      });
+      pi.on("tool_call", () => ({ block: true, terminate: true, reason: "blocked" }));
+      pi.on("agent_before_settle", (_event, ctx) => {
+        if (turn === 1) return { continue: true, entries: [
+          { type: "custom_message", customType: "more", display: false, content: "Finish the report" },
+        ] };
+        if (scenario === "abort at settlement") ctx.abort();
+      });
+      ${bookkeeping}
+      if (scenario === "nonzero") pi.on("session_shutdown", () => { process.exitCode = 19; });
+    }`);
+    const before = requests.length;
+    const rejected = scenario === "rejected";
+    const expected = rejected ? /must keep the provider/ : scenario === "nonzero" ? /exited with 19/ : /Child returned no answer/;
+    await assert.rejects(runChild({ emit() {} }, ctx, { ...config, requiresProvider: rejected }, "check", work,
+      t.signal, () => {}, () => {}, undefined,
+      { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} }),
+      expected, scenario);
+    assert.equal(requests.length - before, rejected ? 0 : 2, scenario);
+  }
 });
 
 test("Light skips only matching Pi Context rules and restores them for legacy injection", { timeout: 30000 }, async t => {

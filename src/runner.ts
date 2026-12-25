@@ -141,13 +141,16 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     for (const key of Object.keys(env)) {
       if (/^PI_(CHILD_ENABLED|CONTEXT_PRESET|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
+    const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
+    // Allow Pi's final newline and one extra character to detect overflow.
+    const captureLimit = outputLimit + 2;
     const bundled = existsSync(cli);
     startupSafe = false;
     const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
-        PI_CHILD_DEADLINE_MS: String(controls.deadline),
+        PI_CHILD_DEADLINE_MS: String(controls.deadline), PI_CHILD_CAPTURE_LIMIT: String(captureLimit),
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
@@ -156,6 +159,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     });
     const live: ChildUsage = {};
     let rejectedBeforeStart = false;
+    let settledAnswer = "";
     if (child.pid) attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
@@ -173,7 +177,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         return;
       }
       if (!message || typeof message !== "object" || !("type" in message)) return;
-      if (message.type === "pi-child-activity" && "event" in message) {
+      if (message.type === "pi-child-answer" && "text" in message && typeof message.text === "string") {
+        settledAnswer = message.text.slice(0, captureLimit);
+      } else if (message.type === "pi-child-activity" && "event" in message) {
         const event = message.event;
         if (!event || typeof event !== "object" || !("type" in event)) return;
         if (event.type === "tool" && "id" in event && typeof event.id === "string") controls.toolStarted();
@@ -205,9 +211,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
-    const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
-    // Allow Pi's final newline and one extra character to detect overflow.
-    const captureLimit = outputLimit + 2;
     let output = "", diagnostics = "";
     child.stdout.setEncoding("utf8").on("data", data => {
       if (output.length < captureLimit) output = (output + data).slice(0, captureLimit);
@@ -231,7 +234,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       throw new Error(error || "Child rejected the prompt before startup.");
     }
     // Match our ID even for a failed run: earlier turns may already have used tokens.
-    const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
     const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
       const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
       return file && join(sessionDir, file.name);
@@ -247,7 +249,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       } else live.partial = true;
     }).catch(() => { live.partial = true; }));
     if ("error" in outcome) throw outcome.error;
-    if (failed) {
+    // Prefer native print output. Never concatenate it with a guard report.
+    if (outcome.code === 0 && !output.trim()) output = settledAnswer;
+    if (outcome.code !== 0 || !output.trim()) {
       const { code, termination } = outcome;
       // A worker can hit its gate deadline before our startup watchdog if
       // every activity report was lost. Preserve the single safe retry only
