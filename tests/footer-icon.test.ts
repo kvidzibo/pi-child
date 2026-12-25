@@ -84,6 +84,26 @@ test("status glyphs fill one row and use the current theme colour", t => {
   assert.deepEqual([...after.rgba.subarray(visible, visible + 3)], rgb);
 });
 
+test("adjacent equal tiers use alternating Kitty IDs independent of queue colours", t => {
+  const { render, writes } = kitty(t);
+  const active = theme(), queued = theme([230, 170, 30]);
+  for (const glyph of ["🪶", "🤖"]) {
+    const first = render(active, "accent", glyph);
+    const { alpha } = decode(writes.at(-1)!, first, 2);
+    assert.ok(alpha.some(Boolean));
+    const next = render(active, "accent", glyph, true);
+    assert.notEqual(next, first);
+    assert.deepEqual(decode(writes.at(-1)!, next, 2).alpha, alpha);
+    const waiting = render(queued, "warning", glyph);
+    assert.notEqual(waiting, first);
+    assert.notEqual(waiting, next);
+    assert.deepEqual(decode(writes.at(-1)!, waiting, 2).alpha, alpha);
+    assert.equal(render(active, "accent", glyph), first);
+    assert.equal(visibleWidth(first + next + first), 6);
+  }
+  assert.equal(writes.length, 6, "repainting a running icon after its queued counterpart reuses its upload");
+});
+
 test("switching between regular and fullscreen restores cached uploads even while idle", t => {
   const icons = kitty(t);
   icons.render(theme(), "accent", "∴");

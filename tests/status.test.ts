@@ -136,7 +136,7 @@ test("partial prices, legacy data, queued cancellations and zero are distinct", 
 
 test("the footer shows live runtime, freezes on completion and survives new requests until disabled", async t => {
   const { manager, bar, status, advance } = setup(t);
-  assert.equal(status(), undefined);
+  assert.equal(status(), "∴");
   const gate = Promise.withResolvers<void>();
   manager.submit("check", undefined, () => gate.promise);
   assert.equal(status(), `∴ Σ 1${gap}0:00${gap}▪▫`);
@@ -160,7 +160,7 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   const snapshot = await manager.snapshot();
   manager.restore(undefined);
   bar.paint();
-  assert.equal(status(), undefined);
+  assert.equal(status(), "∴");
   manager.restore(snapshot);
   bar.paint();
   assert.match(status()!, /^∴ Σ 2\s+#2 0:02\s+✔ 1\s+✘ 1$/);
@@ -189,7 +189,7 @@ test("the timer starts when a queued child gets a slot", async t => {
 
 test("the indicator, ID and timer follow the displayed child while total and capacity use fixed colors", async t => {
   const { manager, status } = setup(t, (color, text) => `[${color}]${text}`);
-  assert.equal(status(), undefined);
+  assert.equal(status(), "[accent]∴");
   const gate = Promise.withResolvers<void>();
   manager.submit("first", undefined, async () => { throw new Error("failed"); });
   manager.submit("second", undefined, () => gate.promise);
@@ -201,6 +201,75 @@ test("the indicator, ID and timer follow the displayed child while total and cap
   manager.submit("third", undefined, async () => { throw new Error("failed"); });
   await manager.tasks[2].result;
   assert.match(status()!, /^\[error\]∴ \[muted\]Σ \[text\]3\s+\[error\]#3 \[error\]0:00/);
+});
+
+test("tier slots follow admission order and the indicator follows the timer through restore", async t => {
+  const { manager, bar, status } = setup(t);
+  bar.setBar([{ id: "indicator", format: "short" }, { id: "elapsed", format: "short" },
+    { id: "running", format: "short" }, { id: "queued", format: "short" }]);
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  manager.submit("first", undefined, () => gates[0].promise, "light");
+  assert.equal(status(), "🪶\u00a0▫ 0:00");
+  manager.submit("second", undefined, () => gates[1].promise, "standard");
+  manager.submit("third", undefined, () => gates[2].promise, "standard");
+  manager.submit("fourth", undefined, () => gates[3].promise, "light");
+  assert.equal(status(), `🪶🤖 0:00${gap}◕ 🪶 1 🤖 1`);
+  gates[0].resolve();
+  await manager.tasks[0].result;
+  assert.equal(status(), `🤖🤖 0:00${gap}◕ 🪶 1`);
+  gates[2].resolve();
+  await manager.tasks[2].result;
+  assert.equal(status(), "🤖🪶 0:00");
+  gates[1].resolve();
+  await manager.tasks[1].result;
+  gates[3].reject(new Error("failed"));
+  await manager.collect(true);
+  assert.equal(status(), "🪶 0:00");
+  manager.restore(await manager.snapshot());
+  bar.paint();
+  assert.equal(status(), "🪶 0:00");
+});
+
+test("only a leading enabled indicator stays visible before launch and shares the first slot", async t => {
+  const { manager, bar, status } = setup(t);
+  const indicator = { id: "indicator", format: "short" } as const;
+  const running = { id: "running", format: "long" } as const;
+  const off = { ...indicator, format: "off" } as const;
+  bar.setBar([off, running]);
+  assert.equal(status(), undefined);
+  bar.setBar([running, indicator]);
+  assert.equal(status(), undefined);
+  bar.setBar([{ id: "cost", format: "off" }, indicator, running]);
+  assert.equal(status(), "∴");
+  const gate = Promise.withResolvers<void>();
+  manager.submit("task", undefined, () => gate.promise, "standard");
+  assert.equal(status(), "🤖\u00a0▫ 1/2 running");
+  bar.setBar([indicator]);
+  assert.equal(status(), "🤖");
+  bar.setBar([off, running]);
+  assert.equal(status(), "🤖\u00a0▫ 1/2 running");
+  gate.resolve();
+  await manager.collect(true);
+  assert.equal(status(), undefined);
+});
+
+test("tier counts replace individual slots when the limit cannot be drawn exactly", async t => {
+  const { manager, bar, status } = setup(t);
+  const gate = Promise.withResolvers<void>();
+  const limit = (concurrency: number) => manager.configure({ ...manager.limits, concurrency });
+  bar.setBar([{ id: "running", format: "long" }]);
+  limit(3);
+  for (const tier of ["standard", "light", "light"] as const) manager.submit(tier, undefined, () => gate.promise, tier);
+  assert.equal(status(), "🤖🪶🪶 3/3 running");
+  limit(1);
+  assert.equal(status(), "🪶 2 🤖 1 3/1 running");
+  limit(24);
+  assert.equal(status(), "🪶 2 🤖 1 3/24 running");
+  bar.setBar([{ id: "running", format: "short" }]);
+  assert.equal(status(), "🪶 2 🤖 1");
+  gate.resolve();
+  await manager.collect(true);
+  assert.equal(status(), undefined);
 });
 
 test("time follows the oldest running child, then the last to finish", async t => {
@@ -282,7 +351,7 @@ test("compact layout separates elapsed, total and capacity and drops idle capaci
   assert.equal(status(), `∴ 0:30${gap}Σ 7`);
 });
 
-test("short capacity stays square-only and long preserves the exact ratio when limits change", async t => {
+test("untiered short capacity stays square-only and long preserves the exact ratio when limits change", async t => {
   const { manager, bar, status } = setup(t);
   bar.setBar(defaultBar.map(item => item.id === "running" ? item : { ...item, format: "off" }));
   const gate = Promise.withResolvers<void>();

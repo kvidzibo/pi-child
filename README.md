@@ -126,8 +126,10 @@ structured `details` (one per `pi_child_wait` result or automatic message),
 not in the parent’s prompt. Answers over 2,000 characters for Light or 50,000
 for Standard are truncated with the path to the full transcript.
 
-The footer stays hidden until the first child starts. For example,
-`∴ Σ 8  ≈$1.284  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
+With **Indicator** first in the bottom bar (the default), `∴` is visible
+before the first child starts. Click it in fullscreen to open the empty list.
+While children run, the first slot doubles as the indicator. For example,
+`🪶🤖🪶 Σ 8  ≈$1.284  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means eight children on the current
 session branch: three running at a limit of three, one queued, three completed
 and one failed or cancelled. Zero counts are hidden.
 
@@ -144,10 +146,13 @@ If the final transcript scan is still pending one second after a child
 finishes, Pi Child keeps the available subtotal and marks it **partial**.
 In a tight footer the gaps shrink before Pi clips the right edge.
 
-In **Running → Short**, `▪▪▪▫▫▫` means three of six slots are occupied. Each
-square represents one slot up to a limit of 12. For larger limits, 12 squares
-show the proportion in use. **Long** adds the exact ratio (`▪▪▪▫▫▫ 3/6 running`)
-or shows just the labeled ratio above 12. Both hide when no children are running.
+The indicator shows the timed child’s tier: 🪶 Light, 🤖 Standard or ∴ unknown.
+**Running → Short** shows one icon per running child in start order, then
+empty slots (`▫`). For example, `🪶🤖🪶▫▫` means two Light and one Standard child
+are running with two slots free. Above 12 slots, or if you lower the limit
+below the number already running, the bar groups counts by tier instead.
+**Long** adds the exact ratio (`3/5 running`). Both hide when no children
+are running. Counts after the clock (`◕`) are waiting children grouped by tier.
 
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
@@ -165,6 +170,10 @@ task ID, elapsed time, cost and each count. Select a row with ↑/↓ and use �
 choose **Off**, **Short** (the default) or **Long** (with a label). For example,
 **Total** can appear as `Σ 8` or `Σ 8 total`. Use Alt+↑/↓ to move a row. The list
 runs from left to right in the footer; hidden rows keep their place.
+When **Indicator** is the first enabled row, individual running slots appear
+together there. Move **Indicator** after another enabled row to display the
+fields separately and hide the idle icon. Turn **Running** off to keep
+just the timed child’s icon, or **Indicator** off to show only the slots.
 The examples show sample values while the footer previews live data.
 Press Enter to save in `pi-child.json` or Esc to discard changes.
 
@@ -217,9 +226,9 @@ act. Use **←/→** in the confirmation or **Esc** to cancel.
 
 In regular mode, use **/pi-child → Tasks this request** to inspect tasks.
 
-In Kitty with true color and graphics enabled, the footer uses a three-dot icon,
-a clock for queued tasks, and check and X marks. Other terminals, tmux and
-screen keep the original text icons. Open `/pi-child` to see task summaries.
+In Kitty with true color and graphics enabled, the footer draws icons in the
+theme’s colours. Other terminals, tmux and screen use text and emoji instead.
+Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.
 Children still running when you steer remain tracked. For queued
