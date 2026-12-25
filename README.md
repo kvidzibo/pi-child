@@ -197,9 +197,13 @@ Press Enter to save in `pi-child.json` or Esc to discard changes.
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
 requests. Running and queued children appear first, followed by completed and
-failed children. Each child’s ID and status appear above its full prompt.
-Elapsed time appears once the child starts. In narrow terminals, usage moves
-to the next line. Prompts wrap to the available width, up to 140 columns, and
+failed children. Each heading shows the ID, status, tier (🤖 Standard or 🪶 Light),
+model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra  ·  high`.
+The model and reasoning are recorded when the child is accepted, even if it
+queues or you change settings later. Older entries omit unavailable details.
+
+Usage and controls appear below the heading. Elapsed time starts when the child
+runs. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel. Click anywhere
 outside the list (including the status) or press Esc to close it.
 
@@ -218,8 +222,9 @@ as you edit.
   children and warnings always appear. A count such as `4/7` means four
   children are visible out of seven on this branch.
 - **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)
-  for prompts. Toggle elapsed time, activity, tool calls, context and tokens
-  independently. Child IDs, states and controls remain visible.
+  for prompts. Toggle model, reasoning, elapsed time, activity, tool calls,
+  context and tokens independently. Child IDs, states, tier icons and controls
+  remain visible.
 
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.
 Scroll the preview with PgUp/PgDn or the wheel. Press R to preview defaults,

@@ -419,6 +419,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.doesNotMatch(transcript, /parent-only-context/);
   assert.equal(firstDelivery, "Standard Child #1 completed:\nworker answer");
   assert.equal(firstRun.tasks[0].output, "worker answer");
+  assert.partialDeepStrictEqual(firstRun.tasks[0], { profile: { model: "fixture/worker", thinking: "high" } });
   assert.ok(!JSON.stringify(firstParent.messages).includes(first.sessionId));
   await command("intercepted");
   const beforeAutomation = requests.length;
@@ -578,6 +579,9 @@ test("automatic parent activation across sessions, background delegation, worker
   const lightCheck = requests.length;
   const light = await command("parallel checks");
   assert.equal(light.delivered.length, 2);
+  for (const task of light.tasks) {
+    assert.partialDeepStrictEqual(task, { profile: { model: "fixture/worker", thinking: "low" } });
+  }
   assert.ok(light.delivered.every(answer => /Light Child #\d+ completed:/.test(answer)));
   assert.deepEqual(requests.slice(lightCheck).filter(r => r.model === "worker").map(r => r.reasoning_effort), ["low", "low"]);
   const description = () => requests.at(-1).tools.find((t: any) => t.function.name === "pi_child").function.description;

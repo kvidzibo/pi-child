@@ -4,10 +4,12 @@ import { defaultView, type View } from "./view.ts";
 
 const fields = [
   ["completed", "Completed"], ["failed", "Failed"], ["queued", "Queued"],
-  ["prompt", "Prompt"], ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
+  ["prompt", "Prompt"], ["model", "Model", "gpt-6.3-astra"], ["thinking", "Reasoning", "high"],
+  ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
   ["toolCalls", "Tool calls", "6 tool calls"], ["context", "Context", "ctx 18.5k/128k (14%)"],
   ["tokens", "Tokens", "131,920 tokens"],
 ] as const;
+const fullHeight = fields.length + 8;
 const prompts = ["full", "twoLines", "lead"] as const;
 type Counts = Record<"completed" | "failed" | "queued", number>;
 type Result = "save" | "cancel" | undefined;
@@ -89,10 +91,10 @@ export class ViewEditor {
     return this.change(row, choice);
   }
 
-  // Full layout: nine settings, two section headings, divider, title,
+  // Full layout: settings, two section headings, divider, title,
   // three spacers and help. Short terminals drop headings and spacers first.
   height(available: number) {
-    return available >= 17 ? 17 : Math.min(available, fields.length + 2);
+    return available >= fullHeight ? fullHeight : Math.min(available, fields.length + 2);
   }
 
   render(theme: ExtensionUIContext["theme"], width: number, height: number, counts: Counts,
@@ -104,7 +106,7 @@ export class ViewEditor {
     this.offset = preview.offset;
     const lines: string[] = [];
     this.hits = [];
-    const full = height >= 17;
+    const full = height >= fullHeight;
     const muted = (s: string) => theme.fg("muted", s);
     const fit = (s: string, n = width, pad = false) => truncateToWidth(s, n, "…", pad);
     const hit = (id: string, x: number, text: string) => {
