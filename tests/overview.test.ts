@@ -571,7 +571,9 @@ test("tier slots stay clickable next to neighboring statuses when the price no l
   await Promise.resolve();
   const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
   assert.match(line(120), /≈\$0\.300/);
-  const columns = visibleWidth(line(120)) - 9;
+  const columns = visibleWidth(`${before} 🪶🤖 Σ 2 #1 0:00 ${after}`);
+  overview(columns + 4);
+  assert.match(line(columns + 4), /≈\$0\.300/, "keep a complete price when only later fields clip");
   overview(columns);
   assert.doesNotMatch(line(columns), /\$/);
   assert.ok(line(columns).includes("🪶🤖 Σ 2 #1 0:00"));

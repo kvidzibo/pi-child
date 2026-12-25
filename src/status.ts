@@ -148,27 +148,30 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       warning = theme.fg("warning", `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}`);
     }
     priced = parts.some(part => part.id === "cost");
-    function join(tight: boolean, omitCost = false) {
+    function join(tight: boolean) {
       let text = warning;
       let previous: BarId | undefined;
       for (const part of parts) {
         const { id } = part;
-        if (omitCost && id === "cost") continue;
         const compact = tight || (previous === "indicator" && (id === "total" || id === "taskId" || id === "elapsed")) ||
           (previous === "taskId" && id === "elapsed");
         // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
         const gap = !text ? "" : compact ? " " : "\u00a0\u00a0";
+        // Don't show half a dollar amount or clip its partial-pricing qualifier.
+        if (tight && id === "cost") {
+          const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
+          if (visibleWidth(text + gap + part.text) + reserve > space) {
+            if (!text && parts.length === 1) return "…";
+            continue;
+          }
+        }
         text += gap + part.text;
         previous = id;
       }
       return text;
     }
     let text = join(false);
-    if (priced && visibleWidth(text) > space) {
-      text = join(true);
-      // A complete price can still push the timer or a neighboring status off-screen.
-      if (visibleWidth(text) > space) text = join(true, true) || "…";
-    }
+    if (priced && visibleWidth(text) > space) text = join(true);
     panel.setFooterVisible(!!text);
     ui.setStatus(key, text ? statusMark + text + statusMark : undefined);
   }
