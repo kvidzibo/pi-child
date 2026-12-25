@@ -275,8 +275,8 @@ number from 1 to 35,791. Changes apply to newly submitted tasks.
 
 Light and Standard children see their remaining execution time in the system
 prompt, separate from the shell timeout. With two minutes left, Pi Child
-asks the worker to wrap up and report partial results. The reminder reaches
-the model at a turn boundary, even with stall detection off. A worker that
+asks the worker to wrap up and report partial results on its next model
+request, even with stall detection off. It never forces an extra turn. A worker that
 starts or retries with two minutes or less gets the guidance in its prompt
 instead. Neither the reminder nor a retry extends the deadline.
 

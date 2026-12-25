@@ -937,9 +937,10 @@ for (const action of ["cancel", "timeout", "complete"]) {
   });
 }
 
-test("the worker steers once at two minutes remaining without stall detection", { timeout: 30000 }, async t => {
+test("the two-minute reminder reaches the next tool turn once and never restarts a final answer", { timeout: 30000 }, async t => {
+  let toolTurns = 3;
   const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
-    if (requests.length > 3) return false;
+    if (requests.length > toolTurns) return false;
     complete(res, model, "", [{ id: "call_" + requests.length, index: 0, type: "function",
       function: { name: "read", arguments: JSON.stringify({ path: "file.txt" }) } }]);
     return true;
@@ -952,19 +953,31 @@ test("the worker steers once at two minutes remaining without stall detection", 
       pi.on("input", () => {
         // Simulate a wall-clock rollback during startup with 121s of real budget left.
         mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() - 300000 });
-        const start = BigInt(process.env.PI_CHILD_DEADLINE_MS) - 121000n;
-        mock.method(process.hrtime, "bigint", () => start * 1000000n);
+        let now = BigInt(process.env.PI_CHILD_DEADLINE_MS) - 121000n;
+        mock.method(process.hrtime, "bigint", () => now * 1000000n);
+        const steps = [999, 1, 1000];
+        pi.on("message_end", ({ message }) => {
+          if (message.role !== "assistant") return;
+          const ms = steps.shift() ?? 0;
+          now += BigInt(ms);
+          mock.timers.tick(ms);
+        });
       });
-      const steps = [999, 1, 1000];
-      pi.on("tool_execution_end", () => mock.timers.tick(steps.shift()));
     }
   `);
-  const result = await runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
+  const run = () => runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
     { tier: "light", deadline: monotonicMs() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
-  assert.equal(result.text, "worker answer");
+  assert.equal((await run()).text, "worker answer");
   assert.equal(executionSeconds(requests[0]), 121);
   assert.deepEqual(requests.map(r => r.messages.filter(m => m.role === "user" &&
-    /2 minutes left.*Wrap up.*partial results/.test(messageText(m.content))).length), [0, 0, 1, 1]);
+    /Wrap up.*partial results/.test(messageText(m.content))).length), [0, 0, 1, 0]);
+  assert.match(messageText(requests[2].messages.at(-1).content), /120s left before the execution timeout/);
+
+  // Now the second response crosses the threshold but has no tool calls.
+  requests.length = 0;
+  toolTurns = 1;
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
 });
 
 test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {

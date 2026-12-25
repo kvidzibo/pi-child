@@ -53,37 +53,43 @@ export default function guard(pi: ExtensionAPI) {
     process.off("disconnect", ready.resolve);
     process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
   });
+  pi.on("session_shutdown", () => { process.off("message", control); });
   const deadline = Number(process.env.PI_CHILD_DEADLINE_MS);
-  const warningMs = 2 * 60_000;
-  let reminder: NodeJS.Timeout | undefined;
-  pi.on("agent_settled", () => { clearTimeout(reminder); });
-  pi.on("session_shutdown", () => {
-    clearTimeout(reminder);
-    process.off("message", control);
-  });
+  const warningSeconds = 120;
+  const secondsLeft = () => Math.max(0, Math.ceil((deadline - monotonicMs()) / 1000));
+  let warned = false;
   pi.on("before_agent_start", (event, ctx) => {
     // With the legacy rule extension, Pi Context resolves the preset but skips rule injection.
     const fallback = process.env.PI_CHILD_LIGHT_FALLBACK;
     if (fallback && pi.getCommands().some(c => c.source === "extension" && c.name === "pi-model-rules")) {
       event.systemPromptOptions.appendSystemPrompt += " " + fallback;
     }
-    const remaining = deadline - monotonicMs();
-    if (Number.isFinite(remaining)) {
+    const seconds = secondsLeft();
+    if (Number.isFinite(seconds)) {
       // Include startup time, but don't tell a short-budget worker to stop before it starts.
+      const short = seconds <= warningSeconds;
+      warned ||= short;
       event.systemPromptOptions.sections.child_execution =
-        `Execution budget: ${Math.max(0, Math.ceil(remaining / 1000))}s left at start.` +
-        (remaining <= warningMs ? " Keep work brief and allow time to report partial results." : "");
+        `Execution budget: ${seconds}s left at start.` +
+        (short ? " Keep work brief and allow time to report partial results." : "");
     }
     if (run) return;
     run = ctx;
     if (requested) return { message: wrapUp };
-    if (remaining > warningMs) {
-      reminder = setTimeout(() => {
-        if (requested || ctx.isIdle()) return;
-        pi.sendMessage({ customType: "pi-child-deadline", display: false,
-          content: "At most 2 minutes left before the execution timeout. Wrap up and report partial results and blockers." },
-          { deliverAs: "steer" });
-      }, remaining - warningMs).unref();
+  });
+
+  // Warn on the next natural model request. Steering a streaming final
+  // answer would force another request and risk losing the completed answer.
+  pi.on("context", event => {
+    if (requested || warned) return;
+    const seconds = secondsLeft();
+    if (seconds <= warningSeconds) {
+      warned = true;
+      return { messages: [...event.messages, {
+        role: "custom", customType: "pi-child-deadline", display: false, timestamp: Date.now(),
+        content: `${seconds}s left before the execution timeout. ` +
+          "Wrap up and report partial results and blockers.",
+      }] };
     }
   });
 
