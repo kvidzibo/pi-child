@@ -377,7 +377,7 @@ test("every Pi Child status cell toggles the overview, but adjacent spaces do no
     assert.notEqual(click(before, start - 1)?.handled, true);
     assert.notEqual(click(before, end)?.handled, true);
     for (let x = start; x < end; x++) {
-      assert.equal(click(before, x, "press")?.handled, true);
+      assert.notEqual(click(before, x, "press")?.handled, true);
       assert.deepEqual(overview(), []);
       assert.equal(click(before, x)?.handled, true);
       assert.ok(overview().length);
@@ -423,17 +423,56 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.deepEqual(overview(), []);
 
   assert.notEqual(click(after, 0, "press")?.handled, true);
-  assert.equal(click(timer, 0, "press")?.handled, true);
+  assert.notEqual(click(timer, 0, "press")?.handled, true);
   assert.deepEqual(overview(), [], "press alone does not toggle");
   assert.equal(click(timer)?.handled, true, "click on the task ID");
   const text = overview().join("\n");
   assert.match(overview()[1], /^\s*Children  2\b/);
   assert.deepEqual(childRows(overview()), ["#1 ● running · 0:00 · 0 tool calls [ Ask to wrap up ] active child", "#2 ○ queued queued child"]);
 
-  assert.equal(click(timer, visibleWidth(timer) - 1, "press")?.handled, true);
+  assert.notEqual(click(timer, visibleWidth(timer) - 1, "press")?.handled, true);
   assert.equal(overview().join("\n"), text);
   assert.equal(click(timer, visibleWidth(timer) - 1)?.handled, true, "click on the final timer digit");
   assert.deepEqual(overview(), []);
+});
+
+test("fullscreen meter drags select text and rapid clicks still toggle the overview", t => {
+  let send!: (data: string) => void;
+  let copied = "";
+  const screen = new TuiAltScreen({
+    columns: width, rows: 30, start(input) { send = input; }, kittyProtocolActive: false,
+    write() {}, hideCursor() {}, showCursor() {}, stop() {}, async drainInput() {}, moveBy() {},
+    clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
+  }, false, undefined, { copyOnSelect: true, async copySelection(text) { copied = text; return true; } });
+  const { manager, bar, overview } = setup(t, undefined, undefined, undefined, screen);
+  manager.configure({ ...manager.limits, concurrency: 5 });
+  bar.setBar(shortMeterBar);
+  const [document, ...dock] = screen.children;
+  screen.setLayoutRoot(new VStack([{ component: new ScrollView(document, { primary: true }), basis: 0, grow: 1 }, ...dock]));
+  screen.start();
+  t.after(() => screen.stop());
+
+  function gesture(drag: boolean) {
+    screen.renderNow();
+    const row = stripTerminalSequences(screen.getScreenLines().at(-1)!);
+    assert.ok(row.includes(idleFive));
+    const x = visibleWidth(row.slice(0, row.indexOf("▫"))) + 1;
+    send(`\x1b[<0;${x};30M`);
+    if (drag) send(`\x1b[<32;${x + 8};30M`);
+    send(`\x1b[<0;${drag ? x + 8 : x};30m`);
+  }
+  gesture(true);
+  assert.equal(copied, idleFive.slice(1));
+  assert.deepEqual(overview(), []);
+  gesture(false);
+  assert.match(overview().join("\n"), /No children yet/);
+  gesture(false);
+  assert.deepEqual(overview(), []);
+  gesture(false);
+  copied = "";
+  gesture(true);
+  assert.equal(copied, idleFive.slice(1));
+  assert.match(overview().join("\n"), /No children yet/);
 });
 
 test("fullscreen output clicks stay inside the list; outside clicks dismiss it without stealing the click", async t => {
@@ -692,7 +731,9 @@ test("short footer budgets from the rendered context at 66 and 50 columns, witho
   manager.configure({ ...manager.limits, concurrency: 5, launches: 12 });
   bar.setBar(shortMeterBar);
   assert.equal(rendered(66).own, idleFive);
-  assert.equal(click("▫", -1, "press", 66)?.handled, true, "idle padding belongs to the hit region");
+  assert.notEqual(click("▫", -1, "press", 66)?.handled, true);
+  assert.equal(click("▫", -1, "click", 66)?.handled, true, "idle padding belongs to the hit region");
+  click("▫", -1, "click", 66);
   assert.equal(click("▫", -2, "click", 66)?.handled, undefined, "the divider is not clickable");
 
   const gate = Promise.withResolvers<void>();
@@ -1123,7 +1164,7 @@ test("an open overview groups running, queued and finished children through the 
   const finalTimer = `#${next.id} 0:01`;
   assert.equal(click(finalTimer)?.handled, true);
   assert.deepEqual(overview(), []);
-  assert.equal(click(finalTimer, 3, "press")?.handled, true);
+  assert.notEqual(click(finalTimer, 3, "press")?.handled, true);
   assert.deepEqual(overview(), []);
   assert.equal(click(finalTimer, 3)?.handled, true);
   assert.deepEqual(overview(), history);

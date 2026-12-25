@@ -210,7 +210,8 @@ Press Enter to save in `pi-child.json` or Esc to discard changes.
 
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
-requests. Running and queued children appear first, followed by completed and
+requests. Drag across the status to select text without toggling the list.
+Running and queued children appear first, followed by completed and
 failed children. Each heading shows the ID, status, tier (🤖 Standard or 🪶 Light),
 model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra  ·  high`.
 The model and reasoning are recorded when the child is accepted, even if it

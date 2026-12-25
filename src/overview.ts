@@ -338,8 +338,13 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
           // If Pi clipped our closing mark, exclude the footer’s trailing "...".
           const end = start + visibleWidth(status) - (after === undefined ? 3 : 0);
           if (event.x >= start && event.x < end) {
-            // Claim the press so fullscreen text selection cannot swallow a rapid second click.
-            if (event.type === "click" && !editor && !saving) toggle();
+            // Leave the press to Pi for drag selection. Don't dismiss on release:
+            // Pi will send a click only if the pointer didn't move.
+            inside = true;
+            if (event.type === "press") return;
+            // A rapid second toggle shouldn't start a word selection.
+            if ("resetTextSelection" in tui && typeof tui.resetTextSelection === "function") tui.resetTextSelection();
+            if (!editor && !saving) toggle();
             return { handled: true };
           }
         }
