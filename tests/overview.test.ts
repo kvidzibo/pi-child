@@ -4,7 +4,7 @@ import {
   FooterComponent, type ExtensionUIContext, type ExtensionWidgetOptions, type TerminalInputHandler,
 } from "@earendil-works/pi-coding-agent";
 import {
-  Container, ScrollView, stripTerminalSequences, truncateToWidth, TuiAltScreen, visibleWidth, VStack,
+  Container, hyperlink, ScrollView, stripTerminalSequences, truncateToWidth, TuiAltScreen, visibleWidth, VStack,
   type Component, type TUI,
 } from "@earendil-works/pi-tui";
 import { Manager } from "../src/manager.ts";
@@ -417,14 +417,15 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
 
 test("fullscreen clicks outside the list dismiss it without stealing the click", t => {
   let send: (data: string) => void;
+  const openUrl = t.mock.fn();
   const screen = new TuiAltScreen({
     columns: width, rows: 30, start(input) { send = input; }, kittyProtocolActive: false,
     write() {}, hideCursor() {}, showCursor() {}, stop() {}, async drainInput() {}, moveBy() {},
     clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
-  }, false, undefined, { copyOnSelect: false });
+  }, false, undefined, { copyOnSelect: false, openUrl });
   const { submit, prompt, above, overview, input } = setup(t, undefined, undefined, undefined, screen);
   const [document, ...dock] = screen.children;
-  document.render = () => ["Transcript"];
+  document.render = () => ["Transcript", hyperlink("Example", "https://example.com")];
   const editorClick = t.mock.fn(() => ({ handled: true }));
   prompt.addChild({
     render: () => ["Editor"], invalidate() {},
@@ -450,7 +451,7 @@ test("fullscreen clicks outside the list dismiss it without stealing the click",
     send(report + "M");
     if (button < 64) send(report + "m");
   }
-  for (const outside of ["Transcript", "", "Editor", "Other widget", before]) {
+  for (const outside of ["Transcript", "Example", "", "Editor", "Other widget", before]) {
     hit("∴");
     hit("active child");
     hit("Transcript", 65);
@@ -460,9 +461,14 @@ test("fullscreen clicks outside the list dismiss it without stealing the click",
     assert.equal(input(escape), false);
     assert.equal(scroll.handleMouse, Container.prototype.handleMouse);
   }
+  assert.equal(openUrl.mock.callCount(), 1);
   assert.equal(editorClick.mock.callCount(), 1);
   assert.equal(widgetClick.mock.callCount(), 1);
   hit("∴");
+  screen.renderNow();
+  // Dragging a text selection back to its starting cell isn't a click.
+  for (const point of ["0;1;1M", "32;3;1M", "32;1;1M", "0;1;1m"]) send("\x1b[<" + point);
+  assert.match(overview().join("\n"), /active child/);
   assert.equal(input(f3), true);
   hit("Transcript");
   assert.match(overview().join("\n"), /Preview/);

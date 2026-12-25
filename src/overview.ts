@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
   Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, stripTerminalSequences, truncateToWidth,
-  visibleWidth, wrapTextWithAnsi, type Component,
+  visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
 import { defaultView, type View } from "./view.ts";
@@ -142,19 +142,25 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     let inside = false;
     const restoreMouse: (() => void)[] = [];
     function watchOutsideClicks() {
+      let down: TuiMouseEvent | undefined;
       // Fullscreen consumes mouse reports before onTerminalInput. Follow Pi's
       // own hit testing, including other widgets sharing our container.
       function watch(region: Component, scroll = false) {
         const previous = region.handleMouse;
         const handle: Component["handleMouse"] = event => {
-          const check = (event.type === "click" || event.type === "press") && event.button === "left"
+          // Pi opens hyperlinks on release instead of sending a click.
+          const released = event.type === "release" && down?.screenX === event.screenX && down.screenY === event.screenY;
+          down = undefined;
+          const check = (event.type === "click" || event.type === "press" || released) && event.button === "left"
             && open && !editor && !saving && available();
-          if (check) inside = false;
+          inside = false;
           // Pi skips the default container handler on layout nodes.
           const result = scroll && previous === Container.prototype.handleMouse ? undefined : previous?.call(region, event);
+          if (!check || !open || inside) return result;
           // When another component claims the press, Pi sends the click
           // directly to it instead of back through its container.
-          if (check && open && !inside && (event.type === "click" || (result && "target" in result))) {
+          if (event.type === "press" && !result) down = event;
+          else if (event.type !== "press" || (result && "target" in result)) {
             toggle();
             tui.requestRender();
           }
