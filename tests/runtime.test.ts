@@ -872,7 +872,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
   assert.match((await prompt("Legacy", [scope, report]))!, /Never delegate\..*Don't edit source or fix failures/);
 });
 
-for (const action of ["cancel", "timeout", "complete"]) {
+for (const action of ["cancel", "timeout", "complete", "rejected"]) {
   test(`post-exit session lookup: ${action} with a queued sibling`, { timeout: 10000 }, async t => {
     const { agent, work, ctx, config } = await directWorker(t);
     const dir = join(agent, "pi-child", "sessions", "controls");
@@ -898,11 +898,19 @@ for (const action of ["cancel", "timeout", "complete"]) {
     t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 });
     const manager = new Manager<Awaited<ReturnType<typeof runChild>> | string>(
       { concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
-    const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx, config, "do work", work, ...args));
+    const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx,
+      { ...config, requiresProvider: action === "rejected" }, "do work", work, ...args));
     manager.submit("queued", t.signal, async (_, record) => {
       record(Promise.resolve({ tokens: 10, cost: 0.25 }));
       return "slot reused";
     });
+    if (action === "rejected") {
+      await manager.collect(true);
+      const { tasks } = await manager.snapshot();
+      assert.match(tasks[0].output!, /must keep the provider extension/);
+      assert.deepEqual(tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0.25, undefined]]);
+      return;
+    }
     await entered.promise;
     assert.equal(manager.tasks[1].state, "queued");
     if (action === "complete") resume.resolve();

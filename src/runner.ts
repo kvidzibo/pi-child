@@ -216,20 +216,17 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     controls.wrapUp.removeEventListener("abort", sendControl);
     // Startup output from an extension isn't an answer to a rejected prompt.
     const failed = rejectedBeforeStart || "error" in outcome || outcome.code !== 0 || !output.trim();
-    // Match our ID even for a failed run: earlier turns may already have used tokens.
-    const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
+    // Guard-confirmed rejections have no turn to scan. Don't let a stalled
+    // directory lookup turn that known zero into an unknown price.
+    const noRequest = rejectedBeforeStart && live.cost === undefined && !live.partial;
+    const lookup = noRequest ? Promise.resolve(undefined) : readdir(sessionDir, { withFileTypes: true }).then(files => {
       const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
       return file && join(sessionDir, file.name);
     });
     // Each scan replaces that attempt's cumulative IPC reading, never adds to it.
-    scans.push(lookup.then(async path => {
+    if (noRequest) live.cost = 0;
+    else scans.push(lookup.then(async path => {
       accounting.signal.throwIfAborted();
-      // Only the guard can confirm a pre-request rejection. Keep any usage
-      // evidence and don't infer zero from stderr or a missing transcript.
-      if (!path && rejectedBeforeStart && live.cost === undefined && !live.partial) {
-        live.cost = 0;
-        return;
-      }
       const saved = path && await sessionUsage(path, accounting.signal);
       if (saved) live.tokens = saved.tokens;
       if (saved && saved.cost !== undefined && saved.cost >= (live.cost ?? 0)) {
