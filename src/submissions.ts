@@ -21,62 +21,86 @@ export function activeTools(pi: ExtensionAPI, ctx: ExtensionContext) {
 }
 
 export interface Submission {
-  finished?: (canQueue: boolean) => void;
+  finished?: (queued: boolean) => void;
+  queued?: () => void;
 }
 
-// The public input event omits the requested lane while idle. These are
-// the two Pi 1.10/1.11 preflight boundaries used even by SDK methods bound
-// before extension loading. Keep the dependency on Pi internals here.
+type Images = Parameters<AgentSession["followUp"]>[1];
+type Options = Parameters<AgentSession["prompt"]>[1];
+
+// Pi's public input event omits the requested lane while idle. These are
+// the Pi 1.10/1.11 boundaries used even by methods bound before startup.
 interface Preflight {
-  _preparePrompt(...args: Parameters<AgentSession["prompt"]>): Promise<unknown>;
-  _queueUserInput(text: string, images: Parameters<AgentSession["followUp"]>[1],
-    lane: "steer" | "followUp", source: string): ReturnType<AgentSession["followUp"]>;
+  _preparePrompt(text: string, options: Options): Promise<{ images: Images } | undefined>;
+  _queuePrompt(text: string, images: Images, options: Options): Promise<void>;
+  _startRun(trigger: { messageType: string; images?: Images }, onStarted?: () => void): Promise<void>;
+  _queueUserInput(text: string, images: Images, lane: string, source: string): ReturnType<AgentSession["followUp"]>;
 }
 
 export function observeSubmissions(session: AgentSession) {
   const host = session as unknown as Preflight;
-  const { _preparePrompt: prepare, _queueUserInput: queue } = host;
-  if (typeof prepare !== "function" || typeof queue !== "function") return;
+  const { _preparePrompt: prepare, _queuePrompt: enqueue, _startRun: start, _queueUserInput: queue } = host;
+  if (![prepare, enqueue, start, queue].every(method => typeof method === "function")) return;
   const current = new AsyncLocalStorage<Submission>();
-  let possibleIdleStart = false;
+  const { dispose } = session;
+  let automatedStart = false;
 
-  function observe<T>(send: () => Promise<T>, disposition: (result: T) => boolean) {
-    const submission: Submission = {};
-    const result = current.run(submission, send);
-    function finish(canQueue: boolean) {
-      submission.finished?.(canQueue);
-      submission.finished = undefined;
-    }
-    // Return Pi's original promise: an extra await can reorder submissions.
-    void result.then(value => finish(disposition(value)), () => finish(false));
-    return result;
-  }
-
+  // Pi passes the prepared images reference to exactly one dispatch path
+  // after auth. Use a private copy as an identity token, restoring the exact
+  // original before any queue, hook or run sees it. Rejected preflights
+  // reach neither path and cannot leave a pending start behind.
+  const prepared = new WeakMap<NonNullable<Images>, { images: Images; submission: Submission }>();
   const observePrompt: Preflight["_preparePrompt"] = (text, options) => {
     const send = () => prepare.call(host, text, options);
     if (options?.source !== "extension") return current.exit(send);
-    return observe(send, prepared => {
-      if (!prepared) return false;
-      // Only a prompt can start a run. Without an explicit lane it will
-      // be rejected, never queued, if Pi is streaming after the rewrite.
-      if (!session.isStreaming) possibleIdleStart = true;
-      return !!options.streamingBehavior;
-    });
+    const submission: Submission = {};
+    const result = current.run(submission, send);
+    // Return Pi's original promise: an extra await can reorder submissions.
+    void result.then(prompt => {
+      if (prompt) {
+        const { images } = prompt;
+        prompt.images = images?.slice() ?? [];
+        prepared.set(prompt.images, { images, submission });
+      }
+      submission.finished?.(false);
+    }, () => submission.finished?.(false));
+    return result;
+  };
+  const observeEnqueue: Preflight["_queuePrompt"] = (text, images, options) => {
+    const token = images && prepared.get(images);
+    if (token && options?.streamingBehavior) token.submission.queued?.();
+    return enqueue.call(host, text, token ? token.images : images, options);
+  };
+  const observeStart: Preflight["_startRun"] = (trigger, onStarted) => {
+    const token = trigger.images && prepared.get(trigger.images);
+    automatedStart = !!token;
+    if (token) trigger.images = token.images;
+    return start.call(host, trigger, onStarted);
   };
   const observeQueue: Preflight["_queueUserInput"] = (...args) => {
     const send = () => queue.apply(host, args);
-    return args[3] === "extension" ? observe(send, result => result === "queued") : current.exit(send);
+    if (args[3] !== "extension") return current.exit(send);
+    const submission: Submission = {};
+    const result = current.run(submission, send);
+    void result.then(value => submission.finished?.(value === "queued"), () => submission.finished?.(false));
+    return result;
   };
+  function stop() {
+    if (host._preparePrompt === observePrompt) host._preparePrompt = prepare;
+    if (host._queuePrompt === observeEnqueue) host._queuePrompt = enqueue;
+    if (host._startRun === observeStart) host._startRun = start;
+    if (host._queueUserInput === observeQueue) host._queueUserInput = queue;
+    if (session.dispose === onDispose) session.dispose = dispose;
+    current.disable();
+  }
+  function onDispose() {
+    stop();
+    dispose.call(session);
+  }
   host._preparePrompt = observePrompt;
+  host._queuePrompt = observeEnqueue;
+  host._startRun = observeStart;
   host._queueUserInput = observeQueue;
-  return {
-    current: () => current.getStore(),
-    possibleIdleStart: () => possibleIdleStart,
-    settled() { possibleIdleStart = false; },
-    stop() {
-      if (host._preparePrompt === observePrompt) host._preparePrompt = prepare;
-      if (host._queueUserInput === observeQueue) host._queueUserInput = queue;
-      current.disable();
-    },
-  };
+  session.dispose = onDispose;
+  return { current: () => current.getStore(), automatedStart: () => automatedStart, stop };
 }

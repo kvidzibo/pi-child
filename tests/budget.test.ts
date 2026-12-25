@@ -86,7 +86,8 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const original = methods();
   const retained = session.followUp.bind(session);
   const retainedPrompt = session.prompt.bind(session);
-  const preflight = () => [Reflect.get(session, "_preparePrompt"), Reflect.get(session, "_queueUserInput")];
+  const preflight = (target = session) => [target.dispose, Reflect.get(target, "_preparePrompt"),
+    Reflect.get(target, "_queueUserInput"), Reflect.get(target, "_startRun"), Reflect.get(target, "_queuePrompt")];
   const originalPreflight = preflight();
   await Promise.all([bind(), bind()]);
   assert.ok(session.getActiveToolNames().includes("pi_child"));
@@ -100,14 +101,17 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     const { session: other } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: otherLoader,
       settingsManager, sessionManager: SessionManager.inMemory(dir, undefined, [session.sessionManager.getHeader()!]),
       noTools: "builtin" });
+    const originalOther = preflight(other);
     try {
       await other.bindExtensions({});
+      await other.followUp("automated", undefined, { source: "extension" });
       assert.equal(other.sessionId, session.sessionId);
       assert.ok(other.getActiveToolNames().includes("pi_child"));
       assert.deepEqual(methods(), original);
     } finally {
       other.dispose();
     }
+    assert.deepEqual(preflight(other), originalOther);
     assert.deepEqual(preflight(), observed);
     assert.deepEqual(methods(), original);
   });
@@ -490,6 +494,56 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     await session.prompt("automated", { source: "extension" });
     await next.promise;
     assert.deepEqual(deliveries, [["automated", 0], ["start", 1]]);
+  });
+
+  await t.test("failed idle model preflight cannot suppress a genuine user prompt", async t => {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    let held!: Promise<void>;
+    await run(async () => {
+      held = retainedPrompt("delayed alias", { source: "extension" });
+      await rewriting.promise;
+      abortNext = true;
+    });
+    t.mock.method(session.modelRuntime, "hasConfiguredAuth", () => false);
+    t.mock.method(session.modelRuntime, "checkAuth", async () => undefined);
+    delayed.resolve();
+    await assert.rejects(held, /Authentication failed|No API key/);
+    t.mock.restoreAll();
+    resets.mock.resetCalls();
+    deliveries.length = 0;
+    await retainedPrompt("start", { source: "rpc" });
+    sharesBudget();
+  });
+
+  await t.test("an automated idle start leaves no marker ahead of a genuine follow-up", async t => {
+    const images: unknown[] = [];
+    t.after(automation.on("before_agent_start", event => {
+      if (event.messageType === "user" && event.prompt === "X") images.push(event.images);
+    }));
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    let held!: Promise<void>;
+    await run(async () => {
+      held = retainedPrompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
+      await rewriting.promise;
+      abortNext = true;
+    });
+    resets.mock.resetCalls();
+    deliveries.length = 0;
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    gate = { started, resume };
+    delayed.resolve();
+    await started.promise;
+    try {
+      assert.equal(await session.followUp("Y"), "queued");
+    } finally {
+      resume.resolve();
+      await held;
+    }
+    assert.deepEqual(images, [undefined]);
+    assert.deepEqual(deliveries, [["X", 0], ["Y", 1]]);
   });
 
   // The no-lane prompt and the follow-up are both inside input hooks at

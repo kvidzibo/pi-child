@@ -280,8 +280,11 @@ export default function piChild(pi: ExtensionAPI) {
       const submission = submissions?.current();
       if (submission) {
         inFlight.add(input);
-        submission.finished = canQueue => {
-          if (inFlight.delete(input) && input.carried && !canQueue) forget(input);
+        submission.finished = queued => {
+          if (inFlight.delete(input) && !queued && (input.carried || idleInputs.includes(input))) forget(input);
+        };
+        submission.queued = () => {
+          if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
         };
       }
     }
@@ -311,7 +314,7 @@ export default function piChild(pi: ExtensionAPI) {
     // consumes none. If sources overlap, any automation may still queue.
     initialTurn = event.messageType === "user" ? "preparing" : undefined;
     if (initialTurn && idleInputs.length) {
-      const possibleAutomation = submissions ? submissions.possibleIdleStart() : queuedInputs.some(item => !item.user);
+      const possibleAutomation = submissions ? submissions.automatedStart() : queuedInputs.some(item => !item.user);
       if (!possibleAutomation && idleInputs.every(item => item.user)) manager?.newRequest();
       // With mixed sources, keep the extension marker as a possible
       // queued input. Otherwise consume the most recent submission.
@@ -374,7 +377,6 @@ export default function piChild(pi: ExtensionAPI) {
     const pending = queuedAtAbort || ctx.hasPendingMessages();
     const unresolved = !submissions && !pending ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
     clearInputTracking(pending);
-    submissions?.settled();
     queuedInputs.push(...unresolved);
     for (const input of inFlight) {
       input.carried = true;
