@@ -416,7 +416,7 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
 });
 
 test("fullscreen clicks outside the list dismiss it without stealing the click", t => {
-  let send: (data: string) => void;
+  let send!: (data: string) => void;
   const openUrl = t.mock.fn();
   const screen = new TuiAltScreen({
     columns: width, rows: 30, start(input) { send = input; }, kittyProtocolActive: false,
