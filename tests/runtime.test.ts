@@ -1026,6 +1026,27 @@ test("a preset rejection on retry preserves both priced and unknown first attemp
   ]);
 });
 
+test("slow shutdown after a guard rejection does not trigger a startup retry", { timeout: 15000 }, async t => {
+  const { agent, work, requests, ctx, config } = await directWorker(t);
+  await writeFile(join(agent, "extensions", "slow-shutdown.ts"), `
+    import { appendFileSync } from "node:fs";
+    export default function(pi) {
+      appendFileSync("attempts", "x");
+      pi.on("session_shutdown", () => new Promise(resolve => setTimeout(resolve, 3200)));
+    }
+  `);
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1,
+    stalls: { ...defaultStalls, startupWarn: 0, startupTimeout: 3 } }, () => {});
+  manager.submit("rejected", t.signal, (...args) => runChild({ emit() {} }, ctx,
+    { ...config, requiresProvider: true }, "check", work, ...args));
+  await manager.collect(true);
+  const { tasks } = await manager.snapshot();
+  assert.equal(requests.length, 0);
+  assert.equal(await readFile(join(work, "attempts"), "utf8"), "x");
+  assert.match(tasks[0].output!, /must keep the provider extension/);
+  assert.deepEqual([tasks[0].cost, tasks[0].partial], [0, undefined]);
+});
+
 for (const recover of [true, false]) {
   test(`startup watchdog ${recover ? "recovers" : "fails explicitly"} within one launch`, { timeout: 30000 }, async t => {
     const { agent, work, requests, provider, print } = await delegationFixture(t);

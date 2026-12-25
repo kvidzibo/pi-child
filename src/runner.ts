@@ -159,6 +159,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       if (attemptSignal.aborted) return;
       if (message === "pi-child-rejected") {
         rejectedBeforeStart = true;
+        monitor?.stop(); // Don't replay a rejected prompt during slow worker shutdown.
         return;
       }
       if (message === "pi-child-guarded") {
