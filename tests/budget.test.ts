@@ -86,7 +86,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   const original = methods();
   const retained = session.followUp.bind(session);
   const retainedPrompt = session.prompt.bind(session);
-  const preflight = (target = session) => [target.dispose, Reflect.get(target, "_preparePrompt"),
+  const preflight = (target = session) => [target.extensionRunner.invalidate, Reflect.get(target, "_preparePrompt"),
     Reflect.get(target, "_queueUserInput"), Reflect.get(target, "_startRun"), Reflect.get(target, "_queuePrompt")];
   const originalPreflight = preflight();
   await Promise.all([bind(), bind()]);
@@ -101,6 +101,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     const { session: other } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: otherLoader,
       settingsManager, sessionManager: SessionManager.inMemory(dir, undefined, [session.sessionManager.getHeader()!]),
       noTools: "builtin" });
+    const disposeOther = other.dispose.bind(other);
     const originalOther = preflight(other);
     try {
       await other.bindExtensions({});
@@ -109,7 +110,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       assert.ok(other.getActiveToolNames().includes("pi_child"));
       assert.deepEqual(methods(), original);
     } finally {
-      other.dispose();
+      disposeOther();
     }
     assert.deepEqual(preflight(other), originalOther);
     assert.deepEqual(preflight(), observed);
@@ -1027,6 +1028,33 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   resets.mock.resetCalls();
   await session.prompt("original");
   assert.deepEqual(deliveries.at(-1), ["rewritten", 1]);
+  for (const stage of ["input", "auth"]) {
+    await t.test(`reloading during ${stage} preserves the original prompt images`, async t => {
+      delayed = Promise.withResolvers<void>();
+      rewriting = Promise.withResolvers<void>();
+      if (stage === "auth") {
+        t.mock.method(session.modelRuntime, "hasConfiguredAuth", () => false);
+        t.mock.method(session.modelRuntime, "checkAuth", async () => {
+          rewriting.resolve();
+          await delayed.promise;
+          return { ok: true };
+        });
+      }
+      const images = stage === "auth" ? [] : undefined;
+      const held = session.prompt(stage === "auth" ? "after auth" : "delayed alias", { source: "extension", images });
+      await rewriting.promise;
+      t.mock.restoreAll();
+      await session.reload();
+      const seen: unknown[] = [];
+      t.after(automation.on("before_agent_start", event => {
+        if (event.messageType === "user") seen.push(event.images);
+      }));
+      delayed.resolve();
+      await held;
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0], images);
+    });
+  }
   await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
   assert.deepEqual(preflight(), originalPreflight);
 });

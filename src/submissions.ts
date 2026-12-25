@@ -42,7 +42,9 @@ export function observeSubmissions(session: AgentSession) {
   const { _preparePrompt: prepare, _queuePrompt: enqueue, _startRun: start, _queueUserInput: queue } = host;
   if (![prepare, enqueue, start, queue].every(method => typeof method === "function")) return;
   const current = new AsyncLocalStorage<Submission>();
-  const { dispose } = session;
+  const runner = session.extensionRunner;
+  const { invalidate } = runner;
+  let stopped = false;
   let automatedStart = false;
 
   // Pi passes the prepared images reference to exactly one dispatch path
@@ -57,10 +59,13 @@ export function observeSubmissions(session: AgentSession) {
     const result = current.run(submission, send);
     // Return Pi's original promise: an extra await can reorder submissions.
     void result.then(prompt => {
-      if (prompt) {
+      if (prompt && !stopped) {
         const { images } = prompt;
-        prompt.images = images?.slice() ?? [];
-        prepared.set(prompt.images, { images, submission });
+        const token = images?.slice() ?? [];
+        prepared.set(token, { images, submission });
+        // Reload can replace the dispatch methods during the auth await.
+        // In that case Pi must read the original reference directly.
+        Object.defineProperty(prompt, "images", { get: () => stopped ? images : token, configurable: true });
       }
       submission.finished?.(false);
     }, () => submission.finished?.(false));
@@ -86,21 +91,24 @@ export function observeSubmissions(session: AgentSession) {
     return result;
   };
   function stop() {
+    stopped = true;
     if (host._preparePrompt === observePrompt) host._preparePrompt = prepare;
     if (host._queuePrompt === observeEnqueue) host._queuePrompt = enqueue;
     if (host._startRun === observeStart) host._startRun = start;
     if (host._queueUserInput === observeQueue) host._queueUserInput = queue;
-    if (session.dispose === onDispose) session.dispose = dispose;
+    if (runner.invalidate === onInvalidate) runner.invalidate = invalidate;
     current.disable();
   }
-  function onDispose() {
+  // SDK dispose() always invalidates this runner, even if it was bound
+  // before extensions loaded and no session_shutdown event was emitted.
+  function onInvalidate(message?: string) {
     stop();
-    dispose.call(session);
+    invalidate.call(runner, message);
   }
   host._preparePrompt = observePrompt;
   host._queuePrompt = observeEnqueue;
   host._startRun = observeStart;
   host._queueUserInput = observeQueue;
-  session.dispose = onDispose;
+  runner.invalidate = onInvalidate;
   return { current: () => current.getStore(), automatedStart: () => automatedStart, stop };
 }
