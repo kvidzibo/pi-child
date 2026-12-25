@@ -2,7 +2,7 @@ import { addAbortListener } from "node:events";
 import type { Configured, Settings } from "./config.ts";
 import { validCost, type ChildUsage, type Price } from "./usage.ts";
 import { defaultStalls } from "./stall-settings.ts";
-import { StallMonitor, type Activity } from "./stalls.ts";
+import { monotonicMs, StallMonitor, type Activity } from "./stalls.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
 type State = "queued" | "running" | "completed" | "failed";
@@ -308,8 +308,7 @@ export class Manager<T = unknown> {
           task.toolCalls = 0;
           task.wrapUp = wrapUp;
           task.execution = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-          // Workers have their own performance clock. Share one absolute deadline across attempts.
-          resolve({ execution: task.execution, deadline: Date.now() + timeoutMs });
+          resolve({ execution: task.execution, deadline: monotonicMs() + timeoutMs });
         };
         signal.addEventListener("abort", cancel, { once: true });
         this.pending.add(start);

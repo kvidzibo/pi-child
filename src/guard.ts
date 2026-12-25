@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { toolLabel } from "./stalls.ts";
+import { monotonicMs, toolLabel } from "./stalls.ts";
 import { UsageCounter } from "./usage.ts";
 
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
@@ -67,7 +67,7 @@ export default function guard(pi: ExtensionAPI) {
     if (fallback && pi.getCommands().some(c => c.source === "extension" && c.name === "pi-model-rules")) {
       event.systemPromptOptions.appendSystemPrompt += " " + fallback;
     }
-    const remaining = deadline - Date.now();
+    const remaining = deadline - monotonicMs();
     if (Number.isFinite(remaining)) {
       // Include startup time, but don't tell a short-budget worker to stop before it starts.
       event.systemPromptOptions.sections.child_execution =

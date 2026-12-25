@@ -15,6 +15,7 @@ import { Manager } from "../src/manager.ts";
 import { runChild, sessionUsage } from "../src/runner.ts";
 import type { ChildUsage } from "../src/usage.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
+import { monotonicMs } from "../src/stalls.ts";
 
 function messageText(content: any): string {
   return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
@@ -833,7 +834,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
   });
   const run = (tier: "light" | "standard") =>
     runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-      { tier, deadline: Date.now() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+      { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const [tier, limit] of [["light", 2_000], ["standard", 50_000]] as const) {
     answer = "a".repeat(limit);
     assert.equal((await run(tier)).text, answer);
@@ -859,7 +860,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     await runChild({ emit(_event, data) {
       (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified", ruleIds });
     } }, ctx, { ...config, contextPreset }, "check", work, t.signal, () => {}, () => {}, undefined,
-    { tier: "light", deadline: Date.now() + 60_000, commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
+    { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
     const worker = requests.at(-1)!;
     assert.ok(executionSeconds(worker) <= 60);
     const system = worker.messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
@@ -948,15 +949,18 @@ test("the worker steers once at two minutes remaining without stall detection", 
   await writeFile(join(agent, "extensions", "clock.ts"), `
     import { mock } from "node:test";
     export default function(pi) {
-      pi.on("input", () => mock.timers.enable({
-        apis: ["setTimeout", "Date"], now: Number(process.env.PI_CHILD_DEADLINE_MS) - 121000
-      }));
+      pi.on("input", () => {
+        // Simulate a wall-clock rollback during startup with 121s of real budget left.
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() - 300000 });
+        const start = BigInt(process.env.PI_CHILD_DEADLINE_MS) - 121000n;
+        mock.method(process.hrtime, "bigint", () => start * 1000000n);
+      });
       const steps = [999, 1, 1000];
       pi.on("tool_execution_end", () => mock.timers.tick(steps.shift()));
     }
   `);
   const result = await runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-    { tier: "light", deadline: Date.now() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
+    { tier: "light", deadline: monotonicMs() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
   assert.equal(result.text, "worker answer");
   assert.equal(executionSeconds(requests[0]), 121);
   assert.deepEqual(requests.map(r => r.messages.filter(m => m.role === "user" &&
@@ -982,7 +986,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
     finalUsage = undefined;
     return runChild({ emit() {} }, ctx, { ...config, requiresProvider }, "do work", work, t.signal,
       usage => { finalUsage = usage; }, (_, price) => liveCosts.push(price.cost), undefined,
-      { deadline: Date.now() + 600_000, commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
+      { deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
   }
   function steering(index: number) {
     return requests[index].messages.filter(m => messageText(m.content).includes("Wrap up now"));
