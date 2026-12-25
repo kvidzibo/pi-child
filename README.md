@@ -120,6 +120,9 @@ sending the task to the model. Configure the same route in both directories.
 These checks cover the routes Pi reports, not routing inside custom providers
 or virtual models.
 
+If an extension appends context after a completed answer, Pi Child delivers
+the final report once without asking the worker to repeat the task.
+
 Each launch starts a new session. Pi saves child transcripts separately from
 the normal `/resume` list, even if the parent uses `--no-session`. The default path is
 `~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`

@@ -53,7 +53,44 @@ export default function guard(pi: ExtensionAPI) {
     process.off("disconnect", ready.resolve);
     process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
   });
-  pi.on("session_shutdown", () => { process.off("message", control); });
+
+  // Print mode sees only the last message. A later agent_settled handler
+  // can append bookkeeping, so check the final projection at shutdown.
+  let verifiedPrompt = false;
+  let answerId: string | undefined;
+  let settled = false;
+  pi.on("turn_start", () => {
+    answerId = undefined;
+    settled = false;
+  });
+  pi.on("turn_end", ({ messageEntryId, message, toolResults, outcome }) => {
+    if (verifiedPrompt && outcome === "completed" && !toolResults.length && message.role === "assistant" &&
+        message.stopReason === "stop" && !message.content.some(part => part.type === "toolCall")) {
+      answerId = messageEntryId;
+    }
+  });
+  pi.on("agent_settled", ({ aborted }) => { settled = !aborted; });
+  pi.on("session_shutdown", async ({ reason }, ctx) => {
+    process.off("message", control);
+    if (reason !== "quit" || !settled || !answerId || !process.connected ||
+        ctx.sessionManager.getLeafId() === answerId) return;
+    const { entries, messages } = ctx.sessionManager.buildSessionProjection();
+    if (messages.at(-1)?.role !== "custom") return;
+    // Never search for an earlier answer if this turn was removed or superseded.
+    const last = entries.findLast(entry => entry.messages.some(m => m.role !== "custom"));
+    const message = last?.messages[0];
+    if (last?.sourceEntry.id !== answerId || message?.role !== "assistant") return;
+    const limit = Number(process.env.PI_CHILD_CAPTURE_LIMIT);
+    let text = "";
+    for (const block of message.content) {
+      if (block.type !== "text") continue;
+      text += (block.text + "\n").slice(0, limit - text.length);
+      if (text.length >= limit) break;
+    }
+    if (!text.trim()) return;
+    await new Promise<void>(resolve => process.send!({ type: "pi-child-answer", text }, () => resolve()));
+  });
+
   const deadline = Number(process.env.PI_CHILD_DEADLINE_MS);
   const warningSeconds = 120;
   const secondsLeft = () => Math.max(0, Math.ceil((deadline - monotonicMs()) / 1000));
@@ -221,5 +258,7 @@ export default function guard(pi: ExtensionAPI) {
     if (!endpoint || endpoint !== process.env.PI_CHILD_ENDPOINT) {
       return reject("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
     }
+    // Startup extensions can run the model before the print prompt arrives.
+    if (source === "interactive") verifiedPrompt = true;
   });
 }
