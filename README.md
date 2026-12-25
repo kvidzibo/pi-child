@@ -208,8 +208,9 @@ model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra
 The model and reasoning are recorded when the child is accepted, even if it
 queues or you change settings later. Older entries omit unavailable details.
 
-Usage and controls appear below the heading. Elapsed time starts when the child
-runs. Prompts wrap to the available width, up to 140 columns, and
+Usage and controls appear below the heading. Headings and status rows can
+extend past 140 columns when the terminal has room. Elapsed time starts when
+the child runs. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel. Click anywhere
 outside the list (including the status) or press Esc to close it.
 

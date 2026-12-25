@@ -516,16 +516,16 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   const total = running.length + counts.queued + counts.completed + counts.failed;
   const now = performance.now();
   const inset = width >= 4 ? " " : "";
-  const contentWidth = Math.min(140, width - 2 * inset.length);
+  const available = width - 2 * inset.length;
+  const readingWidth = Math.min(140, available);
   // Reserve the preview header and, where possible, three lines of data.
   const panelHeight = editor?.height(Math.max(1, height - 5)) ?? 0;
   const size = height - (editor ? 2 : 3) - panelHeight;
-  const divider = inset + theme.fg("dim", "─".repeat(contentWidth));
   const muted = (text: string) => theme.fg("muted", text);
-  const lines: string[] = [];
+  const lines: (string | undefined)[] = []; // Size dividers once the visible rows are known.
   let hits: Hit[] = [];
   function row(text: string) {
-    for (const line of wrapTextWithAnsi(text, Math.max(2, contentWidth))) {
+    for (const line of wrapTextWithAnsi(text, Math.max(2, available))) {
       lines.push(truncateToWidth(inset + line, width, ""));
     }
   }
@@ -588,11 +588,11 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       if (profile && view.thinking) detail += muted(separator) + theme.fg("accent", profile.thinking);
       const heading = truncateToWidth(id, statusWidth, "", true) + muted(separator) + detail;
       const top = stats.length ? "    " + stats.join(muted(separator)) : "";
-      return { id: visibleWidth(heading) <= contentWidth ? heading : id + "\n" + detail, color, stats, top, stacked: top };
+      return { id: visibleWidth(heading) <= available ? heading : id + "\n" + detail, color, stats, top, stacked: top };
     }
     const usage = stats.length ? muted(separator) + stats.join(muted(separator)) : "";
     const top = usage ? truncateToWidth(id, statusWidth, "", true) + usage : id;
-    const stacked = visibleWidth(top) <= contentWidth || !usage ? top : id + "\n" + stats.join("  ");
+    const stacked = visibleWidth(top) <= available || !usage ? top : id + "\n" + stats.join("  ");
     return { id, color, stats, top, stacked };
   }
   // Keep counts and actions aligned even when phases and context lengths differ.
@@ -604,7 +604,7 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   for (const [i, task] of tasks.entries()) {
     // The editor pages through the preview, so look one page ahead. In the
     // list, one extra row is enough. Never wrap the entire history just to count it.
-    if (lines.length) lines.push(divider);
+    if (lines.length) lines.push(undefined);
     if (lines.length > offset + (editor ? size * 2 : size) && (!focus || focusedStart !== undefined)) {
       moreRows = true;
       break;
@@ -614,7 +614,7 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     if (profiles) row(id);
     if (task.state === "running") {
       const decision = deciding && focus?.task === task;
-      for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth, view.toolCalls)) {
+      for (const pieces of liveRows(theme, task, decision, available, top, stacked, usageWidth, view.toolCalls)) {
         let line = "";
         for (const p of pieces) {
           line += typeof p === "string" ? p : button({ task, op: p.op }, p.label, visibleWidth(line));
@@ -627,9 +627,9 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       if (profiles) {
         if (top || end) row([top, end].filter(Boolean).join(muted(separator)));
       } else if (!end || task.state === "queued") row(stacked);
-      else if (visibleWidth(top + separator + end) <= contentWidth) row(top + muted(separator) + end);
+      else if (visibleWidth(top + separator + end) <= available) row(top + muted(separator) + end);
       else {
-        const space = contentWidth - visibleWidth(id + end);
+        const space = available - visibleWidth(id + end);
         if (space > 0) row(id + gap(space) + end);
         else { row(id); row(end); }
         if (stats.length) row(stats.join("  "));
@@ -638,16 +638,16 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
 
     // Emphasize the opening thought without turning a whole paragraph bold.
     const isExpanded = !editor && expanded?.has(task) === true;
-    const { lines: prompt, shortened } = promptRows(task.name, view.prompt, isExpanded, contentWidth);
+    const { lines: prompt, shortened } = promptRows(task.name, view.prompt, isExpanded, readingWidth);
     const first = prompt.findIndex(line => line.trim());
     if (first >= 0) {
       const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
       prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
     }
     function appendControl(op: "prompt" | "output", text: string) {
-      const label = truncateToWidth(text, contentWidth, "");
+      const label = truncateToWidth(text, readingWidth, "");
       const end = visibleWidth(prompt.at(-1)!) + 2;
-      if (end + visibleWidth(label) <= contentWidth) {
+      if (end + visibleWidth(label) <= readingWidth) {
         prompt[prompt.length - 1] += "  " + button({ op, task }, label, end, lines.length + prompt.length - 1);
       } else prompt.push(button({ op, task }, label, 0, lines.length + prompt.length));
     }
@@ -656,8 +656,8 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     if (task.output) appendControl("output", showOutput ? "[ hide output ]" : "[ show output ]");
     for (const line of prompt) lines.push(truncateToWidth(inset + line, width, ""));
     if (showOutput && task.output) {
-      const mark = contentWidth >= 4 ? theme.fg(task.state === "failed" ? "error" : "accent", "│ ") : "";
-      const output = wrapTextWithAnsi(cleanPrompt(task.output), Math.max(2, contentWidth - visibleWidth(mark)));
+      const mark = readingWidth >= 4 ? theme.fg(task.state === "failed" ? "error" : "accent", "│ ") : "";
+      const output = wrapTextWithAnsi(cleanPrompt(task.output), Math.max(2, readingWidth - visibleWidth(mark)));
       // Reveal the first lines on expansion, then leave scrolling to the user.
       if (options.revealOutput === task) {
         offset = Math.max(offset, lines.length + Math.min(output.length, 3, Math.max(1, size - 1)) - size);
@@ -678,7 +678,16 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   for (const hit of hits) hit.y += 3 - offset;
   const count = (tasks.length === total ? tasks.length : tasks.length + "/" + total) + (maxOffset ? "  ↕" : "");
   const title = theme.bold(editor ? "Preview" : "Children") + theme.fg("accent", `  ${count}`);
-  const body = lines.slice(offset, offset + size);
+  const page = lines.slice(offset, offset + size);
+  // Keep prose at reading width, but let headings and controls extend the list.
+  let contentWidth = readingWidth;
+  if (available > readingWidth) {
+    for (const line of page) {
+      if (line) contentWidth = Math.max(contentWidth, visibleWidth(line) - inset.length);
+    }
+  }
+  const divider = inset + theme.fg("dim", "─".repeat(contentWidth));
+  const body = page.map(line => line ?? divider);
   const top = theme.fg("dim", "─".repeat(width));
   if (editor) {
     const panel = editor.render(theme, contentWidth, panelHeight, counts, {
