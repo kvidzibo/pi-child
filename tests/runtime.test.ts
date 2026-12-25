@@ -109,7 +109,7 @@ test("automatic parent activation across sessions, background delegation, worker
   await symlink(fileURLToPath(new URL("../", import.meta.url)), join(agent, "extensions", "pi-child"), "junction");
   await mkdir(join(dir, "work"));
   await writeFile(join(agent, "extensions", "z-automation.ts"), `
-    import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+    import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
     import { join } from "node:path";
     export default function automation(pi) {
       const marker = join(process.env.HOME, "preset-mode");
@@ -119,8 +119,12 @@ test("automatic parent activation across sessions, background delegation, worker
         if (PI_CONTEXT_ROLE || PI_CONTEXT_PRESET === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
         if (PI_CONTEXT_PRESET === "Worker") {
           writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
+          if (mode() === "[]") writeSync(1, "Worker starting\\n");
           for (const fingerprint of JSON.parse(mode())) {
-            pi.events.on("pi-context:active-v1", ({reply}) => reply(fingerprint));
+            pi.events.on("pi-context:active-v1", ({reply}) => {
+              if (fingerprint === "lost") process.send = () => true;
+              reply(fingerprint);
+            });
           }
         }
       } else if (existsSync(marker)) {
@@ -544,6 +548,12 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
     assert.deepEqual(blocked.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]], mode);
   }
+  await writeFile(marker, JSON.stringify(["lost"]));
+  const lost = await command("parallel checks");
+  assert.equal(workerRequests(), after);
+  assert.match(lost.delivered.join("\n"), /Child preset changed/);
+  assert.deepEqual(lost.tasks.map(task => [task.cost, task.partial]), [[undefined, true], [undefined, true]],
+    "the same diagnostic without guard IPC is not confirmation");
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
