@@ -616,7 +616,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.deepEqual(requests.slice(lightCheck).filter(r => r.model === "worker").map(r => r.reasoning_effort), ["low", "low"]);
   const description = () => requests.at(-1).tools.find((t: any) => t.function.name === "pi_child").function.description;
   assert.match(description(), /Default: Light/);
-  assert.match(JSON.stringify(requests.at(-1).messages), /Prefer pi_child/);
+  assert.match(JSON.stringify(requests.at(-1).messages), /pi_child: Use Light for tests/);
   await command("/pi-child", ["Remove Light", "yes", null]);
   await command("after removing Light");
   assert.doesNotMatch(description(), /Light/);
@@ -739,7 +739,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   await print(["--no-approve", "-p", "check tiers"]);
   const parent = requests.filter(r => r.model === "parent");
   const guide = parent[0].messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
-  assert.match(guide, /Prefer pi_child .*save time or context/);
+  assert.match(guide, /pi_child: Use Light for tests, builds and searches, including reruns\. Use Standard only for edits, debugging and review\./);
   assert.match(guide, /Report unusable Light pi_child results to the user: ID, cause, recovery or blocker, even after retry/);
   assert.match(guide, /Failed checks count as results/);
   assert.doesNotMatch(guide, /only when parallelism/);
