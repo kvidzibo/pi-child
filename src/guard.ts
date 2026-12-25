@@ -169,42 +169,57 @@ export default function guard(pi: ExtensionAPI) {
   // results. A null estimate after compaction clears the pre-compaction reading.
   const counter = new UsageCounter();
   let counted = 0;
-  function reportContext(_event: unknown, ctx: ExtensionContext) {
-    if (!process.connected) return;
+  function countUsage(ctx: ExtensionContext) {
     // Worker entries are append-only; compaction changes context, not spend.
     const entries = ctx.sessionManager.getEntries();
     while (counted < entries.length) counter.add(entries[counted++]);
+  }
+  function reportContext(_event: unknown, ctx: ExtensionContext) {
+    if (!process.connected) return;
+    countUsage(ctx);
     process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage(), ...counter.price }, () => {});
   }
   pi.on("turn_end", reportContext);
   pi.on("session_compact", reportContext);
   pi.on("agent_settled", reportContext);
 
-  pi.on("input", async (_, ctx) => {
+  pi.on("input", async ({ source }, ctx) => {
+    function reject(reason: string) {
+      console.error(reason);
+      // Only the initial print prompt is proof of a pre-request rejection.
+      // A later extension input can be handled after a paid turn.
+      if (!run && source === "interactive" && process.connected) {
+        // Startup extensions can append usage before Pi creates a transcript.
+        try {
+          countUsage(ctx);
+          const price = counter.price.cost === undefined && !counter.price.partial ? { cost: 0 } : counter.price;
+          process.send?.({ type: "pi-child-rejected", tokens: counter.tokens, ...price }, () => {});
+        } catch {
+          // Pi continues on input handler exceptions. Never let reporting unblock the prompt.
+        }
+      }
+      return { action: "handled" } as const;
+    }
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
     if (expected) {
       const replies: string[] = [];
       pi.events.emit("pi-context:active-v1", { reply(id: string) { replies.push(id); } });
       if (replies.length !== 1 || replies[0] !== expected) {
-        console.error("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
-        return { action: "handled" };
+        return reject("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
       }
     }
     const provider = process.env.PI_CHILD_PROVIDER;
     if (provider && !ctx.modelRegistry.getRegisteredProviderIds().includes(provider)) {
-      console.error("The child must keep the provider extension for " + provider + " enabled.");
-      return { action: "handled" };
+      return reject("The child must keep the provider extension for " + provider + " enabled.");
     }
     // A different cwd may have a different catalogue. Reject fuzzy matches and clamping.
     if (!ctx.model || ctx.model.provider + "/" + ctx.model.id !== process.env.PI_CHILD_MODEL ||
         ctx.thinkingLevel !== process.env.PI_CHILD_THINKING) {
-      console.error("Child could not select the exact configured model and thinking level.");
-      return { action: "handled" };
+      return reject("Child could not select the exact configured model and thinking level.");
     }
     const endpoint = await endpointFingerprint(ctx, ctx.model);
     if (!endpoint || endpoint !== process.env.PI_CHILD_ENDPOINT) {
-      console.error("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
-      return { action: "handled" };
+      return reject("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
     }
   });
 }
