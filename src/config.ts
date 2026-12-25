@@ -267,7 +267,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     if (preset !== undefined) add("contextPreset", "Pi Context", preset, "Choose the Standard child preset.");
     const light = settings.light;
     add("light", "Light model", light?.model ?? "Off",
-      "Make Light the default for checks and searches. Uses read and bash, not a sandbox.", "open", true);
+      "Make Light the default for checks and broader searches. Uses read and bash, not a sandbox.", "open", true);
     if (light) {
       add("lightThinking", "Light thinking", light.thinking, "Choose a thinking level for Light.");
       if (names || light.contextPreset) add("lightPreset", "Light Pi Context", light.contextPreset ?? "Default",

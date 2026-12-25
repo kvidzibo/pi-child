@@ -40,10 +40,12 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 ### Choosing a tier
 
-- **Light** is the default once configured. The parent is asked to use Light
-  for tests, builds and searches, including reruns. Light starts with
-  `--tools read,bash` and reports evidence and blockers rather than editing
-  source or fixing failures.
+- **Light** is the default once configured. The parent can look up a known
+  symbol, setting or error message directly. While launches remain, use Light
+  for broader discovery (such as tracing a feature across files), tests,
+  type checks, builds and their reruns. Once the launch budget runs out,
+  the parent finishes the work directly. Light starts with `--tools read,bash`
+  and reports evidence and blockers rather than editing source or fixing failures.
 - **Standard** keeps the usual tools, including Codemode or MCP when available.
   With Light configured, the parent is asked to use Standard only for edits,
   debugging and review.
