@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
   Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, stripTerminalSequences, truncateToWidth,
-  visibleWidth, wrapTextWithAnsi, type Component,
+  visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { tierLabel, type Manager } from "./manager.ts";
 import { defaultView, type View } from "./view.ts";
@@ -139,8 +139,50 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       notice = text;
       if (text) timer = setTimeout(() => { notice = ""; tui.requestRender(); }, 6000).unref();
     }
+    let inside = false;
+    const restoreMouse: (() => void)[] = [];
+    function watchOutsideClicks() {
+      let down: TuiMouseEvent | undefined;
+      // Fullscreen consumes mouse reports before onTerminalInput. Follow Pi's
+      // own hit testing, including other widgets sharing our container.
+      function watch(region: Component, scroll = false) {
+        const previous = region.handleMouse;
+        const handle: Component["handleMouse"] = event => {
+          // Pi opens hyperlinks on release instead of sending a click.
+          const released = event.type === "release" && down?.screenX === event.screenX && down.screenY === event.screenY;
+          down = undefined;
+          const check = (event.type === "click" || event.type === "press" || released) && event.button === "left"
+            && open && !editor && !saving && available();
+          inside = false;
+          // Pi skips the default container handler on layout nodes.
+          const result = scroll && previous === Container.prototype.handleMouse ? undefined : previous?.call(region, event);
+          if (!check || !open || inside) return result;
+          // When another component claims the press, Pi sends the click
+          // directly to it instead of back through its container.
+          if (event.type === "press" && !result) down = event;
+          else if (event.type !== "press" || (result && "target" in result)) {
+            toggle();
+            tui.requestRender();
+          }
+          return result;
+        };
+        region.handleMouse = handle;
+        restoreMouse.push(() => { if (region.handleMouse === handle) region.handleMouse = previous; });
+      }
+      for (const region of tui.children) watch(region);
+      // Blank space below a short transcript belongs to its scroll view.
+      if ("getPrimaryScrollView" in tui && typeof tui.getPrimaryScrollView === "function") {
+        const scroll = tui.getPrimaryScrollView();
+        if (scroll instanceof Container) watch(scroll, true);
+      }
+    }
+    function stopWatching() {
+      for (const restore of restoreMouse.splice(0)) restore();
+    }
     function toggle() {
       open = !open;
+      if (open) watchOutsideClicks();
+      else stopWatching();
       offset = maxOffset = 0;
       focus = pressed = undefined;
       hits = [];
@@ -326,10 +368,12 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       dispose() {
         clearTimeout(timer);
         lifetime.abort();
+        stopWatching();
         unsubscribe();
         if (dock.handleMouse === click) dock.handleMouse = previous;
       },
       handleMouse(event) {
+        inside = true;
         if (!open || !available() || saving) return;
         if (editor) return editor.mouse(event, edit);
         if (event.type === "wheel" && event.wheelDelta && maxOffset) {
