@@ -773,6 +773,12 @@ test("aligned short fields keep tier totals, full partial amounts and warnings a
   assert.equal(rendered(visibleWidth(`${core} ${alert}`)), `${core} ${alert}`);
   assert.equal(rendered(visibleWidth(core)), core);
   assert.equal(rendered(36), `${lead} ${nbsp.repeat(7)} ${nbsp}1:11`, "don't clip the partial qualifier");
+  const slots = "🪶🤖🪶" + (nbsp + "▫").repeat(2);
+  for (const columns of [27, 26]) {
+    assert.equal(rendered(columns), `${slots} 🪶 10 🤖 1 1:11`, "drop padding before clipping elapsed time");
+  }
+  assert.equal(rendered(23), `${slots} 🪶10🤖1 1:11`);
+  assert.equal(rendered(100), `${core} Model response ${alert}`);
   gate.resolve();
   await manager.collect(true);
 });

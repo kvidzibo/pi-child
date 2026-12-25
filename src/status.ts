@@ -24,7 +24,16 @@ function shortBar(values: Partial<Record<BarId, string>>, space: number, trailin
   const coreWidth = visibleWidth(lead + time);
   // Give trailing neighbors space left after the meter, counts and time.
   // If they must clip, leave room for Pi's ellipsis as well.
-  let spare = space - coreWidth - Math.min(trailing, Math.max(3, space - coreWidth));
+  const remaining = space - coreWidth;
+  if (total && elapsed && remaining < Math.min(trailing, 3)) {
+    // Mixed tiers can exhaust even the no-price layout. Tighten the totals
+    // and clock before giving up elapsed time; never shrink the running slots.
+    const counts = total.replaceAll(blank, "");
+    const compact = [running, counts, elapsed].join(" ");
+    if (visibleWidth(compact) + Math.min(trailing, 3) <= space) return compact;
+    return [running, counts.replaceAll(" ", ""), elapsed].join(" ");
+  }
+  let spare = remaining - Math.min(trailing, Math.max(3, remaining));
   const priceWidth = 7;
   let price = cost ? alignRight(cost, priceWidth) : "";
   if (!price || visibleWidth(price) + 1 > spare) price = elapsed && spare > priceWidth ? blank.repeat(priceWidth) : "";
