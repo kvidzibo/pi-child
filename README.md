@@ -133,6 +133,16 @@ While children run, the first slot doubles as the indicator. For example,
 session branch: three running at a limit of three, one queued, three completed
 and one failed or cancelled. Zero counts are hidden.
 
+<details>
+<summary>See the bottom bar in real Pi sessions</summary>
+
+These captures use a local test provider and shorter warning thresholds.
+The costs and timings are examples.
+
+![Pi Child bottom bar showing task progress, queues, outcomes, warnings, retries and layout options](docs/bottom-bar.svg)
+
+</details>
+
 **Cost** (`≈$1.284`) is the estimated USD total for all children on this
 branch across requests, separate from Pi’s parent cost. It updates after
 worker turns and includes recorded usage from retries, failures and
