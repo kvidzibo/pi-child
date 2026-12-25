@@ -335,6 +335,7 @@ test("automatic parent activation across sessions, background delegation, worker
   function assertLimits(request: any, concurrency: number, launches: number, timeoutMinutes: number) {
     const tool = request.tools.find((t: any) => t.function.name === "pi_child");
     assert.ok(tool, "the parent must expose pi_child");
+    assert.match(tool.function.parameters.properties.inspect.description, /codemode.*MCP/);
     assert.ok(request.tools.some((t: any) => t.function.name === "pi_child_wait"), "the parent must expose pi_child_wait");
     assert.ok(tool.function.description.includes(
       `Limits: ${concurrency} concurrent, ${launches} attempts/request, ${timeoutMinutes} min/child.`,

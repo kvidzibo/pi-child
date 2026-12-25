@@ -9,7 +9,7 @@ import { footer } from "./src/status.ts";
 const parameters = Type.Object({
   task: Type.String({ minLength: 1, description: "Task, constraints and expected result." }),
   cwd: Type.Optional(Type.String({ minLength: 1, description: "Absolute or relative to parent cwd." })),
-  inspect: Type.Optional(Type.Boolean({ description: "Investigate only. Omits edit/write/codemode, not Bash." })),
+  inspect: Type.Optional(Type.Boolean({ description: "Investigate only. Omits edit/write/codemode; may lose MCP access. Bash can still write." })),
 }, { additionalProperties: false });
 
 type Answer = Awaited<ReturnType<typeof runChild>>;

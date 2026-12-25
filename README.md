@@ -66,9 +66,10 @@ settings** to replace the file or Esc to leave it untouched.
 - `pi_child({ task, cwd?, inspect? })` returns a task ID as soon as the child is accepted,
   even if it is queued. **Since 0.9, this is not the child's answer.**
 - Use `inspect: true` for investigations. It asks the child not to change files
-  and excludes `edit`, `write` and `codemode` from its startup tools. Other
-  configured tools remain available. **Not read-only:** Bash and extensions
-  can still change files. Omit `inspect` for implementation tasks.
+  and excludes `edit`, `write` and `codemode` from its startup tools. **Not
+  read-only:** Bash and extensions can still change files. Omit `inspect`
+  for implementation or when you need Codemode-only tools. This includes
+  default-exposure MCP tools unless another route such as `tool_search` is active.
 - At each turn boundary, Pi delivers completed answers and failures to the
   parent as `pi-child` messages, identified by task ID.
 - `pi_child_wait({})` returns outstanding results directly. An activity notice
