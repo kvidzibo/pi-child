@@ -266,6 +266,8 @@ test("the first enabled row pins either empty running slots or the shared indica
   assert.equal(status(), idle);
   bar.setBar([running, indicator]);
   assert.equal(status(), idle);
+  bar.setBar([{ id: "warnings", format: "short" }, running, indicator]);
+  assert.equal(status(), idle);
   bar.setBar([{ id: "total", format: "short" }, running]);
   assert.equal(status(), undefined);
   bar.setBar([{ id: "cost", format: "off" }, indicator, running]);
