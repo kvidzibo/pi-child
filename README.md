@@ -286,6 +286,8 @@ steers or follow-ups. New inputs can reset the budget again once all outstanding
 submissions have been delivered. A handled or withdrawn input can leave the
 group ambiguous until the run settles. Messages still queued after an abort,
 or still being processed by an extension, can carry over to the next run.
+A delayed automated prompt also shares the current budget if it starts while
+Pi is idle.
 
 Jobs queue in arrival order. The timeout (`timeoutMinutes` in `pi-child.json`) starts when
 execution begins, not while queued. It defaults to 10 minutes. Enter a whole
@@ -389,6 +391,10 @@ bundled rules. Missing rules and older presets keep the built-in guidance.
 consumers together. Old role assignments are ignored. Before launching any
 children, manually reselect your saved local preset in **/pi-child → Pi Context**.
 Until you do, an unset `contextPreset` behaves exactly like **Default**.
+
+If Pi Context takes more than half a second to list presets, `/pi-child`
+opens without the list. Editing other settings keeps your saved preset.
+Reopen the menu to retry discovery.
 
 Each child resolves its preset when it leaves the queue. A saved name other
 than **Default** requires Pi Context 0.36.0+ and a matching preset; otherwise

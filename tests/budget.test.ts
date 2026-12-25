@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { AgentSession, createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
 import { Manager } from "../src/manager.ts";
 
@@ -72,7 +72,13 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   await resourceLoader.reload();
   const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
     sessionManager: SessionManager.inMemory(dir), noTools: "builtin" });
-  t.after(() => session.dispose());
+  const { prompt, steer, followUp } = AgentSession.prototype;
+  t.after(() => {
+    session.dispose();
+    assert.equal(AgentSession.prototype.prompt, prompt);
+    assert.equal(AgentSession.prototype.steer, steer);
+    assert.equal(AgentSession.prototype.followUp, followUp);
+  });
   const errors: string[] = [];
   await session.bindExtensions({ onError: error => errors.push(error.error) });
   assert.ok(session.getActiveToolNames().includes("pi_child"));
@@ -212,7 +218,8 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   });
   assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
 
-  async function checkBudget(name: string, prepare: () => Promise<void>, expected: [string, number][]) {
+  async function checkBudget(name: string, prepare: () => Promise<void>, expected: [string, number][],
+    afterSettlement?: () => Promise<void>) {
     await t.test(name, async t => {
       const before = session.sessionManager.getBranch().length;
       const accepted: string[] = [];
@@ -231,6 +238,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         }
       }));
       await run(prepare, expected[0][0]);
+      await afterSettlement?.();
       assert.deepEqual(accepted, expected.filter(([, count], i) => count > (expected[i - 1]?.[1] ?? 0)).map(([text]) => text));
       assert.deepEqual(deliveries, expected);
       const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
@@ -337,18 +345,40 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     await session.followUp("R");
   }, [["start", 1], ["Q", 2], ["R", 3]]);
 
+  for (const boundary of ["settlement", "empty abort", "overtaking user"]) {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    let held: Promise<unknown>;
+    await run(async () => {
+      held = session.followUp("delayed alias", undefined, { source: "extension" });
+      await rewriting.promise;
+      if (boundary === "overtaking user") assert.equal(await session.followUp("D"), "queued");
+      abortNext = boundary === "empty abort";
+    });
+    assert.equal(session.pendingMessageCount, 0);
+    if (boundary === "overtaking user") sharesBudget("D");
+    await checkBudget(`a hook still rewriting after ${boundary} can queue in the next run`, async () => {
+      assert.equal(await session.followUp("X"), "handled");
+      delayed.resolve();
+      assert.equal(await held, "queued");
+    }, [["start", 1], ["X", 1]]);
+  }
+
   delayed = Promise.withResolvers<void>();
   rewriting = Promise.withResolvers<void>();
-  let held: Promise<unknown>;
-  await run(async () => {
-    held = session.followUp("delayed alias", undefined, { source: "extension" });
+  let heldPrompt: Promise<void>;
+  await checkBudget("a delayed extension prompt starts idle after a handled user prompt", async () => {
+    heldPrompt = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
     await rewriting.promise;
-  });
-  await checkBudget("a hook still rewriting at settlement can queue in the next run", async () => {
-    assert.equal(await session.followUp("X"), "handled");
+  }, [["start", 1], ["X", 1]], async () => {
+    await session.prompt("X");
+    assert.equal(session.isIdle, true);
     delayed.resolve();
-    assert.equal(await held, "queued");
-  }, [["start", 1], ["X", 1]]);
+    await heldPrompt;
+  });
+  await checkBudget("a later genuine prompt and follow-up still reset independently", async () => {
+    assert.equal(await session.followUp("genuine"), "queued");
+  }, [["start", 1], ["genuine", 2]]);
 
   for (const custom of [false, true]) {
     delayed = Promise.withResolvers<void>();

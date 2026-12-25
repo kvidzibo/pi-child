@@ -5,6 +5,7 @@ import { configured, defaults, loadSettings, menu, type Settings } from "./src/c
 import { Manager, tierLabel, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
+import { automation, observeSubmissions } from "./src/submissions.ts";
 
 const parameters = Type.Object({
   task: Type.String({ minLength: 1, description: "Task, limits, deliverable." }),
@@ -43,6 +44,7 @@ export default function piChild(pi: ExtensionAPI) {
     lane: "steer" | "followUp" | "unknown";
     head?: "alone" | "confirmed";
   };
+  const inFlight = new Map<object, QueuedInput>();
   const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
   let uncertain = 0;
@@ -124,6 +126,7 @@ export default function piChild(pi: ExtensionAPI) {
     unsubscribe = undefined;
     const stopped = manager?.cancel("Pi Child disabled.");
     manager = undefined;
+    inFlight.clear();
     clearInputTracking();
     status?.clear();
     status = undefined;
@@ -195,7 +198,8 @@ export default function piChild(pi: ExtensionAPI) {
     }
     manager = new Manager<Answer>(settings, () => status?.paint());
     restoreStats(ctx);
-    unsubscribe = pi.on("turn_end", async (event, ctx) => {
+    const unobserve = observeSubmissions(ctx);
+    const offTurn = pi.on("turn_end", async (event, ctx) => {
       // The agent queue can still contain an input whose text Pi removed
       // from its display queue when delivering an identical initial prompt.
       queuedAtAbort = event.outcome === "aborted" && event.context.pendingMessages.some(message => message.role === "user");
@@ -212,6 +216,7 @@ export default function piChild(pi: ExtensionAPI) {
         continue: !ctx.signal?.aborted,
       };
     });
+    unsubscribe = () => { unobserve(); offTurn(); };
     if (ctx.mode === "tui") status = footer(ctx.ui, manager, settings.bottomBar, settings.view);
   }
 
@@ -236,10 +241,18 @@ export default function piChild(pi: ExtensionAPI) {
   });
   pi.on("input", (event, ctx) => {
     if (!manager) return;
+    const input: QueuedInput = {
+      text: event.text, user: event.source !== "extension", lane: event.streamingBehavior ?? "unknown",
+    };
+    const submission = !input.user && automation();
+    if (submission) {
+      inFlight.set(submission, input);
+      submission.finished = () => inFlight.delete(submission);
+    }
     if (!event.streamingBehavior) {
       // Pi checks streaming again after async input hooks. An overlapping
       // idle prompt may queue without a second input event or a known lane.
-      idleInputs.push({ text: event.text, user: event.source !== "extension", lane: "unknown" });
+      idleInputs.push(input);
       return;
     }
     const pending = ctx.hasPendingMessages();
@@ -257,16 +270,25 @@ export default function piChild(pi: ExtensionAPI) {
     } else if (pending && queuedInputs.length === 1 && first.head === "alone") {
       first.head = "confirmed";
     }
-    queuedInputs.push({
-      text: event.text, user: event.source !== "extension", lane: event.streamingBehavior,
-      head: !pending && !queuedInputs.length ? "alone" : undefined,
-    });
+    if (!pending && !queuedInputs.length) input.head = "alone";
+    queuedInputs.push(input);
   });
   pi.on("before_agent_start", event => {
     // Only an accepted user run consumes an idle input. A custom trigger
     // consumes none. If sources overlap, any automation may still queue.
     initialTurn = event.messageType === "user" ? "preparing" : undefined;
-    if (initialTurn && idleInputs.length) {
+    const submission = initialTurn && automation();
+    if (submission) {
+      // A prompt can start idle instead of queuing, even if it saw a
+      // streaming lane before its rewrite. Consume only its own marker.
+      const input = inFlight.get(submission);
+      inFlight.delete(submission);
+      if (input) {
+        const inputs = idleInputs.includes(input) ? idleInputs : queuedInputs;
+        const index = inputs.indexOf(input);
+        if (index >= 0) inputs.splice(index, 1);
+      }
+    } else if (initialTurn && idleInputs.length) {
       if (idleInputs.every(item => item.user)) manager?.newRequest();
       // With mixed sources, keep the extension marker as a possible
       // queued input. Otherwise consume the most recent submission.
@@ -324,13 +346,12 @@ export default function piChild(pi: ExtensionAPI) {
     }
   });
   async function settle(aborted: boolean, ctx: ExtensionContext) {
-    // RPC abort can leave Pi's queue intact; Escape clears it first. On
-    // normal completion an unobserved extension input may still be in a
-    // hook and queue after settlement. Carry that uncertainty forward.
+    // RPC abort can leave Pi's queue intact; Escape clears it first.
+    // An empty queue says nothing about submissions still inside a hook,
+    // even if other deliveries already consumed their ambiguous group.
     const pending = queuedAtAbort || ctx.hasPendingMessages();
-    const inFlight = !pending && !aborted ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
     clearInputTracking(pending);
-    queuedInputs.push(...inFlight);
+    if (!pending) queuedInputs.push(...inFlight.values());
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;

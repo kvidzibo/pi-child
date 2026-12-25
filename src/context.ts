@@ -15,8 +15,18 @@ function request<T>(events: Events, channel: string, data: object) {
   return replies.at(0);
 }
 
-export function presets(events: Events) {
-  return request<string[]>(events, "pi-context:presets-v1", {});
+export async function presets(events: Events, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const pending = request<string[]>(events, "pi-context:presets-v1", {});
+  if (!pending) return;
+  // Discovery is optional. A stalled responder must not lock out settings or repair.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new Error("Preset discovery timed out.")), 500);
+  try {
+    return await untilAborted(pending, signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface Plan {
