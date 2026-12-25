@@ -48,6 +48,10 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
         if (event.source === "extension" && event.text === "alias for duplicate") {
           return { action: "transform", text: "duplicate" };
         }
+        if (event.text === "delayed handled") {
+          rewriting.resolve();
+          return delayed.promise.then(() => ({ action: "handled" as const }));
+        }
         if (event.text === "delayed alias") {
           rewriting.resolve();
           return delayed.promise.then(() => ({ action: "transform" as const, text: "X" }));
@@ -72,16 +76,36 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   await resourceLoader.reload();
   const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
     sessionManager: SessionManager.inMemory(dir), noTools: "builtin" });
-  const { prompt, steer, followUp } = AgentSession.prototype;
-  t.after(() => {
-    session.dispose();
-    assert.equal(AgentSession.prototype.prompt, prompt);
-    assert.equal(AgentSession.prototype.steer, steer);
-    assert.equal(AgentSession.prototype.followUp, followUp);
-  });
+  t.after(() => session.dispose());
   const errors: string[] = [];
-  await session.bindExtensions({ onError: error => errors.push(error.error) });
+  const bind = () => session.bindExtensions({ onError: error => errors.push(error.error) });
+  const methods = () => {
+    const { prompt, steer, followUp, getActiveToolNames } = AgentSession.prototype;
+    return { prompt, steer, followUp, getActiveToolNames };
+  };
+  const original = methods();
+  await bind();
   assert.ok(session.getActiveToolNames().includes("pi_child"));
+  await t.test("rebinding and disposing a second view of the same transcript leave this session intact", async () => {
+    const observed = session.prompt;
+    await bind();
+    assert.equal(session.prompt, observed);
+    const otherLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [piChild] });
+    await otherLoader.reload();
+    const { session: other } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: otherLoader,
+      settingsManager, sessionManager: SessionManager.inMemory(dir, undefined, [session.sessionManager.getHeader()!]),
+      noTools: "builtin" });
+    try {
+      await other.bindExtensions({});
+      assert.equal(other.sessionId, session.sessionId);
+      assert.ok(other.getActiveToolNames().includes("pi_child"));
+      assert.deepEqual(methods(), original);
+    } finally {
+      other.dispose();
+    }
+    assert.equal(session.prompt, observed);
+    assert.deepEqual(methods(), original);
+  });
   let abortNext = false;
   session.agent.streamFunction = model => {
     const stream = createAssistantMessageEventStream();
@@ -345,6 +369,25 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     await session.followUp("R");
   }, [["start", 1], ["Q", 2], ["R", 3]]);
 
+  for (const outcome of ["handled", "rejected"]) {
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    let held: Promise<unknown>;
+    await run(async () => {
+      held = outcome === "handled"
+        ? session.followUp("delayed handled", undefined, { source: "extension" })
+        : session.prompt("delayed alias", { source: "extension" });
+      await rewriting.promise;
+      abortNext = true;
+    });
+    await checkBudget(`a carried input that is ${outcome} cannot suppress a genuine follow-up`, async () => {
+      delayed.resolve();
+      if (outcome === "handled") assert.equal(await held, "handled");
+      else await assert.rejects(held, /already processing/);
+      assert.equal(await session.followUp("Y"), "queued");
+    }, [["start", 1], ["Y", 2]]);
+  }
+
   for (const boundary of ["settlement", "empty abort", "overtaking user"]) {
     delayed = Promise.withResolvers<void>();
     rewriting = Promise.withResolvers<void>();
@@ -367,6 +410,21 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   delayed = Promise.withResolvers<void>();
   rewriting = Promise.withResolvers<void>();
   let heldPrompt: Promise<void>;
+  const dispositions: string[] = [];
+  await run(async () => {
+    heldPrompt = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp",
+      preflightResult: result => dispositions.push(result) });
+    await rewriting.promise;
+  });
+  await checkBudget("a carried extension prompt can queue and reports its disposition once", async () => {
+    assert.equal(await session.followUp("X"), "handled");
+    delayed.resolve();
+    await heldPrompt;
+    assert.deepEqual(dispositions, ["queued"]);
+  }, [["start", 1], ["X", 1]]);
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
   await checkBudget("a delayed extension prompt starts idle after a handled user prompt", async () => {
     heldPrompt = session.prompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
     await rewriting.promise;
