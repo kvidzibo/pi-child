@@ -33,6 +33,18 @@ test("named presets require a matching launch plan", async () => {
   await assert.rejects(launch(preset, undefined), /Cannot load Pi Context preset "Local · Worker"/);
 });
 
+test("an unresolved named launch cannot fall back to Default on cancellation", async () => {
+  const controller = new AbortController();
+  const pending = launchPlan({
+    emit(channel, payload) {
+      assert.equal(channel, "pi-context:launch-v2");
+      (payload as { reply(value: Promise<never>): void }).reply(new Promise(() => {}));
+    },
+  }, model, cwd, controller.signal, "Worker");
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
 test("failed, incomplete and duplicate replies block even Default", async () => {
   await assert.rejects(launch(undefined, Promise.reject(new Error("lookup failed"))), /lookup failed/);
   await assert.rejects(launch(undefined, {}), /fingerprint/);

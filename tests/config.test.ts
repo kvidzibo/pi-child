@@ -357,6 +357,63 @@ test("Pi Context saves explicit choices locally and prevents overlapping menus",
   assert.deepEqual(messages, Array(3).fill("Pi Child settings are already open."));
 });
 
+test("stalled Pi Context discovery allows shutdown, reopening, repair and unrelated edits", { timeout: 5000 }, async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const original = JSON.stringify({ contextPreset: "Worker", launchArgsCommand: ["old"] });
+  await writeFile(file, original);
+  const requested = Promise.withResolvers<void>();
+  const choices: string[] = [];
+  const messages: string[] = [];
+  let opens = 0;
+  const ctx = { hasUI: true, ui: {
+    notify(message: string) { messages.push(message); },
+    input: () => "7",
+    select(title: string, items: string[]) {
+      assert.equal(title, "Pi Child");
+      opens++;
+      assert.ok(items.some(item => item.startsWith("Pi Context") && item.endsWith("Worker")));
+      const choice = choices.shift();
+      if (!choice) return;
+      const row = items.find(item => item.startsWith(choice));
+      assert.ok(row);
+      return row;
+    },
+  } } as unknown as ExtensionCommandContext;
+  let open!: () => Promise<void>;
+  let shutdown!: () => Promise<void>;
+  piChild({
+    on(name: string, handler: () => Promise<void>) {
+      if (name === "session_shutdown") shutdown = handler;
+    },
+    registerCommand(_name: string, command: { handler: Function }) {
+      open = () => command.handler("", ctx);
+    },
+    events: { emit(channel: string, { reply }: { reply(value: Promise<string[]>): void }) {
+      assert.equal(channel, "pi-context:presets-v1");
+      reply(new Promise(() => {}));
+      requested.resolve();
+    } },
+  } as unknown as ExtensionAPI);
+  const pending = open();
+  await requested.promise;
+  await shutdown();
+  await Promise.race([pending, new Promise<void>((_, reject) => {
+    setImmediate(() => reject(new Error("Shutdown must not wait for the discovery deadline.")));
+  })]);
+  assert.equal(opens, 0);
+  assert.ok(!messages.some(message => message.startsWith("Pi Context:")));
+  assert.equal(await readFile(file, "utf8"), original);
+
+  choices.push("Save repaired", "Max launches");
+  await open();
+  assert.equal(opens, 3);
+  assert.ok(messages.some(message => /Pi Context: .*timed out/i.test(message)));
+  const saved = await loadSettings();
+  assert.equal(saved.launches, 7);
+  assert.equal(saved.contextPreset, "Worker");
+});
+
 test("a failed Pi Context lookup reports the error without writing settings", async () => {
   const messages: string[] = [];
   const ctx = { ui: {

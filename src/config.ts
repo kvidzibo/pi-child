@@ -244,8 +244,9 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
   type Row = SettingRow & { field: Field };
   let names: string[] | undefined;
   try {
-    names = await presets(events);
+    names = await presets(events, signal);
   } catch (error) {
+    if (signal.aborted) return;
     ui.notify("Pi Context: " + (error as Error).message, "error");
   }
   while (!signal.aborted) {
@@ -294,7 +295,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     if (ctx.mode === "tui") index = await selectSetting(ui, rows, !!base.repair, signal);
     else {
       const choices = rows.map(row => row.field === "repair" ? row.label : row.label.padEnd(27) + row.value);
-      const choice = await ui.select("Pi Child", choices);
+      const choice = await ui.select("Pi Child", choices, { signal });
       if (choice) index = choices.indexOf(choice);
     }
     if (signal.aborted || index === undefined || !rows[index]) return;

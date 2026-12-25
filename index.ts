@@ -5,6 +5,7 @@ import { configured, defaults, loadSettings, menu, type Settings } from "./src/c
 import { Manager, tierLabel, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
+import { activeTools, observeSubmissions } from "./src/submissions.ts";
 
 const parameters = Type.Object({
   task: Type.String({ minLength: 1, description: "Task, limits, deliverable." }),
@@ -42,17 +43,39 @@ export default function piChild(pi: ExtensionAPI) {
     user: boolean;
     lane: "steer" | "followUp" | "unknown";
     head?: "alone" | "confirmed";
+    carried?: boolean;
   };
+  let submissions: ReturnType<typeof observeSubmissions>;
+  const inFlight = new Set<QueuedInput>();
   const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
-  let uncertain = 0;
+  let uncertain: { remaining: number; members: WeakSet<QueuedInput> } | undefined;
   let queuedAtAbort = false;
+
+  function track(input: QueuedInput) {
+    if (!uncertain) queuedInputs.push(input);
+    else {
+      uncertain.members.add(input);
+      uncertain.remaining++;
+    }
+  }
+
+  function forget(input: QueuedInput) {
+    const inputs = idleInputs.includes(input) ? idleInputs : queuedInputs;
+    const index = inputs.indexOf(input);
+    if (index >= 0) inputs.splice(index, 1);
+    // Only retire a share of the group that actually counted this input.
+    else if (uncertain?.members.delete(input) && --uncertain.remaining === 0) uncertain = undefined;
+  }
 
   function clearInputTracking(keepQueue = false) {
     idleInputs.length = 0;
     initialTurn = undefined;
     queuedAtAbort = false;
-    if (!keepQueue) queuedInputs.length = uncertain = 0;
+    if (!keepQueue) {
+      queuedInputs.length = 0;
+      uncertain = undefined;
+    }
   }
 
   const tool: ToolDefinition<typeof parameters> = {
@@ -122,8 +145,11 @@ export default function piChild(pi: ExtensionAPI) {
   async function stop() {
     unsubscribe?.();
     unsubscribe = undefined;
+    submissions?.stop();
+    submissions = undefined;
     const stopped = manager?.cancel("Pi Child disabled.");
     manager = undefined;
+    inFlight.clear();
     clearInputTracking();
     status?.clear();
     status = undefined;
@@ -187,7 +213,7 @@ export default function piChild(pi: ExtensionAPI) {
   function start(ctx: ExtensionContext) {
     pi.registerTool(tool);
     pi.registerTool(wait);
-    const active = pi.getActiveTools();
+    const { active, session } = activeTools(pi, ctx);
     const missing = [tool.name, wait.name].find(name => !active.includes(name));
     if (missing) {
       hideTools();
@@ -195,6 +221,7 @@ export default function piChild(pi: ExtensionAPI) {
     }
     manager = new Manager<Answer>(settings, () => status?.paint());
     restoreStats(ctx);
+    if (session) submissions = observeSubmissions(session);
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
       // The agent queue can still contain an input whose text Pi removed
       // from its display queue when delivering an identical initial prompt.
@@ -212,7 +239,11 @@ export default function piChild(pi: ExtensionAPI) {
         continue: !ctx.signal?.aborted,
       };
     });
-    if (ctx.mode === "tui") status = footer(ctx.ui, manager, settings.bottomBar, settings.view);
+  }
+
+  function bindStatus(ctx: ExtensionContext) {
+    status?.clear();
+    status = manager && ctx.mode === "tui" ? footer(ctx.ui, manager, settings.bottomBar, settings.view) : undefined;
   }
 
   function ready(ctx: ExtensionContext) {
@@ -221,9 +252,15 @@ export default function piChild(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     try {
-      settings = await loadSettings();
-      if (!ready(ctx)) throw new Error("Select an available model and thinking level in /pi-child.");
-      start(ctx);
+      const loaded = manager ? settings : await loadSettings();
+      // Concurrent binds can both reach the await. Only the first installs
+      // tools and observers, but every bind can replace the UI.
+      if (!manager) {
+        settings = loaded;
+        if (!ready(ctx)) throw new Error("Select an available model and thinking level in /pi-child.");
+        start(ctx);
+      }
+      bindStatus(ctx);
     } catch (error) {
       warnUnavailable(ctx, (error as Error).message);
     }
@@ -236,19 +273,31 @@ export default function piChild(pi: ExtensionAPI) {
   });
   pi.on("input", (event, ctx) => {
     if (!manager) return;
+    const input: QueuedInput = {
+      text: event.text, user: event.source !== "extension", lane: event.streamingBehavior ?? "unknown",
+    };
+    if (!input.user) {
+      const submission = submissions?.current();
+      if (submission) {
+        inFlight.add(input);
+        submission.finished = queued => {
+          if (inFlight.delete(input) && !queued && (input.carried || idleInputs.includes(input))) forget(input);
+        };
+        submission.queued = () => {
+          if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
+        };
+      }
+    }
     if (!event.streamingBehavior) {
       // Pi checks streaming again after async input hooks. An overlapping
       // idle prompt may queue without a second input event or a known lane.
-      idleInputs.push({ text: event.text, user: event.source !== "extension", lane: "unknown" });
+      idleInputs.push(input);
       return;
     }
     const pending = ctx.hasPendingMessages();
     // An earlier run may have left an unknown number of messages queued.
-    if (pending && !queuedInputs.length && !uncertain) uncertain = Infinity;
-    if (uncertain) {
-      uncertain++;
-      return;
-    }
+    if (pending && !queuedInputs.length && !uncertain) uncertain = { remaining: Infinity, members: new WeakSet() };
+    if (uncertain) return track(input);
     const first = queuedInputs[0];
     if (!pending && first?.head === "confirmed" && initialTurn === "preparing") {
       // Only before agent_start can we rule out a delivery already in
@@ -257,24 +306,22 @@ export default function piChild(pi: ExtensionAPI) {
     } else if (pending && queuedInputs.length === 1 && first.head === "alone") {
       first.head = "confirmed";
     }
-    queuedInputs.push({
-      text: event.text, user: event.source !== "extension", lane: event.streamingBehavior,
-      head: !pending && !queuedInputs.length ? "alone" : undefined,
-    });
+    if (!pending && !queuedInputs.length) input.head = "alone";
+    queuedInputs.push(input);
   });
   pi.on("before_agent_start", event => {
     // Only an accepted user run consumes an idle input. A custom trigger
     // consumes none. If sources overlap, any automation may still queue.
     initialTurn = event.messageType === "user" ? "preparing" : undefined;
     if (initialTurn && idleInputs.length) {
-      if (idleInputs.every(item => item.user)) manager?.newRequest();
+      const possibleAutomation = submissions ? submissions.automatedStart() : queuedInputs.some(item => !item.user);
+      if (!possibleAutomation && idleInputs.every(item => item.user)) manager?.newRequest();
       // With mixed sources, keep the extension marker as a possible
       // queued input. Otherwise consume the most recent submission.
       const user = idleInputs.findLastIndex(item => item.user);
       idleInputs.splice(user === -1 ? idleInputs.length - 1 : user, 1);
     }
-    if (uncertain) uncertain += idleInputs.length;
-    else queuedInputs.push(...idleInputs);
+    for (const input of idleInputs) track(input);
     idleInputs.length = 0;
   });
   pi.on("message_start", ({ message }, ctx) => {
@@ -287,7 +334,7 @@ export default function piChild(pi: ExtensionAPI) {
       return;
     }
     if (uncertain) {
-      uncertain--;
+      if (--uncertain.remaining === 0) uncertain = undefined;
       return;
     }
     const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane !== "followUp") : queuedInputs;
@@ -305,7 +352,7 @@ export default function piChild(pi: ExtensionAPI) {
         // Never guess which source to retire. Each submission can deliver
         // at most once. Handled or withdrawn inputs can leave us uncertain
         // until settlement, even if the queue temporarily looks empty.
-        uncertain = queuedInputs.length - 1;
+        uncertain = { remaining: queuedInputs.length - 1, members: new WeakSet(queuedInputs) };
         queuedInputs.length = 0;
         return;
       }
@@ -324,13 +371,18 @@ export default function piChild(pi: ExtensionAPI) {
     }
   });
   async function settle(aborted: boolean, ctx: ExtensionContext) {
-    // RPC abort can leave Pi's queue intact; Escape clears it first. On
-    // normal completion an unobserved extension input may still be in a
-    // hook and queue after settlement. Carry that uncertainty forward.
+    // RPC abort can leave Pi's queue intact; Escape clears it first.
+    // An empty queue says nothing about submissions still inside a hook,
+    // even if other deliveries already consumed their ambiguous group.
     const pending = queuedAtAbort || ctx.hasPendingMessages();
-    const inFlight = !pending && !aborted ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
+    const unresolved = !submissions && !pending ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
     clearInputTracking(pending);
-    queuedInputs.push(...inFlight);
+    queuedInputs.push(...unresolved);
+    for (const input of inFlight) {
+      input.carried = true;
+      // An overlapping idle submission may not yet belong to a surviving queue.
+      if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
+    }
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
     const current = manager;
@@ -377,7 +429,10 @@ export default function piChild(pi: ExtensionAPI) {
             next.launches !== settings.launches || next.timeoutMinutes !== settings.timeoutMinutes;
           settings = next;
           if (!manager) {
-            if (ready(ctx)) start(ctx);
+            if (ready(ctx)) {
+              start(ctx);
+              bindStatus(ctx);
+            }
           } else {
             status?.setBar(settings.bottomBar);
             status?.setView(settings.view);
