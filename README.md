@@ -174,11 +174,13 @@ footer keeps the last child’s runtime. The indicator, task ID and timer use th
 theme’s accent while running, then switch to the success or error colour for
 the last child to finish. The **Total** icons stay neutral and count each tier
 separately. `∴` counts children whose tier is unknown on older branches.
-Completed and failed counts accumulate across messages. After a run with
-children settles, Pi Child saves the totals,
-finished prompts, runtimes, costs, token counts and final context readings in the
-parent session, outside the model’s context. `/reload` and `/resume` restore
-the current branch’s statistics and continue task numbering. `/new` starts fresh.
+Completed and failed counts accumulate across messages.
+
+After a run with children settles, Pi Child saves the totals, finished prompts,
+final reports or errors, runtimes, costs, token counts and final context
+readings in the parent session, outside the model’s context. `/reload` and
+`/resume` restore the current branch’s history and continue task numbering.
+`/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time, cost and each count. Select a row with ↑/↓ and use ←/→ to
@@ -200,6 +202,12 @@ Elapsed time appears once the child starts. In narrow terminals, usage moves
 to the next line. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel. Click anywhere
 outside the list (including the status) or press Esc to close it.
+
+Click **[ show output ]** after a finished child’s prompt to read its final
+report or failure message inline. This shows the same length-limited report
+as the parent receives, not the live transcript. You can open several at
+once. **[ hide output ]** closes one; closing the list collapses all outputs.
+Older entries without saved output have no toggle.
 
 Choose **/pi-child → Children list** to customise the list independently of the
 bottom bar, even before launching a child. **F3 → View** in the open list

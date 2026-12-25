@@ -263,7 +263,7 @@ test("automatic parent activation across sessions, background delegation, worker
       delivered.push(messageText(message.content));
       if (message.details?.sessionId) sessions.push(message.details);
     }
-    let tasks: (ChildUsage & { context?: { tokens: number; contextWindow: number } })[] = [];
+    let tasks: (ChildUsage & { output?: string; context?: { tokens: number; contextWindow: number } })[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -418,6 +418,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(transcript, /worker answer/);
   assert.doesNotMatch(transcript, /parent-only-context/);
   assert.equal(firstDelivery, "Standard Child #1 completed:\nworker answer");
+  assert.equal(firstRun.tasks[0].output, "worker answer");
   assert.ok(!JSON.stringify(firstParent.messages).includes(first.sessionId));
   await command("intercepted");
   const beforeAutomation = requests.length;
@@ -467,6 +468,7 @@ test("automatic parent activation across sessions, background delegation, worker
   for (const child of waited.launches) assert.ok(waitText.includes(child), waitText);
   assert.equal([...waitText.matchAll(/worker answer/g)].length, 2);
   assert.deepEqual(autoResults(waitRequest), []);
+  assert.deepEqual(waited.tasks.map(t => t.output), ["worker answer", "worker answer"]);
   const results = waited.sessions;
   const parents = await readdir(root);
   assert.equal(parents.length, 2);
