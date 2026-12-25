@@ -398,14 +398,15 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     }, [["start", 1], ["Y", 2]]);
   }
 
-  for (const outcome of ["handled", "rejected"]) {
+  for (const outcome of ["handled", "rejected", "rejected pre-bound"]) {
     delayed = Promise.withResolvers<void>();
     rewriting = Promise.withResolvers<void>();
     let held: Promise<unknown>;
     await run(async () => {
+      const prompt = outcome === "rejected pre-bound" ? retainedPrompt : session.prompt.bind(session);
       held = outcome === "handled"
         ? session.followUp("delayed handled", undefined, { source: "extension" })
-        : session.prompt("delayed alias", { source: "extension" });
+        : prompt("delayed alias", { source: "extension" });
       await rewriting.promise;
       abortNext = true;
     });
@@ -436,6 +437,49 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     assert.equal(await session.followUp("D"), "queued");
   }, [["start", 1], ["D", 1], ["Y", 2]]);
   afterD();
+
+  await t.test("a surviving automated follow-up cannot suppress a pre-bound user prompt", async () => {
+    await run(async () => {
+      await enqueueAutomation("survivor", "survivor");
+      abortNext = true;
+    });
+    assert.equal(session.pendingMessageCount, 1);
+    deliveries.length = 0;
+    resets.mock.resetCalls();
+    await retainedPrompt("start", { source: "rpc" });
+    sharesBudget("survivor");
+  });
+
+  // The no-lane prompt and the follow-up are both inside input hooks at
+  // abort. Finishing one must not retire the other's share of a mixed group.
+  const releasePrompt = Promise.withResolvers<void>();
+  delayed = releasePrompt;
+  rewriting = Promise.withResolvers<void>();
+  let handledPrompt: Promise<void>;
+  let automatedX: Promise<unknown>;
+  await run(async () => {
+    handledPrompt = session.prompt("delayed handled", { source: "extension" });
+    await rewriting.promise;
+    delayed = Promise.withResolvers<void>();
+    rewriting = Promise.withResolvers<void>();
+    automatedX = session.followUp("delayed alias", undefined, { source: "extension" });
+    await rewriting.promise;
+    assert.equal(await session.followUp("D"), "queued");
+    abortNext = true;
+  });
+  assert.equal(session.pendingMessageCount, 1);
+  const releaseAfterD = automation.on("message_start", async ({ message }) => {
+    if (message.role !== "user" || typeof message.content === "string" ||
+        !message.content.some(part => part.type === "text" && part.text === "D")) return;
+    releasePrompt.resolve();
+    await handledPrompt;
+    assert.equal(await session.followUp("X"), "handled");
+    delayed.resolve();
+    assert.equal(await automatedX, "queued");
+  });
+  await checkBudget("a handled prompt cannot erase another carried rewrite", async () => {},
+    [["start", 1], ["D", 1], ["X", 1]]);
+  releaseAfterD();
 
   for (const boundary of ["settlement", "empty abort", "overtaking user"]) {
     delayed = Promise.withResolvers<void>();

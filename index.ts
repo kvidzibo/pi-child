@@ -49,23 +49,33 @@ export default function piChild(pi: ExtensionAPI) {
   const inFlight = new Map<Submission, QueuedInput>();
   const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
-  let uncertain = 0;
+  let uncertain: { remaining: number; members: WeakSet<QueuedInput> } | undefined;
   let queuedAtAbort = false;
+
+  function track(input: QueuedInput) {
+    if (!uncertain) queuedInputs.push(input);
+    else {
+      uncertain.members.add(input);
+      uncertain.remaining++;
+    }
+  }
 
   function forget(input: QueuedInput) {
     const inputs = idleInputs.includes(input) ? idleInputs : queuedInputs;
     const index = inputs.indexOf(input);
     if (index >= 0) inputs.splice(index, 1);
-    // A mixed delivery replaced these markers by a count. A carried
-    // input that never queued cannot have been that delivery.
-    else if (input.carried && uncertain) uncertain--;
+    // Only retire a share of the group that actually counted this input.
+    else if (uncertain?.members.delete(input) && --uncertain.remaining === 0) uncertain = undefined;
   }
 
   function clearInputTracking(keepQueue = false) {
     idleInputs.length = 0;
     initialTurn = undefined;
     queuedAtAbort = false;
-    if (!keepQueue) queuedInputs.length = uncertain = 0;
+    if (!keepQueue) {
+      queuedInputs.length = 0;
+      uncertain = undefined;
+    }
   }
 
   const tool: ToolDefinition<typeof parameters> = {
@@ -283,11 +293,8 @@ export default function piChild(pi: ExtensionAPI) {
     }
     const pending = ctx.hasPendingMessages();
     // An earlier run may have left an unknown number of messages queued.
-    if (pending && !queuedInputs.length && !uncertain) uncertain = Infinity;
-    if (uncertain) {
-      uncertain++;
-      return;
-    }
+    if (pending && !queuedInputs.length && !uncertain) uncertain = { remaining: Infinity, members: new WeakSet() };
+    if (uncertain) return track(input);
     const first = queuedInputs[0];
     if (!pending && first?.head === "confirmed" && initialTurn === "preparing") {
       // Only before agent_start can we rule out a delivery already in
@@ -311,7 +318,8 @@ export default function piChild(pi: ExtensionAPI) {
       inFlight.delete(submission);
       if (input) forget(input);
     } else if (initialTurn && idleInputs.length) {
-      if (idleInputs.every(item => item.user) && (submission === "user" || !queuedInputs.some(item => !item.user))) {
+      const possibleAutomation = submissions ? submissions.possibleIdleStart() : queuedInputs.some(item => !item.user);
+      if (idleInputs.every(item => item.user) && (submission === "user" || !possibleAutomation)) {
         manager?.newRequest();
       }
       // With mixed sources, keep the extension marker as a possible
@@ -319,8 +327,7 @@ export default function piChild(pi: ExtensionAPI) {
       const user = idleInputs.findLastIndex(item => item.user);
       idleInputs.splice(user === -1 ? idleInputs.length - 1 : user, 1);
     }
-    if (uncertain) uncertain += idleInputs.length;
-    else queuedInputs.push(...idleInputs);
+    for (const input of idleInputs) track(input);
     idleInputs.length = 0;
   });
   pi.on("message_start", ({ message }, ctx) => {
@@ -333,7 +340,7 @@ export default function piChild(pi: ExtensionAPI) {
       return;
     }
     if (uncertain) {
-      uncertain--;
+      if (--uncertain.remaining === 0) uncertain = undefined;
       return;
     }
     const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane !== "followUp") : queuedInputs;
@@ -351,7 +358,7 @@ export default function piChild(pi: ExtensionAPI) {
         // Never guess which source to retire. Each submission can deliver
         // at most once. Handled or withdrawn inputs can leave us uncertain
         // until settlement, even if the queue temporarily looks empty.
-        uncertain = queuedInputs.length - 1;
+        uncertain = { remaining: queuedInputs.length - 1, members: new WeakSet(queuedInputs) };
         queuedInputs.length = 0;
         return;
       }
@@ -376,10 +383,12 @@ export default function piChild(pi: ExtensionAPI) {
     const pending = queuedAtAbort || ctx.hasPendingMessages();
     const unresolved = !submissions && !pending ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
     clearInputTracking(pending);
+    submissions?.settled();
     queuedInputs.push(...unresolved);
     for (const input of inFlight.values()) {
       input.carried = true;
-      if (!pending && !uncertain) queuedInputs.push(input);
+      // An overlapping idle submission may not yet belong to a surviving queue.
+      if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
     }
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.
