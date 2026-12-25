@@ -745,6 +745,29 @@ test("each child shows its own known cost live, after failure and on restore", a
   assert.match(narrow.join(" ").replace(/\s+/g, " "), /≈\$1\.284 partial/);
 });
 
+test("Cost remains reachable by mouse in a short F3 editor", async t => {
+  const { tui, manager, click, input, overview, above, target } = setup(t);
+  manager.submit("Short terminal", undefined, async (_, record) => record(Promise.resolve({ cost: 0.42 })));
+  await manager.collect(true);
+  click("0:00");
+  input(f3);
+  tui.terminal.rows = 36;
+  assert.match(overview().join("\n"), /Cost/);
+  tui.terminal.rows = 30;
+  const lines = overview();
+  assert.doesNotMatch(lines.join("\n"), /Cost/);
+  const y = lines.findIndex(line => line.includes("Prompt"));
+  for (let i = 0; i < 4; i++) {
+    above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 3, y, screenX: 3, screenY: y,
+      width, height: lines.length, shift: false, alt: false, ctrl: false });
+  }
+  assert.match(overview()[2], /≈\$0\.420/);
+  const cost = target("Cost");
+  assert.ok(cost("press"));
+  assert.ok(cost("click"));
+  assert.doesNotMatch(overview()[2], /≈/);
+});
+
 test("F3 previews and saves Cost independently of tokens and the bottom bar", async t => {
   const writes: View[] = [];
   const { manager, tui, click, overview, input, statuses } = setup(t, undefined, defaultView,

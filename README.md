@@ -228,7 +228,8 @@ as you edit.
   controls remain visible.
 
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.
-Scroll the preview with PgUp/PgDn or the wheel. Press R to preview defaults,
+Scroll the preview with PgUp/PgDn or the wheel. On short terminals, use the
+wheel over the settings to reach hidden rows. Press R to preview defaults,
 Enter to save in `pi-child.json`, or Esc to discard changes. In the list,
 use **[ more ]** or **[ less ]** for one shortened prompt, **F4** for all,
 and **F6** to restore the default list. These display settings never change
