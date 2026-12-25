@@ -150,12 +150,17 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         PI_CHILD_PROVIDER: config.requiresProvider ? config.provider : undefined, PI_CHILD_ENDPOINT: endpoint },
     });
     const live: ChildUsage = {};
+    let rejectedBeforeStart = false;
     if (child.pid) attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
     }
     child.on("message", message => {
       if (attemptSignal.aborted) return;
+      if (message === "pi-child-rejected") {
+        rejectedBeforeStart = true;
+        return;
+      }
       if (message === "pi-child-guarded") {
         startupSafe = true;
         return;
@@ -217,6 +222,13 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     // Each scan replaces that attempt's cumulative IPC reading, never adds to it.
     scans.push(lookup.then(async path => {
       accounting.signal.throwIfAborted();
+      // A handled input exits cleanly without an answer or transcript. Neither
+      // missing files nor diagnostic text alone prove that the guard rejected it.
+      if (!path && rejectedBeforeStart && !("error" in outcome) && outcome.code === 0 &&
+          !output.trim() && live.cost === undefined && !live.partial) {
+        live.cost = 0;
+        return;
+      }
       const saved = path && await sessionUsage(path, accounting.signal);
       if (saved) live.tokens = saved.tokens;
       if (saved && saved.cost !== undefined && saved.cost >= (live.cost ?? 0)) {

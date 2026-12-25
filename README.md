@@ -147,9 +147,12 @@ The costs and timings are examples.
 **Cost** (`≈$1.284`) is the estimated USD total for all children on this
 branch across requests, separate from Pi’s parent cost. It updates after
 worker turns and includes recorded usage from retries, failures and
-cancellations. Queued children don’t add cost. Pi uses provider totals when
-available and model rates otherwise. This is not an invoice: subscriptions
-and models configured with zero rates may not reflect actual charges.
+cancellations. Queued children don’t add cost. An attempt the worker rejects
+before the first model request counts as $0 and still shows as failed.
+A missing transcript alone doesn’t establish zero cost. Pi uses provider
+totals when available and model rates otherwise. This is not an invoice:
+subscriptions and models configured with zero rates may not reflect actual
+charges.
 
 The amount stays hidden until a price is available. **partial** marks a
 known subtotal when some prices are missing, including on older sessions.

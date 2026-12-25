@@ -152,31 +152,34 @@ export default function guard(pi: ExtensionAPI) {
   pi.on("session_compact", reportContext);
   pi.on("agent_settled", reportContext);
 
-  pi.on("input", async (_, ctx) => {
+  pi.on("input", async ({ source }, ctx) => {
+    function reject(reason: string) {
+      console.error(reason);
+      // Only the initial print prompt is proof of a pre-request rejection.
+      // A later extension input can be handled after a paid turn.
+      if (!run && source === "interactive" && process.connected) process.send?.("pi-child-rejected", () => {});
+      return { action: "handled" } as const;
+    }
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
     if (expected) {
       const replies: string[] = [];
       pi.events.emit("pi-context:active-v1", { reply(id: string) { replies.push(id); } });
       if (replies.length !== 1 || replies[0] !== expected) {
-        console.error("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
-        return { action: "handled" };
+        return reject("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
       }
     }
     const provider = process.env.PI_CHILD_PROVIDER;
     if (provider && !ctx.modelRegistry.getRegisteredProviderIds().includes(provider)) {
-      console.error("The child must keep the provider extension for " + provider + " enabled.");
-      return { action: "handled" };
+      return reject("The child must keep the provider extension for " + provider + " enabled.");
     }
     // A different cwd may have a different catalogue. Reject fuzzy matches and clamping.
     if (!ctx.model || ctx.model.provider + "/" + ctx.model.id !== process.env.PI_CHILD_MODEL ||
         ctx.thinkingLevel !== process.env.PI_CHILD_THINKING) {
-      console.error("Child could not select the exact configured model and thinking level.");
-      return { action: "handled" };
+      return reject("Child could not select the exact configured model and thinking level.");
     }
     const endpoint = await endpointFingerprint(ctx, ctx.model);
     if (!endpoint || endpoint !== process.env.PI_CHILD_ENDPOINT) {
-      console.error("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
-      return { action: "handled" };
+      return reject("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
     }
   });
 }

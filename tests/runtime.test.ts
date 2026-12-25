@@ -511,6 +511,8 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(failure, /Child returned no answer/);
   assert.doesNotMatch(failure, /No project session found/);
   assert.deepEqual(empty.delivered, [failure]);
+  assert.deepEqual(empty.tasks.map(task => [task.cost, task.partial]), [[undefined, true]],
+    "a clean exit without a transcript or a guard rejection has unknown cost");
 
   await writeFile(settingsFile, JSON.stringify(saved));
   const marker = join(dir, "preset-mode");
@@ -540,6 +542,7 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal(blocked.launches.length, 2, mode);
     assert.equal(workerRequests(), after, mode);
     assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
+    assert.deepEqual(blocked.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]], mode);
   }
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
@@ -948,6 +951,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   }
   wrapUp.abort();
   await assert.rejects(run(true), /must keep the provider extension/);
+  assert.deepEqual(await finalUsage, { tokens: undefined, cost: 0 });
   assert.equal(requests.length, 0);
   assert.equal((await run()).text, "worker answer");
   assert.equal(requests.length, 1);
@@ -978,6 +982,38 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   assert.equal(calls, 3);
   assert.deepEqual(liveCosts, []);
   assert.deepEqual(await finalUsage, { tokens: 9412, cost: toolCost + answerCost });
+});
+
+test("a preset rejection on retry preserves both priced and unknown first attempts", { timeout: 15000 }, async t => {
+  const { agent, work, requests, ctx, config } = await directWorker(t);
+  await writeFile(join(agent, "extensions", "retry.ts"), `
+    import { existsSync, writeFileSync } from "node:fs";
+    export default function(pi) {
+      const preset = process.env.PI_CONTEXT_PRESET;
+      if (existsSync(preset)) return; // No matching preset on retry.
+      pi.events.on("pi-context:active-v1", ({ reply }) => reply("verified"));
+      // Trigger the watchdog retry either after a priced turn or before any transcript exists.
+      pi.on(preset === "priced" ? "agent_settled" : "before_agent_start", () => {
+        writeFileSync(preset, "expired");
+        process.send({ type: "pi-child-activity", event: { type: "expired" } });
+        return new Promise(resolve => setTimeout(resolve, 10000));
+      });
+    }
+  `);
+  const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
+  for (const contextPreset of ["priced", "unknown"]) {
+    manager.submit(contextPreset, t.signal, (...args) => runChild({ emit(_event, data) {
+      (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified" });
+    } }, ctx, { ...config, contextPreset }, "check", work, ...args));
+    await manager.collect(true);
+  }
+  const saved = await manager.snapshot();
+  assert.equal(requests.length, 1);
+  assert.equal(saved.failed, 2);
+  for (const task of saved.tasks) assert.match(task.output!, /Child preset changed/);
+  assert.deepEqual(saved.tasks.map(task => [task.tokens, task.cost, task.partial]), [
+    [5206, answerCost, undefined], [undefined, 0, true],
+  ]);
 });
 
 for (const recover of [true, false]) {
