@@ -5,7 +5,7 @@ The parent can keep working while children read files, make changes or run
 tests. Results come back automatically within the same request. Children
 don't receive the parent conversation.
 
-Use **pi-child** for parallel work that must finish before the parent settles.
+Use **pi-child** to parallelize work or keep verbose check output out of the parent’s context.
 For named roles and independent jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
 
 ## Install
@@ -25,24 +25,42 @@ Choosing a child model? [Compare pass rates, costs and estimated times by thinki
 on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 1. Open `/pi-child`. In the terminal, use ↑/↓ to see what each setting does and
-   Enter to open it. Choose **Model** and a supported **Thinking** level.
+   Enter to open it. Choose **Model (Standard)** and a supported **Thinking** level.
+   To make a cheaper worker the default, set **Light model** and confirm its thinking level.
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
 3. With [Pi Context](#pi-context), save a local copy of **Bundled · Worker** in
    **/pi-context → Presets**. Select the copy under **/pi-child → Pi Context**.
+   For Light, save a separate copy of **Bundled · Light Worker** (Pi Context 0.39.0+)
+   and choose it under **Light Pi Context**.
 4. Close the menu and ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
 > summarize any failures. Do not edit files.
 
-Pi Child asks Pi to work directly by default. Pi can still delegate without
-an explicit request when the benefits of parallel work clearly outweigh the
-cost of briefing a child and verifying its results.
+### Choosing a tier
+
+- **Light** is the default once configured. The parent is asked to offload tests,
+  builds and factual searches when they save time or keep large logs out of the
+  conversation. Short, quiet commands are usually faster to run directly.
+  Light starts with `--tools read,bash` and is instructed to report evidence
+  and blockers, not edit source or fix failures. Use Standard for Codemode or MCP.
+- **Standard** keeps the usual tools for implementation, debugging and review.
+  Without Light, Standard remains the default and the parent is asked to
+  delegate only when parallelism clearly saves time.
+
+Both tiers share the queue, limits and usage totals. A missing model or preset
+does not trigger a fallback to the other tier. **Remove Light** clears the
+Light settings after confirmation. Accepted tasks retain their original tier.
+
+Pi Child asks the parent to explicitly report when Light didn't deliver a usable
+result and how it recovered or what remains blocked, even if a retry succeeds.
+A failing test with a useful failure report is **successful delivery**.
 
 **Children run with your permissions, not in a sandbox.** Only delegate trusted
 work. Child transcripts are saved separately, even when using `--no-session`.
 
-In the terminal, **Model** uses Pi's `/model` picker. Type to search and press
+In the terminal, both model settings use Pi's `/model` picker. Type to search and press
 Tab to switch between scoped and all models when a scope is configured.
 Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
 without changing the parent or Pi's default. RPC uses a plain selection list.
@@ -63,10 +81,13 @@ settings** to replace the file or Esc to leave it untouched.
 
 ## Background work
 
-- `pi_child({ task, cwd? })` returns a task ID as soon as the child is accepted,
+- `pi_child({ task, cwd?, tier? })` returns a task ID and tier as soon as the child is accepted,
   even if it is queued. **Since 0.9, this is not the child's answer.**
+- Omit `tier` for the configured default. Use `tier: "standard"` to request the
+  full worker or `tier: "light"` to require Light. For example:
+  `pi_child({ task: "Debug the flaky test", tier: "standard" })`.
 - At each turn boundary, Pi delivers completed answers and failures to the
-  parent as `pi-child` messages, identified by task ID.
+  parent as `pi-child` messages, identified by tier and task ID.
 - `pi_child_wait({})` returns outstanding results directly. An activity notice
   can wake a wait early, along with any finished siblings. Wait again before
   relying on unfinished work. Already delivered messages aren't repeated.
@@ -287,6 +308,9 @@ and never change the independent child timeout.
 local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact name as
 `contextPreset` in `pi-child.json`. Choose **Default** to follow the child
 model's assignment, or use normal discovery if there is none.
+**Light Pi Context** is independent: the Light model, thinking level and
+optional preset are stored together in `light` as `model`, `thinking` and
+`contextPreset`. Light does not inherit Standard’s preset.
 
 **Breaking change:** Update Pi Context to 0.36.0 or later and update all its
 consumers together. Old role assignments are ignored. Before launching any

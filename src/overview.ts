@@ -4,7 +4,7 @@ import {
   Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, stripTerminalSequences, truncateToWidth,
   visibleWidth, wrapTextWithAnsi, type Component,
 } from "@earendil-works/pi-tui";
-import type { Manager } from "./manager.ts";
+import { tierLabel, type Manager } from "./manager.ts";
 import { defaultView, type View } from "./view.ts";
 import { ViewEditor } from "./view-editor.ts";
 
@@ -493,7 +493,7 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
       task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
     const { activity, context } = task;
-    const stats: string[] = [];
+    const stats: string[] = task.tier ? [muted(tierLabel[task.tier])] : [];
     if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
       ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
     if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));

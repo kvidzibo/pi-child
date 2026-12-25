@@ -11,18 +11,22 @@ import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
 import { cleanPrompt, duration, editView } from "./overview.ts";
 import { selectSetting, type SettingRow } from "./settings-menu.ts";
-import type { Manager } from "./manager.ts";
+import { tierLabel, type Tier, type Manager } from "./manager.ts";
 import { defaultStalls, editStalls, readStalls, type StallSettings } from "./stall-settings.ts";
 import type { Activity } from "./stalls.ts";
 import { presets, type Events } from "./context.ts";
 
-export interface Settings {
+interface Profile {
+  model: string;
+  thinking: string;
+  contextPreset?: string;
+}
+
+export interface Settings extends Partial<Profile> {
+  light?: Profile;
   bottomBar?: BarItem[];
   view?: View;
   stalls?: StallSettings;
-  contextPreset?: string;
-  model?: string;
-  thinking?: string;
   concurrency: number;
   launches: number;
   timeoutMinutes: number;
@@ -45,6 +49,10 @@ async function readSource(file: string) {
   }
 }
 
+function validName(name: unknown): name is string {
+  return typeof name === "string" && !!name.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(name);
+}
+
 function parseSettings(source: string | undefined) {
   let raw: Record<string, unknown> | undefined;
   try {
@@ -58,9 +66,12 @@ function parseSettings(source: string | undefined) {
   if (raw?.launchArgsCommand !== undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
   }
-  const name = raw?.contextPreset;
-  const contextPreset = typeof name === "string" && name.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(name) ? name : undefined;
+  const contextPreset = validName(raw?.contextPreset) ? raw.contextPreset : undefined;
   if (raw?.contextPreset !== undefined && !contextPreset) repair ??= "Invalid Pi Context preset.";
+  const light = raw?.light as Settings["light"];
+  const validLight = validName(light?.model) && validName(light?.thinking) &&
+    (light.contextPreset === undefined || validName(light.contextPreset));
+  if (light !== undefined && !validLight) repair ??= "Invalid Light child settings.";
   const bottomBar = readBar(raw?.bottomBar);
   const view = readView(raw?.view);
   const stalls = readStalls(raw?.stalls);
@@ -69,6 +80,7 @@ function parseSettings(source: string | undefined) {
     ...(view && { view }),
     ...(stalls && { stalls }),
     contextPreset,
+    light: validLight ? light : undefined,
     model: typeof raw?.model === "string" ? raw.model : undefined,
     thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
     concurrency: validLimit(raw?.concurrency) ? raw.concurrency : defaults.concurrency,
@@ -133,7 +145,7 @@ function childModel(ctx: ExtensionContext, id: string | undefined) {
 
 export type Configured = NonNullable<ReturnType<typeof configured>>;
 
-export function configured(ctx: ExtensionContext, settings: Settings) {
+export function configured(ctx: ExtensionContext, settings: Partial<Profile>) {
   if (!settings.thinking) return;
   const { model, levels } = childModel(ctx, settings.model);
   if (!model || !levels.includes(settings.thinking)) return;
@@ -144,7 +156,7 @@ export function configured(ctx: ExtensionContext, settings: Settings) {
     requiresProvider: ctx.modelRegistry.getRegisteredProviderIds().includes(provider) };
 }
 
-async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
+async function selectModel(ctx: ExtensionContext, saved: string | undefined, light: boolean) {
   const { modelRegistry: registry, ui } = ctx;
   const models = available(registry);
   const child = models.find(m => modelId(m) === saved);
@@ -167,7 +179,9 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
     getError: () => registry.getError(),
     refresh: () => refresh(registry),
   };
-  ui.setWidget("pi-child-model", ["Pi Child · Choose a thinking level next to save the child default."]);
+  ui.setWidget("pi-child-model", [light
+    ? "Pi Child · Choose a thinking level next to make Light the default."
+    : "Pi Child · Choose a thinking level next to save the Standard child model."]);
   try {
     return await ui.custom<string | undefined>((tui, _theme, _keys, done) => {
       const select = (model: Model) => done(modelId(model));
@@ -180,13 +194,14 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
 }
 
 interface TaskSummary {
+  tier?: Tier;
   state: string;
   name: string;
   activity?: Activity;
 }
 
-function taskSummary({ state, name, activity }: TaskSummary) {
-  const parts = [state];
+function taskSummary({ tier, state, name, activity }: TaskSummary) {
+  const parts = tier ? [tierLabel[tier], state] : [state];
   if (activity) {
     const { label, since, warning, timeoutMinutes } = activity;
     const phase = `${label} ${duration(performance.now() - since)}`;
@@ -225,7 +240,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     settings = { ...settings, ...patch };
     return true;
   }
-  type Field = keyof Settings | "repair" | "tasks";
+  type Field = keyof Settings | "repair" | "tasks" | "lightThinking" | "lightPreset" | "disableLight";
   type Row = SettingRow & { field: Field };
   let names: string[] | undefined;
   try {
@@ -241,12 +256,23 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     }
     if (base.repair) add("repair", "Save repaired settings", "",
       "Replace pi-child.json with these settings. Esc leaves it unchanged.", "save");
-    add("model", "Model", settings.model ?? "Not set", base.repair
+    add("model", "Model (Standard)", settings.model ?? "Not set", base.repair
       ? "Choose a model and thinking level before saving the repair."
-      : "Choose a model, then confirm its thinking level to save both.", "open", !!base.repair);
+      : "For implementation, debugging and review. Used for all tasks when Light is off.", "open", !!base.repair);
     add("thinking", "Thinking", settings.thinking ?? "Not set", settings.model
-      ? "Available thinking levels depend on the child model."
+      ? "Available thinking levels depend on the Standard model."
       : "Select an available child model first.", settings.model ? "open" : "select");
+    const preset = settings.contextPreset ?? (names ? "Default" : undefined);
+    if (preset !== undefined) add("contextPreset", "Pi Context", preset, "Choose the Standard child preset.");
+    const light = settings.light;
+    add("light", "Light model", light?.model ?? "Off",
+      "Make Light the default for checks and searches. Uses read and bash, not a sandbox.", "open", true);
+    if (light) {
+      add("lightThinking", "Light thinking", light.thinking, "Choose a thinking level for Light.");
+      if (names || light.contextPreset) add("lightPreset", "Light Pi Context", light.contextPreset ?? "Default",
+        "Choose a saved copy of Bundled · Light Worker for Light tasks.");
+      add("disableLight", "Remove Light", "", "Remove Light settings and use Standard by default.", "open");
+    }
     add("concurrency", "Max concurrent children", settings.concurrency,
       "Extra children wait in the queue until a slot opens.", "edit", true);
     add("launches", "Max launches per request", settings.launches,
@@ -255,12 +281,9 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       "Time spent waiting in the queue does not count toward the timeout.", "edit");
     add("stalls", "Stall detection", (settings.stalls ?? defaultStalls).enabled ? "On" : "Off",
       "Configure warnings, timeouts and retries for stalled children.");
-    const preset = settings.contextPreset ?? (names ? "Default" : undefined);
-    if (preset !== undefined) add("contextPreset", "Pi Context", preset,
-      "Assign a context preset to child sessions.", "open", true);
     if (ctx.mode === "tui") {
       add("bottomBar", "Bottom bar", settings.bottomBar ? "Custom" : "Default",
-        "Choose which child statistics to show and in what order.", "open", preset === undefined);
+        "Choose which child statistics to show and in what order.", "open", true);
       add("view", "Children list", isDeepStrictEqual(settings.view ?? defaultView, defaultView) ? "Default" : "Custom",
         "Filter the list and choose how much detail to show for each child.");
     }
@@ -295,29 +318,34 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       continue;
     }
     const patch: Partial<Settings> = {};
-    if (field === "contextPreset") {
+    if (field === "disableLight") {
+      if (!await ui.confirm("Remove Light?", "Remove Light settings and use Standard by default.", { signal })) continue;
+      patch.light = undefined;
+    } else if (field === "contextPreset" || field === "lightPreset") {
       const choices = names ? [...names] : ["Default"];
-      const current = choices.indexOf(preset ?? "Default");
+      const current = choices.indexOf((field === "lightPreset" ? light?.contextPreset : preset) ?? "Default");
       if (current > 0) choices.unshift(...choices.splice(current, 1));
-      const selected = await ui.select("Pi Context", choices, { signal });
+      const selected = await ui.select(label, choices, { signal });
       if (selected === undefined || !choices.includes(selected)) continue;
-      patch.contextPreset = selected;
-    } else if (field === "model" || field === "thinking") {
-      // Thinking levels are specific to the model. Check both for conflicts.
-      patch.model = settings.model;
-      if (field === "model") {
-        const model = await selectModel(ctx, settings.model);
+      if (field === "contextPreset") patch.contextPreset = selected;
+      else if (light) patch.light = { ...light, contextPreset: selected };
+    } else if (field === "model" || field === "thinking" || field === "light" || field === "lightThinking") {
+      const isLight = field === "light" || field === "lightThinking";
+      let model = isLight ? light?.model : settings.model;
+      if (field === "model" || field === "light") {
+        model = await selectModel(ctx, model, isLight);
         if (!model) continue;
-        patch.model = model;
       }
-      const { levels } = childModel(ctx, patch.model);
-      if (!levels.length) {
+      const { levels } = childModel(ctx, model);
+      if (!model || !levels.length) {
         ui.notify("Select an available child model first.", "warning");
         continue;
       }
-      const level = await ui.select("Thinking  ·  " + patch.model, levels);
-      if (!level) continue;
-      patch.thinking = level;
+      const thinking = await ui.select("Thinking  ·  " + model, levels);
+      if (!thinking) continue;
+      // Always check model and thinking together for concurrent edits.
+      if (isLight) patch.light = { ...light, model, thinking };
+      else Object.assign(patch, { model, thinking });
     } else if (field === "view") {
       const view = await editView(ui, settings.view ?? defaultView, history, signal);
       if (!view) continue;

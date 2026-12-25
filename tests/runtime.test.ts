@@ -269,6 +269,10 @@ test("automatic parent activation across sessions, background delegation, worker
       if (event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "error") {
         errors.push(event.message);
       }
+      if (event.type === "extension_ui_request" && event.method === "confirm") {
+        assert.equal(event.title, "Remove Light?");
+        sendRpc({ type: "extension_ui_response", id: event.id, confirmed: answers.shift() === "yes" });
+      }
       if (event.type === "extension_ui_request" && ["select", "input"].includes(event.method)) {
         if (message === "/pi-child" && event.method === "select") {
           assert.ok(event.options.every((option: string) => !/^(Enable|Disable)\b/i.test(option)), JSON.stringify(event));
@@ -288,6 +292,7 @@ test("automatic parent activation across sessions, background delegation, worker
         const child = /Child #(\d+)/.exec(acknowledgement);
         assert.ok(child, acknowledgement);
         assert.equal(String(details.taskId), child[1]);
+        assert.equal(details.tier, acknowledgement.startsWith("Light ") ? "light" : "standard");
         assert.equal(details.sessionId, undefined);
         assert.equal(details.sessionFile, undefined);
         assert.doesNotMatch(acknowledgement, /worker answer|Child session ID:|Session file:/);
@@ -552,8 +557,26 @@ test("automatic parent activation across sessions, background delegation, worker
   await command("parallel checks");
   assert.equal(workerRequests(), after + 2);
   assert.equal(await readFile(join(dir, "unwanted"), "utf8"), "ran", "one undefined reply permits normal discovery");
+  const standard = { ...saved, launches: 2, contextPreset: "Default" };
+  await writeFile(marker, JSON.stringify(["worker"]));
+  await command("/pi-child", ["Light model", "fixture/worker", "medium", "Light Pi Context", "Worker",
+    "Light thinking", "low", "Remove Light", "no", null]);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), {
+    ...standard, light: { model: "fixture/worker", thinking: "low", contextPreset: "Worker" },
+  });
+  const lightCheck = requests.length;
+  const light = await command("parallel checks");
+  assert.equal(light.delivered.length, 2);
+  assert.ok(light.delivered.every(answer => /Light Child #\d+ completed:/.test(answer)));
+  assert.deepEqual(requests.slice(lightCheck).filter(r => r.model === "worker").map(r => r.reasoning_effort), ["low", "low"]);
+  const description = () => requests.at(-1).tools.find((t: any) => t.function.name === "pi_child").function.description;
+  assert.match(description(), /Light \(default\)/);
+  assert.match(JSON.stringify(requests.at(-1).messages), /Prefer pi_child/);
+  await command("/pi-child", ["Remove Light", "yes", null]);
+  await command("after removing Light");
+  assert.doesNotMatch(description(), /Light/);
   await rm(marker);
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, contextPreset: "Default" });
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), standard);
 
   async function print(args: string[]) {
     const result = promisify(execFile)(process.execPath, [cli, "--no-session", "--no-approve", ...args], {
@@ -602,12 +625,12 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   await mkdir(work);
   await mkdir(join(agent, "extensions"), { recursive: true });
   await symlink(fileURLToPath(new URL("../", import.meta.url)), join(agent, "extensions", "pi-child"), "junction");
-  const requests: { path: string | undefined; model: string; messages: any[] }[] = [];
+  const requests: { path: string | undefined; model: string; messages: any[]; tools: any[] }[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
-    const { model, messages } = JSON.parse(body);
-    requests.push({ path: req.url, model, messages });
+    const { model, messages, tools } = JSON.parse(body);
+    requests.push({ path: req.url, model, messages, tools });
     if (respond?.(res, model, messages)) return;
     const calls = model === "parent" && messageText(messages.at(-1).content) === "delegate" ? [{
       id: "call_child", index: 0, type: "function", function: {
@@ -641,6 +664,66 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   }
   return { agent, parent, work, requests, provider, print };
 }
+
+test("Light defaults to compact checks, Standard stays explicit and both share limits", { timeout: 30000 }, async t => {
+  const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
+    const last = messages.at(-1);
+    if (model === "parent" && messageText(last.content) === "check tiers") {
+      const tasks = [{ task: "test" }, { task: "debug", tier: "standard" }, { task: "over budget" }];
+      complete(res, model, "", tasks.map((args, index) => ({
+        id: "call_" + index, index, type: "function", function: { name: "pi_child", arguments: JSON.stringify(args) },
+      })));
+      return true;
+    }
+    if (model === "cheap") {
+      complete(res, model, "test failed, exit 1", last.role === "user" ? [{
+        id: "run", index: 0, type: "function", function: { name: "bash", arguments: JSON.stringify({
+          command: "echo verbose-log-for-worker-only; exit 1",
+        }) },
+      }] : []);
+      return true;
+    }
+    return false;
+  });
+  const fixture = provider("models", "parent", "worker", "cheap");
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
+  const file = join(agent, "pi-child.json");
+  const settings = { model: "fixture/worker", thinking: "off", launches: 2, concurrency: 1,
+    light: { model: "fixture/cheap", thinking: "off" } };
+  await writeFile(file, JSON.stringify(settings));
+  await print(["--no-approve", "-p", "check tiers"]);
+  const parent = requests.filter(r => r.model === "parent");
+  const guide = parent[0].messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
+  assert.match(guide, /Prefer pi_child .*saves time or keeps bulky output out of context/);
+  assert.match(guide, /tell the user why and how you recovered .*even after a successful retry/);
+  assert.match(guide, /reported failing check is a result/);
+  assert.doesNotMatch(guide, /only when parallelism/);
+  const tool = parent[0].tools.find(t => t.function.name === "pi_child").function;
+  assert.deepEqual(tool.parameters.properties.tier.enum, ["light", "standard"]);
+  const workers = requests.filter(r => r.model !== "parent");
+  assert.deepEqual(workers.map(r => r.model), ["cheap", "cheap", "worker"]);
+  assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
+  assert.match(JSON.stringify(workers[0].messages), /Never delegate, edit source or fix failures/);
+  assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
+  assert.ok(workers[2].tools.some(t => t.function.name === "edit"));
+  const results = parent.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
+  assert.match(results, /Light Child #1 completed:\s*test failed, exit 1/);
+  assert.match(results, /Standard Child #2 completed:\s*worker answer/);
+  assert.match(results, /launch limit reached/);
+  assert.doesNotMatch(results, /verbose-log-for-worker-only/);
+
+  // Invalid Light routes must never spend on an unrequested Standard child.
+  for (const [change, reason] of [
+    [{ model: "missing/light" }, /Light child model or thinking level unavailable/],
+    [{ contextPreset: "Gone" }, /Light Child #1 failed: Cannot load Pi Context preset "Gone"/],
+  ] as const) {
+    requests.length = 0;
+    await writeFile(file, JSON.stringify({ ...settings, light: { ...settings.light, ...change } }));
+    await print(["-p", "delegate"]);
+    assert.ok(requests.every(r => r.model === "parent"));
+    assert.match(messageText(requests.at(-1)!.messages.at(-1).content), reason);
+  }
+});
 
 for (const timeout of [undefined, 1, 0]) {
   test(`child shell timeouts with commandTimeout=${timeout} let the worker continue`, { timeout: 30000 },

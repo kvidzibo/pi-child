@@ -14,8 +14,10 @@ import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
-function instructions(commandTimeout: number) {
+function instructions({ commandTimeout, tier }: ChildControls) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
+  if (tier === "light") return "Never delegate, edit source or fix failures. Only run assigned checks or gather facts. " +
+    "Briefly report commands and exit status or file:line evidence, plus blockers. " + timeout;
   return "Never delegate. Complete and verify the task. Report changed files, checks, results and blockers briefly. " +
     timeout + " On timeout check partial results; narrow the command or justify a longer timeout.";
 }
@@ -116,8 +118,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       "--print", "--session-dir", sessionDir, "--session-id", sessionId,
       "--model", config.model, "--thinking", config.thinking,
       "-e", guard,
-      "--append-system-prompt", instructions(controls.commandTimeout),
+      "--append-system-prompt", instructions(controls),
     ];
+    if (controls.tier === "light") args.push("--tools", "read,bash");
     if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
     // Do not pass the parent's role or preset verification token to a fresh worker.
     const env = { ...process.env };
