@@ -1,6 +1,6 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { duration, overview, statusMark } from "./overview.ts";
+import { duration, formatCost, overview, statusMark } from "./overview.ts";
 import { defaultBar, formatItem, tierIcon, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
 import { saveView } from "./config.ts";
@@ -125,10 +125,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
         addPrice(price, task);
       }
       values.total = counts(totals, "muted");
-      if (price.cost !== undefined) {
-        values.cost = theme.fg("muted", "≈") + theme.fg("text", "$" + price.cost.toFixed(3)) +
-          (price.partial ? theme.fg("warning", " partial") : "");
-      }
+      values.cost = formatCost(theme, price);
     }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);

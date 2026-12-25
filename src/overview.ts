@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
 import { tierIcon } from "./bar.ts";
+import { validCost, type Price } from "./usage.ts";
 import { defaultView, type View } from "./view.ts";
 import { ViewEditor } from "./view-editor.ts";
 
@@ -37,6 +38,12 @@ export function cleanPrompt(text: string) {
 export function duration(ms: number) {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+export function formatCost(theme: ExtensionUIContext["theme"], { cost, partial }: Price) {
+  if (!validCost(cost)) return "";
+  return theme.fg("muted", "≈") + theme.fg("text", "$" + cost.toFixed(3)) +
+    (partial ? theme.fg("warning", " partial") : "");
 }
 
 function compactTokens(tokens: number) {
@@ -562,6 +569,8 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
       ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
     if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
+    const cost = view.cost && formatCost(theme, task);
+    if (cost) stats.push(cost);
     if (activity && (view.activity || activity.warning)) {
       const phase = `${activity.label} ${duration(now - activity.since)}`;
       stats.push(activity.warning ? theme.fg("warning", `⚠ ${phase}`) : theme.fg("accent", phase));
