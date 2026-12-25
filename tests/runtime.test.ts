@@ -684,10 +684,13 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
   const workers = requests.filter(r => r.model === "worker");
   assert.equal(workers.length, 4, stderr);
   assert.match(messageText(workers[1].messages.at(-1).content), /Command timed out after 1 second/);
-  const prompt = JSON.stringify(workers[1].messages);
-  assert.match(prompt, /Do not retry unchanged/);
+  const prompt = workers[0].messages.map(m => messageText(m.content)).join("\n");
+  const addendum = prompt.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
+  assert.ok(addendum && addendum.length <= 240, prompt);
+  assert.match(addendum, /Never delegate.*verify.*changed files, checks, results and blockers/);
+  assert.match(addendum, /check partial results; narrow the command or justify a longer timeout/);
   const seconds = commandTimeout ?? 60;
-  assert.ok(prompt.includes(seconds ? `Shell commands default to ${seconds}s` : "Shell commands have no default timeout"));
+  assert.ok(addendum.includes(seconds ? `Shell default: ${seconds}s` : "No default shell timeout"));
   assert.equal(await readFile(join(work, "result"), "utf8"), "startedcontinued");
   assert.deepEqual((await readFile(join(work, "timeouts"), "utf8")).trim().split("\n").sort(), [
     "direct:1", `direct:${seconds || undefined}`, "nested:240", `nested:${seconds || undefined}`,

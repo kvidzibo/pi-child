@@ -79,8 +79,10 @@ parent another turn with their results before settling. Aborting the parent
 or closing the session cancels running and queued children. Answers that
 finished before an abort stay in the session without restarting the parent.
 
-Each child runs in a fresh Pi process with normal project instructions, tools and
-extensions, not the parent's conversation. The default directory is the parent's
+Each child starts fresh with its own project instructions, tools and extensions,
+not the parent's conversation. Pi Child sends the task and a short addendum
+covering scope, reporting, delegation and shell timeouts. Pi Context can trim
+the prompt and tool descriptions independently. The default directory is the parent's
 working directory. Use separate worktrees for concurrent edits to the same files.
 The parent model sees the current concurrency, launch limit and child timeout
 in the tool description, even after you change them in `/pi-child`.

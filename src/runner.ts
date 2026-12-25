@@ -15,12 +15,9 @@ import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
 function instructions(commandTimeout: number) {
-  const policy = commandTimeout
-    ? `Shell commands default to ${commandTimeout}s unless you set timeout explicitly. `
-    : "Shell commands have no default timeout. ";
-  return "You are a Pi child. Complete the assigned task autonomously, including implementation and verification. " +
-    "Do not delegate or launch other agents. Report changes, verification results, and blockers concisely. " + policy +
-    "After a timeout, check partial results and continue with a narrower command or a justified longer timeout. Do not retry unchanged.";
+  const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
+  return "Never delegate. Complete and verify the task. Report changed files, checks, results and blockers briefly. " +
+    timeout + " On timeout check partial results; narrow the command or justify a longer timeout.";
 }
 
 const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
