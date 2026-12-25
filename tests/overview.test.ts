@@ -85,7 +85,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
       return () => { listeners.delete(listener); };
     },
   } satisfies Pick<ExtensionUIContext, "theme" | "notify" | "setStatus" | "setWidget" | "onTerminalInput">;
-  const manager = new Manager<void>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
+  const manager = new Manager<void | { text: string }>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
   const bar = footer(ui as ExtensionUIContext, manager, undefined, view, save);
   let cleared = false;
   function clear() {
@@ -431,7 +431,7 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.deepEqual(overview(), []);
 });
 
-test("fullscreen clicks outside the list dismiss it without stealing the click", t => {
+test("fullscreen output clicks stay inside the list; outside clicks dismiss it without stealing the click", async t => {
   let send!: (data: string) => void;
   const openUrl = t.mock.fn();
   const screen = new TuiAltScreen({
@@ -439,7 +439,7 @@ test("fullscreen clicks outside the list dismiss it without stealing the click",
     write() {}, hideCursor() {}, showCursor() {}, stop() {}, async drainInput() {}, moveBy() {},
     clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
   }, false, undefined, { copyOnSelect: false, openUrl });
-  const { submit, prompt, above, overview, input } = setup(t, undefined, undefined, undefined, screen);
+  const { manager, submit, prompt, above, overview, input } = setup(t, undefined, undefined, undefined, screen);
   const [document, ...dock] = screen.children;
   document.render = () => ["Transcript", hyperlink("Example", "https://example.com")];
   const editorClick = t.mock.fn(() => ({ handled: true }));
@@ -456,6 +456,8 @@ test("fullscreen clicks outside the list dismiss it without stealing the click",
   screen.setLayoutRoot(new VStack([{ component: scroll, basis: 0, grow: 1 }, ...dock]));
   screen.start();
   t.after(() => screen.stop());
+  manager.submit("Finished child", undefined, async () => ({ text: "Report body" }));
+  await manager.collect(true);
   submit("active child");
   function hit(label: string, button = 0) {
     screen.renderNow();
@@ -481,6 +483,10 @@ test("fullscreen clicks outside the list dismiss it without stealing the click",
   assert.equal(editorClick.mock.callCount(), 1);
   assert.equal(widgetClick.mock.callCount(), 1);
   hit("∴");
+  hit("[ show output ]");
+  hit("Report body");
+  hit("[ hide output ]");
+  assert.doesNotMatch(overview().join("\n"), /Report body/);
   screen.renderNow();
   // Dragging a text selection back to its starting cell isn't a click.
   for (const point of ["0;1;1M", "32;3;1M", "32;1;1M", "0;1;1m"]) send("\x1b[<" + point);
@@ -687,6 +693,87 @@ test("live context resets after compaction and survives completion and restore b
   assert.match(overview()[3], /53,183 tokens  ·  0 tool calls$/);
 });
 
+test("finished children independently reveal their reports and errors, separate from prompt expansion", async t => {
+  const { click, overview, input, target, manager, tui } = setup(t, undefined, { ...defaultView, prompt: "lead" });
+  tui.terminal.rows = 64;
+  manager.submit("Check tests.", undefined, async () => { throw new Error("Missing dependency"); });
+  manager.submit("Inspect 界. Full instructions.", undefined, async () => ({ text: "All checks passed." }));
+  await manager.collect(true);
+  manager.newRequest();
+  click("0:00");
+
+  function press(label: string) {
+    const button = target(label);
+    assert.equal(button("press"), true);
+    assert.equal(button("click"), true);
+  }
+  const closed = overview().join("\n");
+  assert.match(closed, /Inspect 界\.  \[ more \]  \[ show output \]/);
+  assert.doesNotMatch(closed, /Full instructions|All checks|Missing dependency/);
+  press("[ show output ]");
+  assert.match(overview().join("\n"), /more \]  \[ hide output \]\n │ All checks passed\./);
+  press("[ show output ]");
+  assert.match(overview().join("\n"), /All checks passed\.[\s\S]*Check tests\.  \[ hide output \]\n │ Missing dependency/);
+  press("[ more ]");
+  assert.match(overview().join("\n"), /Full instructions\.  \[ less \]  \[ hide output \]/);
+  input(f4);
+  assert.doesNotMatch(overview().join("\n"), /Full instructions/);
+  assert.match(overview().join("\n"), /All checks passed\.[\s\S]*Missing dependency/);
+  press("[ hide output ]");
+  assert.doesNotMatch(overview().join("\n"), /All checks/);
+  assert.match(overview().join("\n"), /Missing dependency/);
+  input(escape);
+  click("0:00");
+  assert.equal(overview().join("\n"), closed);
+});
+
+test("full prompts expose safe, wrapped output after restore; legacy and malformed entries stay readable", async t => {
+  const { manager, overview, above, target, click, tui } = setup(t);
+  const text = "\x1b[2JFirst\r\n\n\t[ hide output ]\x07\n" + "界".repeat(36) + "\nLast";
+  manager.submit("Full prompt.", undefined, async () => ({ text }));
+  assert.deepEqual(await manager.collect(true), [{ taskId: 1, value: { text } }]);
+  const saved = await manager.snapshot();
+  manager.restore(JSON.parse(JSON.stringify(saved)));
+  tui.terminal.rows = 60;
+  click("0:00");
+  const columns = 28;
+  assert.deepEqual(overview(columns).slice(-2), [" Full prompt.", " [ show output ]"]);
+  const open = target("[ show output ]", columns);
+  open("press");
+  open("click");
+  const lines = overview(columns);
+  assert.deepEqual(lines.slice(-7), [" │ First", " │ ", " │     [ hide output ]",
+    ...Array(3).fill(" │ " + "界".repeat(12)), " │ Last"]);
+  assert.doesNotMatch(above.render(columns).join(""), /\x1b\[2J|[\r\n\t\x07]/);
+  const fake = target("[ hide output ]", columns, 1);
+  assert.notEqual(fake("press"), true);
+  assert.notEqual(fake("click"), true);
+  for (const cols of [1, 3, 4, 9, 19, 32, 160]) {
+    assert.ok(above.render(cols).every(line => visibleWidth(line) <= cols));
+  }
+  for (const output of [undefined, 123]) {
+    manager.restore({ ...saved, tasks: [{ ...saved.tasks[0], output }] });
+    assert.equal(overview().at(-1), " Full prompt.");
+  }
+});
+
+test("opening output at the viewport edge reveals the first row and allows scrolling to the end", async t => {
+  const { manager, click, overview, tui, above, target } = setup(t);
+  manager.submit("Task", undefined, async () => ({ text: "First\nMiddle\nLast" }));
+  await manager.collect(true);
+  tui.terminal.rows = 10;
+  click("0:00");
+  const open = target("[ show output ]");
+  open("press");
+  open("click");
+  assert.deepEqual(overview().slice(3), [" Task  [ hide output ]", " │ First"]);
+  for (const line of ["Middle", "Last"]) {
+    above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 1, y: 3, screenX: 1, screenY: 3,
+      width, height: 5, shift: false, alt: false, ctrl: false });
+    assert.equal(overview().at(-1), " │ " + line);
+  }
+});
+
 test("a short terminal scrolls by rendered line through all prompts", t => {
   const { tui, above, manager, submit, click, overview } = setup(t);
   manager.configure({ ...manager.limits, concurrency: 3 });
@@ -728,7 +815,7 @@ test("an open overview groups running, queued and finished children through the 
   const next = submit("waiting next");
   click(`#${running.id} 0:00`);
   assert.match(overview()[1], /^\s*Children  4\b/);
-  const finished = ["#1 ✓ completed · 0:00 · 0 tool calls already done", "#2 × failed · 0:00 · 0 tool calls already failed"];
+  const finished = ["#1 ✓ completed · 0:00 · 0 tool calls already done", "#2 × failed · 0:00 · 0 tool calls already failed [ show output ]"];
   assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running · 0:00 · 0 tool calls [ Ask to wrap up ] working now", "#4 ○ queued waiting next"]);
   assert.deepEqual(childRows(overview()).slice(2).sort(), finished);
   advance(2_000);
@@ -765,7 +852,7 @@ test("a child cancelled in the queue fails without an elapsed time", async t => 
   advance(3_000);
   controller.abort();
   await queued.result;
-  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 × failed never started"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 × failed never started [ show output ]"]);
 });
 
 test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {
@@ -787,7 +874,7 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   const wide = rows(72);
   assert.equal(wide.length, 5);
   assert.match(wide[0], /^ #2  × failed +·  10:01  ·  18,760 tokens  ·  0 tool calls$/);
-  assert.equal(wide[1], " Trace a child runner timeout");
+  assert.equal(wide[1], " Trace a child runner timeout  [ show output ]");
   assert.equal(wide[2], " " + "─".repeat(70));
   assert.match(wide[3], /^ #1  ✓ completed  ·   1:23  ·   8,412 tokens  ·  0 tool calls$/);
   assert.equal(wide[4], " Check the session restore logic");
