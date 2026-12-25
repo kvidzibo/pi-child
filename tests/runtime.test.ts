@@ -15,9 +15,17 @@ import { Manager } from "../src/manager.ts";
 import { runChild, sessionUsage } from "../src/runner.ts";
 import type { ChildUsage } from "../src/usage.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
+import { monotonicMs } from "../src/stalls.ts";
 
 function messageText(content: any): string {
   return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
+}
+
+function executionSeconds(request: { messages: any[] }) {
+  const system = request.messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
+  const match = system.match(/Execution budget: (\d+)s left at start/);
+  assert.ok(match, system);
+  return Number(match[1]);
 }
 
 function autoResults(request: any) {
@@ -703,7 +711,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   const fixture = provider("models", "parent", "worker", "cheap");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
   const file = join(agent, "pi-child.json");
-  const settings = { model: "fixture/worker", thinking: "off", launches: 2, concurrency: 1,
+  const settings = { model: "fixture/worker", thinking: "off", launches: 2, concurrency: 1, timeoutMinutes: 7,
     light: { model: "fixture/cheap", thinking: "off" } };
   await writeFile(file, JSON.stringify(settings));
   await print(["--no-approve", "-p", "check tiers"]);
@@ -717,6 +725,10 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assert.deepEqual(tool.parameters.properties.tier.enum, ["light", "standard"]);
   const workers = requests.filter(r => r.model !== "parent");
   assert.deepEqual(workers.map(r => r.model), ["cheap", "cheap", "worker"]);
+  for (const worker of [workers[0], workers[2]]) {
+    const seconds = executionSeconds(worker);
+    assert.ok(seconds > 390 && seconds <= 420, `7 minute execution budget, got ${seconds}s`);
+  }
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
   assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
@@ -822,7 +834,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
   });
   const run = (tier: "light" | "standard") =>
     runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-      { tier, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+      { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const [tier, limit] of [["light", 2_000], ["standard", 50_000]] as const) {
     answer = "a".repeat(limit);
     assert.equal((await run(tier)).text, answer);
@@ -848,8 +860,11 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     await runChild({ emit(_event, data) {
       (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified", ruleIds });
     } }, ctx, { ...config, contextPreset }, "check", work, t.signal, () => {}, () => {}, undefined,
-    { tier: "light", commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
-    const system = requests.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
+    { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
+    const worker = requests.at(-1)!;
+    assert.ok(executionSeconds(worker) <= 60);
+    const system = worker.messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
+    assert.match(system, /allow time to report partial results/);
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s.");
@@ -922,6 +937,49 @@ for (const action of ["cancel", "timeout", "complete"]) {
   });
 }
 
+test("the two-minute reminder reaches the next tool turn once and never restarts a final answer", { timeout: 30000 }, async t => {
+  let toolTurns = 3;
+  const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
+    if (requests.length > toolTurns) return false;
+    complete(res, model, "", [{ id: "call_" + requests.length, index: 0, type: "function",
+      function: { name: "read", arguments: JSON.stringify({ path: "file.txt" }) } }]);
+    return true;
+  });
+  await writeFile(join(work, "file.txt"), "fixture");
+  // Advance only the isolated worker's clock, just before and exactly at the threshold.
+  await writeFile(join(agent, "extensions", "clock.ts"), `
+    import { mock } from "node:test";
+    export default function(pi) {
+      pi.on("input", () => {
+        // Simulate a wall-clock rollback during startup with 121s of real budget left.
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() - 300000 });
+        let now = BigInt(process.env.PI_CHILD_DEADLINE_MS) - 121000n;
+        mock.method(process.hrtime, "bigint", () => now * 1000000n);
+        const steps = [999, 1, 1000];
+        pi.on("message_end", ({ message }) => {
+          if (message.role !== "assistant") return;
+          const ms = steps.shift() ?? 0;
+          now += BigInt(ms);
+          mock.timers.tick(ms);
+        });
+      });
+    }
+  `);
+  const run = () => runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
+    { tier: "light", deadline: monotonicMs() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(executionSeconds(requests[0]), 121);
+  assert.deepEqual(requests.map(r => r.messages.filter(m => m.role === "user" &&
+    /Wrap up.*partial results/.test(messageText(m.content))).length), [0, 0, 1, 0]);
+  assert.match(messageText(requests[2].messages.at(-1).content), /120s left before the execution timeout/);
+
+  // Now the second response crosses the threshold but has no tool calls.
+  requests.length = 0;
+  toolTurns = 1;
+  assert.equal((await run()).text, "worker answer");
+  assert.equal(requests.length, 2);
+});
+
 test("worker IPC steers once before spawn or mid-run and counts tool starts without stall detection", { timeout: 30000 }, async t => {
   let wrapUp = new AbortController();
   let calls = 0;
@@ -941,7 +999,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
     finalUsage = undefined;
     return runChild({ emit() {} }, ctx, { ...config, requiresProvider }, "do work", work, t.signal,
       usage => { finalUsage = usage; }, (_, price) => liveCosts.push(price.cost), undefined,
-      { commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
+      { deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: wrapUp.signal, toolStarted: () => { calls++; } });
   }
   function steering(index: number) {
     return requests[index].messages.filter(m => messageText(m.content).includes("Wrap up now"));
@@ -1173,6 +1231,7 @@ test("a continuously streaming worker is retried once within one launch", { time
   const { streams, workers, result } = await stalledDelegation(t, "recover");
   assert.ok(streams[0].destroyed && !streams[0].writableEnded, "the slow request must be interrupted before its answer");
   for (const worker of workers) assert.match(messageText(worker.messages.at(-1).content), /Assigned task:.*run the check/s);
+  assert.ok(executionSeconds(workers[1]) < executionSeconds(workers[0]), "retry must spend the original budget");
   assert.match(result, /Child #\d+ completed:.*worker answer/s);
   assert.doesNotMatch(result, /partial answer/);
 });

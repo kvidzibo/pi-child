@@ -9,6 +9,12 @@ export interface Activity {
 
 type Phase = { label: string; since: number; reported: number };
 
+// Node's monotonic clock is shared by local processes, unlike performance.now().
+// Wall-clock adjustments must not move a worker's deadline relative to the hard timeout.
+export function monotonicMs() {
+  return Number(process.hrtime.bigint() / 1_000_000n);
+}
+
 // Only a command category crosses the IPC boundary. Arguments, paths, shell
 // substitutions and arbitrary command text can contain credentials or instructions.
 export function toolLabel(name: string, args: unknown) {
