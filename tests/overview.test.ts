@@ -181,11 +181,27 @@ test("F3 previews filters, saves on Enter, and leaves real counts and actions in
   assert.match(overview().join("\n"), /Earlier request/);
 });
 
-test("F3 keeps its draft and owns Enter and Esc after the Running-only footer disappears", async t => {
+test("a leading Running meter opens the list before launch and after the last child finishes", async t => {
+  const { bar, submit, click, overview } = setup(t);
+  bar.setBar([{ id: "running", format: "short" }]);
+  assert.equal(click("▫")?.handled, true);
+  assert.match(overview().join("\n"), /No children yet/);
+  const child = submit("First child");
+  assert.match(overview().join("\n"), /First child/);
+  child.resolve();
+  await child.result;
+  assert.match(overview().join("\n"), /First child/);
+  click("▫");
+  assert.deepEqual(overview(), []);
+  click("▫");
+  assert.match(overview().join("\n"), /First child/);
+});
+
+test("F3 keeps its draft and owns Enter and Esc after the footer disappears", async t => {
   const writes: View[] = [];
   const { bar, submit, click, input, overview, statuses } = setup(t, undefined, defaultView,
     async (_, next) => { writes.push(next); return true; });
-  bar.setBar([{ id: "running", format: "short" }]);
+  bar.setBar([{ id: "queued", format: "short" }, { id: "running", format: "short" }]);
 
   for (const key of [escape, enter]) {
     const child = submit("Last running child");
@@ -221,7 +237,7 @@ test("F3 keeps its draft and owns Enter and Esc after the Running-only footer di
 test("a failed F3 save still reports the conflict if the footer vanishes while saving", async t => {
   const pending = Promise.withResolvers<boolean>();
   const { bar, submit, click, input, overview, notifications } = setup(t, undefined, defaultView, () => pending.promise);
-  bar.setBar([{ id: "running", format: "short" }]);
+  bar.setBar([{ id: "queued", format: "short" }, { id: "running", format: "short" }]);
   const child = submit("Finishing");
   click("▪");
   for (const key of [f3, right, enter]) assert.equal(input(key), true);
