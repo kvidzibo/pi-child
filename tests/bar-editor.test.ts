@@ -66,6 +66,7 @@ test("shows inline choices and examples and previews only actual format changes"
 
 test("Cost follows Total by default and can be formatted and moved independently", async () => {
   const editor = open();
+  assert(editor.plain(68).some(line => line.includes("Total") && line.includes("🪶 4 🤖 3")));
   editor.press(keys.down, keys.down);
   assert(editor.plain(68).some(line => /→ Cost\s+Off\s+Short\s+Long\s+≈\$1\.284\s*$/.test(line)));
   editor.press(keys.right, keys.altUp);

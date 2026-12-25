@@ -37,8 +37,8 @@ function directKitty() {
 // redraws the entire alternate screen whenever an image line changes.
 export function footerIcons(ui: Pick<ExtensionUIContext, "setWidget">,
                             terminal: { isTTY?: boolean; write(text: string): void } = process.stdout) {
-  // Reserve room for both placements of each glyph in the four status colours.
-  const firstId = randomInt(65536, 0x1000000 - Object.keys(masks).length * 2 * 4);
+  // Reserve room for both placements of each glyph in the five status colours.
+  const firstId = randomInt(65536, 0x1000000 - Object.keys(masks).length * 2 * 5);
   const cache = new Map<string, { id: number; tint: string; text: string; data: string }>();
   const widget = "pi-child-icon-screen";
 
