@@ -50,13 +50,15 @@ export default function piChild(pi: ExtensionAPI) {
   const idleInputs: QueuedInput[] = [];
   const queuedInputs: QueuedInput[] = [];
   let uncertain = 0;
-  let unobserved = false;
   let queuedAtAbort = false;
 
   function forget(input: QueuedInput) {
     const inputs = idleInputs.includes(input) ? idleInputs : queuedInputs;
     const index = inputs.indexOf(input);
     if (index >= 0) inputs.splice(index, 1);
+    // A mixed delivery replaced these markers by a count. A carried
+    // input that never queued cannot have been that delivery.
+    else if (input.carried && uncertain) uncertain--;
   }
 
   function clearInputTracking(keepQueue = false) {
@@ -138,7 +140,6 @@ export default function piChild(pi: ExtensionAPI) {
     const stopped = manager?.cancel("Pi Child disabled.");
     manager = undefined;
     inFlight.clear();
-    unobserved = false;
     clearInputTracking();
     status?.clear();
     status = undefined;
@@ -228,7 +229,11 @@ export default function piChild(pi: ExtensionAPI) {
         continue: !ctx.signal?.aborted,
       };
     });
-    if (ctx.mode === "tui") status = footer(ctx.ui, manager, settings.bottomBar, settings.view);
+  }
+
+  function bindStatus(ctx: ExtensionContext) {
+    status?.clear();
+    status = manager && ctx.mode === "tui" ? footer(ctx.ui, manager, settings.bottomBar, settings.view) : undefined;
   }
 
   function ready(ctx: ExtensionContext) {
@@ -236,12 +241,16 @@ export default function piChild(pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
-    // Rebinding SDK callbacks on a live session is not a new session.
-    if (manager) return;
     try {
-      settings = await loadSettings();
-      if (!ready(ctx)) throw new Error("Select an available model and thinking level in /pi-child.");
-      start(ctx);
+      const loaded = manager ? settings : await loadSettings();
+      // Concurrent binds can both reach the await. Only the first installs
+      // tools and observers, but every bind can replace the UI.
+      if (!manager) {
+        settings = loaded;
+        if (!ready(ctx)) throw new Error("Select an available model and thinking level in /pi-child.");
+        start(ctx);
+      }
+      bindStatus(ctx);
     } catch (error) {
       warnUnavailable(ctx, (error as Error).message);
     }
@@ -262,13 +271,8 @@ export default function piChild(pi: ExtensionAPI) {
       if (submission && submission !== "user") {
         inFlight.set(submission, input);
         submission.finished = queued => {
-          inFlight.delete(submission);
-          if (input.carried && !queued) forget(input);
+          if (inFlight.delete(submission) && input.carried && !queued) forget(input);
         };
-      } else {
-        // A host can retain an SDK method from before binding extensions.
-        // No disposition will follow: don't retain its text indefinitely.
-        unobserved = true;
       }
     }
     if (!event.streamingBehavior) {
@@ -307,7 +311,9 @@ export default function piChild(pi: ExtensionAPI) {
       inFlight.delete(submission);
       if (input) forget(input);
     } else if (initialTurn && idleInputs.length) {
-      if ((!unobserved || submission === "user") && idleInputs.every(item => item.user)) manager?.newRequest();
+      if (idleInputs.every(item => item.user) && (submission === "user" || !queuedInputs.some(item => !item.user))) {
+        manager?.newRequest();
+      }
       // With mixed sources, keep the extension marker as a possible
       // queued input. Otherwise consume the most recent submission.
       const user = idleInputs.findLastIndex(item => item.user);
@@ -368,8 +374,9 @@ export default function piChild(pi: ExtensionAPI) {
     // An empty queue says nothing about submissions still inside a hook,
     // even if other deliveries already consumed their ambiguous group.
     const pending = queuedAtAbort || ctx.hasPendingMessages();
+    const unresolved = !submissions && !pending ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
     clearInputTracking(pending);
-    if (unobserved) uncertain = Infinity;
+    queuedInputs.push(...unresolved);
     for (const input of inFlight.values()) {
       input.carried = true;
       if (!pending && !uncertain) queuedInputs.push(input);
@@ -420,7 +427,10 @@ export default function piChild(pi: ExtensionAPI) {
             next.launches !== settings.launches || next.timeoutMinutes !== settings.timeoutMinutes;
           settings = next;
           if (!manager) {
-            if (ready(ctx)) start(ctx);
+            if (ready(ctx)) {
+              start(ctx);
+              bindStatus(ctx);
+            }
           } else {
             status?.setBar(settings.bottomBar);
             status?.setView(settings.view);

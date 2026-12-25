@@ -20,57 +20,58 @@ export function activeTools(pi: ExtensionAPI, ctx: ExtensionContext) {
   }
 }
 
-// The input event precedes async rewrites. Only the SDK submission spans
-// those hooks and tells us whether a message actually entered the queue.
 export interface Submission {
   finished?: (queued: boolean) => void;
 }
 
+// Pi exposes the source before async input hooks but not at delivery. Observe
+// the whole hook chain, including callers that bound steer/followUp before
+// extensions loaded. A prompt can additionally wait for auth or start idle.
 export function observeSubmissions(session: AgentSession) {
   const current = new AsyncLocalStorage<Submission | "user">();
-  const { prompt, steer, followUp } = session;
-  function observe<T>(automated: boolean, send: () => Promise<T>) {
-    // Nested user submissions must not inherit an automated parent's source.
-    if (!automated) return current.run("user", send);
+  const { prompt, extensionRunner: runner } = session;
+  const { emitInput } = runner;
+  const awaitingInput = new WeakSet<Submission>();
+  const observePrompt: AgentSession["prompt"] = (text, options) => {
+    if (options?.source !== "extension") return current.run("user", () => prompt.call(session, text, options));
     const submission: Submission = {};
+    awaitingInput.add(submission);
     return current.run(submission, async () => {
       let queued = false;
       try {
-        const result = await send();
-        queued = result === "queued";
-        return result;
+        await prompt.call(session, text, { ...options, preflightResult(result) {
+          queued = result === "queued";
+          options.preflightResult?.(result);
+        } });
       } finally {
         submission.finished?.(queued);
         submission.finished = undefined;
       }
     });
-  }
-  const wrapped: Pick<AgentSession, "prompt" | "steer" | "followUp"> = {
-    prompt(text, options) {
-      return observe(options?.source === "extension", () => {
-        const submission = current.getStore();
-        if (!submission || submission === "user") return prompt.call(session, text, options);
-        return prompt.call(session, text, { ...options, preflightResult(result) {
-          submission.finished?.(result === "queued");
-          submission.finished = undefined;
-          options?.preflightResult?.(result);
-        } });
-      });
-    },
-    steer(text, images, options) {
-      return observe(options?.source === "extension", () => steer.call(session, text, images, options));
-    },
-    followUp(text, images, options) {
-      return observe(options?.source === "extension", () => followUp.call(session, text, images, options));
-    },
   };
-  Object.assign(session, wrapped);
+  const observeInput: typeof emitInput = (...args) => {
+    const send = () => emitInput.apply(runner, args);
+    if (args[2] !== "extension") return current.exit(send);
+    const prompt = current.getStore();
+    if (prompt && prompt !== "user" && awaitingInput.delete(prompt)) return send();
+    const submission: Submission = {};
+    const result = current.run(submission, send);
+    function finish(queued: boolean) {
+      submission.finished?.(queued);
+      submission.finished = undefined;
+    }
+    // Return Pi's original promise. An extra await here would let a
+    // concurrent user input overtake automation in the same queue.
+    void result.then(reply => finish(reply?.action !== "handled"), () => finish(false));
+    return result;
+  };
+  session.prompt = observePrompt;
+  runner.emitInput = observeInput;
   return {
     current: () => current.getStore(),
     stop() {
-      if (session.prompt === wrapped.prompt) session.prompt = prompt;
-      if (session.steer === wrapped.steer) session.steer = steer;
-      if (session.followUp === wrapped.followUp) session.followUp = followUp;
+      if (session.prompt === observePrompt) session.prompt = prompt;
+      if (runner.emitInput === observeInput) runner.emitInput = emitInput;
       current.disable();
     },
   };

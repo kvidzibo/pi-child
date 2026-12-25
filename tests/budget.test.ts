@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { AgentSession, createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { AgentSession, createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
 import { Manager } from "../src/manager.ts";
 
@@ -84,7 +84,11 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     return { prompt, steer, followUp, getActiveToolNames };
   };
   const original = methods();
-  await bind();
+  const retained = session.followUp.bind(session);
+  const retainedPrompt = session.prompt.bind(session);
+  const originalPrompt = session.prompt;
+  const originalInput = session.extensionRunner.emitInput;
+  await Promise.all([bind(), bind()]);
   assert.ok(session.getActiveToolNames().includes("pi_child"));
   await t.test("rebinding and disposing a second view of the same transcript leave this session intact", async () => {
     const observed = session.prompt;
@@ -105,6 +109,21 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     }
     assert.equal(session.prompt, observed);
     assert.deepEqual(methods(), original);
+  });
+  await t.test("rebind replaces the TUI without reinstalling submission hooks", async () => {
+    const status = new Map<string, string | undefined>();
+    for (const key of ["first", "second"]) {
+      const uiContext = {
+        theme: { bold: (s: string) => s, fg: (_color: string, s: string) => s },
+        setWidget() {},
+        setStatus(_key: string, value?: string) { status.set(key, value); },
+      } as unknown as ExtensionUIContext;
+      await session.bindExtensions({ mode: "tui", uiContext });
+      assert.ok(status.get(key));
+    }
+    assert.equal(status.get("first"), undefined);
+    await session.bindExtensions({ mode: "print" });
+    assert.equal(status.get("second"), undefined);
   });
   let abortNext = false;
   session.agent.streamFunction = model => {
@@ -369,6 +388,16 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     await session.followUp("R");
   }, [["start", 1], ["Q", 2], ["R", 3]]);
 
+  for (const outcome of ["queued", "handled"]) {
+    await run(async () => {
+      assert.equal(await retained(outcome === "queued" ? "automated" : "swallowed", undefined,
+        { source: "extension" }), outcome);
+    });
+    await checkBudget(`a pre-bound SDK follow-up that was ${outcome} leaves no stale uncertainty`, async () => {
+      assert.equal(await session.followUp("Y"), "queued");
+    }, [["start", 1], ["Y", 2]]);
+  }
+
   for (const outcome of ["handled", "rejected"]) {
     delayed = Promise.withResolvers<void>();
     rewriting = Promise.withResolvers<void>();
@@ -387,6 +416,26 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       assert.equal(await session.followUp("Y"), "queued");
     }, [["start", 1], ["Y", 2]]);
   }
+
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  let swallowed: Promise<unknown>;
+  await run(async () => {
+    swallowed = session.followUp("delayed handled", undefined, { source: "extension" });
+    await rewriting.promise;
+    abortNext = true;
+  });
+  const afterD = automation.on("message_start", async ({ message }) => {
+    if (message.role !== "user" || typeof message.content === "string" ||
+        !message.content.some(part => part.type === "text" && part.text === "D")) return;
+    delayed.resolve();
+    assert.equal(await swallowed, "handled");
+    assert.equal(await session.followUp("Y"), "queued");
+  });
+  await checkBudget("a handled rewrite retires its share of a mixed delivery count", async () => {
+    assert.equal(await session.followUp("D"), "queued");
+  }, [["start", 1], ["D", 1], ["Y", 2]]);
+  afterD();
 
   for (const boundary of ["settlement", "empty abort", "overtaking user"]) {
     delayed = Promise.withResolvers<void>();
@@ -431,6 +480,16 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   }, [["start", 1], ["X", 1]], async () => {
     await session.prompt("X");
     assert.equal(session.isIdle, true);
+    delayed.resolve();
+    await heldPrompt;
+  });
+  delayed = Promise.withResolvers<void>();
+  rewriting = Promise.withResolvers<void>();
+  await checkBudget("a pre-bound delayed prompt starting idle still cannot borrow a handled user input", async () => {
+    heldPrompt = retainedPrompt("delayed alias", { source: "extension", streamingBehavior: "followUp" });
+    await rewriting.promise;
+  }, [["start", 1], ["X", 1]], async () => {
+    await session.prompt("X");
     delayed.resolve();
     await heldPrompt;
   });
@@ -828,4 +887,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   resets.mock.resetCalls();
   await session.prompt("original");
   assert.deepEqual(deliveries.at(-1), ["rewritten", 1]);
+  await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  assert.equal(session.prompt, originalPrompt);
+  assert.equal(session.extensionRunner.emitInput, originalInput);
 });
