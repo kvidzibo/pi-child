@@ -67,15 +67,31 @@ test("shows inline choices and examples and previews only actual format changes"
 test("Cost follows Total by default and can be formatted and moved independently", async () => {
   const editor = open();
   assert(editor.plain(68).some(line => line.includes("Total") && line.includes("🪶 4 🤖 3")));
-  editor.press(keys.down, keys.down);
+  editor.press(keys.down, keys.down, keys.down);
   assert(editor.plain(68).some(line => /→ Cost\s+Off\s+Short\s+Long\s+≈\$1\.284\s*$/.test(line)));
   editor.press(keys.right, keys.altUp);
   assert(editor.plain(68).some(line => line.includes("→ Cost") && line.includes("≈$1.284 cost")));
   editor.press(keys.left, keys.left);
   assert(editor.plain(68).some(line => /→ Cost.*—/.test(line)));
   editor.press("\r");
-  assert.deepEqual(await editor.result, [defaultBar[0], { id: "cost", format: "off" },
-    { id: "total", format: "short" }, ...defaultBar.slice(3)]);
+  assert.deepEqual(await editor.result, [...defaultBar.slice(0, 2), { id: "cost", format: "off" },
+    { id: "total", format: "short" }, ...defaultBar.slice(4)]);
+});
+
+test("Warnings and Activity preview their timing details and move independently", async () => {
+  const editor = open();
+  assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("⚠ #2 Tool: bash 1:05")));
+  editor.press(keys.right, keys.altDown);
+  assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("(8m timeout)")));
+  editor.press(keys.left, keys.left, ...Array(5).fill(keys.down));
+  assert(editor.plain(80).some(line => line.includes("→ Activity") && line.trimEnd().endsWith("Tool: bash")));
+  editor.press(keys.right, keys.altUp);
+  assert(editor.plain(80).some(line => line.includes("→ Activity") && line.includes("Tool: bash 0:08")));
+  editor.press("\r");
+  const saved = await editor.result;
+  assert.deepEqual(saved?.[1], { id: "warnings", format: "off" });
+  assert.deepEqual(saved?.[5], { id: "activity", format: "long" });
+  assert.deepEqual(saved?.[6], { id: "elapsed", format: "short" });
 });
 
 test("moves the selected item with Alt+arrows and fallback keys without wrapping", async () => {

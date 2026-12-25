@@ -713,7 +713,8 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
 test("bottom bar preferences round trip and invalid layouts don't break other settings", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
-  const layout = [...defaultBar].reverse();
+  const layout = [...defaultBar.slice(1)].reverse();
+  layout.unshift(defaultBar[0]);
   const save = async (bottomBar: unknown) => {
     await writeFile(file, JSON.stringify({ bottomBar, concurrency: 7 }));
     const settings = await loadSettings();
@@ -722,6 +723,13 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
   };
   assert.deepEqual(await save(layout), layout);
   assert.deepEqual(await save(defaultBar.filter(item => item.id !== "total")), defaultBar);
+  const oldBar = layout.filter(item => item.id !== "warnings" && item.id !== "activity");
+  for (const format of ["short", "long", "off"] as const) {
+    const saved = oldBar.map(item => item.id === "elapsed" ? { ...item, format } : item);
+    const after = saved.findIndex(item => item.id === "elapsed") + 1;
+    assert.deepEqual(await save(saved), [{ id: "warnings", format: "short" }, ...saved.slice(0, after),
+      { id: "activity", format: format === "off" ? "off" : "short" }, ...saved.slice(after)]);
+  }
   const previous = layout.filter(item => item.id !== "cost");
   const legacy = previous.filter(item => item.id !== "total");
   for (const format of ["short", "long", "off"] as const) {
@@ -732,7 +740,7 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     const oldest = legacy.map(item => item.id === "indicator" ? { ...item, format } : item);
     assert.deepEqual(await save(oldest), [...oldest, { id: "total", format }, cost]);
   }
-  for (const invalid of [null, [], layout.slice(1), legacy.slice(0, -1), [layout[1], ...layout.slice(1)],
+  for (const invalid of [null, [], layout.slice(2), legacy.slice(0, -1), [layout[1], ...layout.slice(1)],
     [...layout, { id: "cost", format: "short" }], [...previous, { id: "cost", format: "invalid" }],
     [{ id: "unknown", format: "short" }, ...layout.slice(1)],
     [{ ...layout[0], format: "invalid" }, ...layout.slice(1)]]) {

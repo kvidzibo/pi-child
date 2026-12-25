@@ -126,7 +126,7 @@ structured `details` (one per `pi_child_wait` result or automatic message),
 not in the parent’s prompt. Answers over 2,000 characters for Light or 50,000
 for Standard are truncated with the path to the full transcript.
 
-With **Indicator** first in the bottom bar (the default), `∴` is visible
+With the default bottom bar, the **Indicator** (`∴`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
 While children run, the first slot doubles as the indicator. For example,
 `🪶🤖🪶 🪶 5 🤖 3  ≈$1.284  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means five Light and three
@@ -183,13 +183,14 @@ readings in the parent session, outside the model’s context. `/reload` and
 `/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
-task ID, elapsed time, cost and each count. Select a row with ↑/↓ and use ←/→ to
-choose **Off**, **Short** (the default) or **Long** (with a label). For example,
+task ID, elapsed time, activity, warnings, cost and each count. Select a row with
+↑/↓ and use ←/→ to choose **Off**, **Short** (the default) or **Long**. For example,
 **Total** can appear as `🪶 5 🤖 3` or `🪶 5 🤖 3 total`. Use Alt+↑/↓ to move a row.
 The list runs from left to right in the footer; hidden rows keep their place.
-When **Indicator** is the first enabled row, individual running slots appear
-together there. Move **Indicator** after another enabled row to display the
-fields separately and hide the idle icon. Turn **Running** off to keep
+The bar skips **Warnings** when deciding which row stays visible while idle.
+If **Indicator** comes first, individual running slots appear together there.
+Move **Indicator** after another enabled statistic to display the fields
+separately and hide the idle icon. Turn **Running** off to keep
 just the timed child’s icon, or **Indicator** off to show only the slots.
 The examples show sample values while the footer previews live data.
 Press Enter to save in `pi-child.json` or Esc to discard changes.
@@ -279,10 +280,15 @@ does not change the child deadline, parent commands or warning thresholds.
 
 ## Stall detection
 
-Open **/pi-child → Stall detection** to change the defaults below. The footer
-shows the longest-running child's current activity beside its elapsed time.
-Warnings lead the footer with the affected ID, even if the timer is hidden.
-Open the overview for phase durations, or **Tasks this request** for a snapshot.
+Open **/pi-child → Stall detection** to change the defaults below. By default,
+**Activity** shows the longest-running child's current phase beside its timer.
+The **Warnings** row comes first and shows the affected ID, phase and phase duration.
+If the warning already shows that child's phase, Activity doesn't repeat it.
+
+In **/pi-child → Bottom bar**, move or hide either row without changing
+**Elapsed time**. **Long** adds the phase duration to Activity and the child's
+timeout to Warnings. Hiding footer warnings doesn't affect stall detection,
+warnings in the Children list or parent notices.
 
 | Clock | UI warning | Parent notice or action |
 | --- | --- | --- |
