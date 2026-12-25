@@ -121,8 +121,10 @@ Each launch starts a new session. Pi saves child transcripts separately from
 the normal `/resume` list, even if the parent uses `--no-session`. The default path is
 `~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`
 under the active Pi agent directory. Transcripts can contain prompts, file contents
-and command output. Successful results include the child session ID and absolute
-path alongside the answer.
+and command output. Successful results keep the session ID and absolute path in
+structured `details` (one per `pi_child_wait` result or automatic message),
+not in the parent’s prompt. Answers over 2,000 characters for Light or 50,000
+for Standard are truncated with the path to the full transcript.
 
 The footer stays hidden until the first child starts. For example,
 `∴ Σ 8  ≈$1.284  #5 1:23  ▪▪▪  ◕ 1  ✔ 3  ✘ 1` means eight children on the current
@@ -308,9 +310,12 @@ and never change the independent child timeout.
 local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact name as
 `contextPreset` in `pi-child.json`. Choose **Default** to follow the child
 model's assignment, or use normal discovery if there is none.
+
 **Light Pi Context** is independent: the Light model, thinking level and
 optional preset are stored together in `light` as `model`, `thinking` and
-`contextPreset`. Light does not inherit Standard’s preset.
+`contextPreset`. Light does not inherit Standard’s preset. Pi Child skips duplicate
+Light scope and reporting instructions when Pi Context advertises the matching
+bundled rules. Missing rules and older presets keep the built-in guidance.
 
 **Breaking change:** Update Pi Context to 0.36.0 or later and update all its
 consumers together. Old role assignments are ignored. Before launching any
