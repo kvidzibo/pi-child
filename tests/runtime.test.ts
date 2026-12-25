@@ -119,7 +119,12 @@ test("automatic parent activation across sessions, background delegation, worker
         if (PI_CONTEXT_ROLE || PI_CONTEXT_PRESET === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
         if (PI_CONTEXT_PRESET === "Worker") {
           writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
-          if (mode() === "[]") writeSync(1, "Worker starting\\n");
+          if (mode() === "[]" || mode().includes("lost")) writeSync(1, "Worker starting\\n");
+          if (mode().includes("priced")) pi.on("session_start", () => pi.appendUsage({
+            kind: "startup", provider: "fixture", model: "worker",
+            usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10,
+              cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 } },
+          }));
           for (const fingerprint of JSON.parse(mode())) {
             pi.events.on("pi-context:active-v1", ({reply}) => {
               if (fingerprint === "lost") process.send = () => true;
@@ -548,6 +553,10 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
     assert.deepEqual(blocked.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]], mode);
   }
+  await writeFile(marker, JSON.stringify(["priced"]));
+  const priced = await command("parallel checks");
+  assert.deepEqual(priced.tasks.map(task => [task.tokens, task.cost, task.partial]),
+    [[10, 0.25, undefined], [10, 0.25, undefined]], "keep usage recorded by startup extensions");
   await writeFile(marker, JSON.stringify(["lost"]));
   const lost = await command("parallel checks");
   assert.equal(workerRequests(), after);

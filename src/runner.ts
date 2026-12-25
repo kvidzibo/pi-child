@@ -157,11 +157,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     }
     child.on("message", message => {
       if (attemptSignal.aborted) return;
-      if (message === "pi-child-rejected") {
-        rejectedBeforeStart = true;
-        monitor?.stop(); // Don't replay a rejected prompt during slow worker shutdown.
-        return;
-      }
       if (message === "pi-child-guarded") {
         startupSafe = true;
         return;
@@ -192,9 +187,16 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
             if (error && child.connected) child.disconnect();
           });
         }
-      } else if (message.type === "pi-child-context") {
-        if ("cost" in message && validCost(message.cost)) live.cost = message.cost;
+      } else if (message.type === "pi-child-context" || message.type === "pi-child-rejected") {
+        if ("cost" in message && validCost(message.cost)) live.cost = Math.max(live.cost ?? 0, message.cost);
         if ("partial" in message && message.partial === true) live.partial = true;
+        if (message.type === "pi-child-rejected") {
+          rejectedBeforeStart = true;
+          monitor?.stop(); // Don't replay a rejected prompt during slow worker shutdown.
+          if ("tokens" in message && typeof message.tokens === "number" && Number.isSafeInteger(message.tokens) &&
+              message.tokens > 0) live.tokens = message.tokens;
+          return;
+        }
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
@@ -214,18 +216,23 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     child.stdin.end("Assigned task:\n" + task);
     const outcome = await done.catch(error => ({ error }));
     controls.wrapUp.removeEventListener("abort", sendControl);
-    // Startup output from an extension isn't an answer to a rejected prompt.
-    const failed = rejectedBeforeStart || "error" in outcome || outcome.code !== 0 || !output.trim();
-    // Guard-confirmed rejections have no turn to scan. Don't let a stalled
-    // directory lookup turn that known zero into an unknown price.
-    const noRequest = rejectedBeforeStart && live.cost === undefined && !live.partial;
-    const lookup = noRequest ? Promise.resolve(undefined) : readdir(sessionDir, { withFileTypes: true }).then(files => {
+    // Pi warns on stderr when --session-id intentionally creates a fresh session.
+    const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
+    const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
+    // The guard supplies final startup usage. There is no turn to scan or retry,
+    // and startup output from an extension isn't an answer to a rejected prompt.
+    if (rejectedBeforeStart) {
+      if ("error" in outcome) throw outcome.error;
+      throw new Error(error || "Child rejected the prompt before startup.");
+    }
+    // Match our ID even for a failed run: earlier turns may already have used tokens.
+    const failed = "error" in outcome || outcome.code !== 0 || !output.trim();
+    const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
       const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
       return file && join(sessionDir, file.name);
     });
     // Each scan replaces that attempt's cumulative IPC reading, never adds to it.
-    if (noRequest) live.cost = 0;
-    else scans.push(lookup.then(async path => {
+    scans.push(lookup.then(async path => {
       accounting.signal.throwIfAborted();
       const saved = path && await sessionUsage(path, accounting.signal);
       if (saved) live.tokens = saved.tokens;
@@ -240,17 +247,14 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       // A worker can hit its gate deadline before our startup watchdog if
       // every activity report was lost. Preserve the single safe retry only
       // when we saw the closed gate and never sent permission to open it.
-      if (!rejectedBeforeStart && code === startupAckTimeoutExit && startupSafe && !retry && monitor?.settings.retry && !monitor.toolStarted) {
+      if (code === startupAckTimeoutExit && startupSafe && !retry && monitor?.settings.retry && !monitor.toolStarted) {
         throw retryAttempt;
       }
-      // Pi warns on stderr when --session-id intentionally creates a fresh session.
-      const warning = `Warning: No project session found with id '${sessionId}'; creating a new session with that id.`;
-      const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
       throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
     }
     // The answer needs a session reference, but accounting can outlive execution.
     const sessionFile = await untilAborted(lookup, signal);
-    if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
+    if (!sessionFile) throw new Error(error || `Child session ${sessionId} not found in ${sessionDir}.`);
     const truncated = output.length === captureLimit || output.trimEnd().length > outputLimit;
     const text = truncated
       ? output.slice(0, outputLimit).replace(/[\uD800-\uDBFF]$/, "") + "\n[Child output truncated] Transcript: " + sessionFile

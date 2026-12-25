@@ -141,11 +141,14 @@ export default function guard(pi: ExtensionAPI) {
   // results. A null estimate after compaction clears the pre-compaction reading.
   const counter = new UsageCounter();
   let counted = 0;
-  function reportContext(_event: unknown, ctx: ExtensionContext) {
-    if (!process.connected) return;
+  function countUsage(ctx: ExtensionContext) {
     // Worker entries are append-only; compaction changes context, not spend.
     const entries = ctx.sessionManager.getEntries();
     while (counted < entries.length) counter.add(entries[counted++]);
+  }
+  function reportContext(_event: unknown, ctx: ExtensionContext) {
+    if (!process.connected) return;
+    countUsage(ctx);
     process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage(), ...counter.price }, () => {});
   }
   pi.on("turn_end", reportContext);
@@ -157,7 +160,16 @@ export default function guard(pi: ExtensionAPI) {
       console.error(reason);
       // Only the initial print prompt is proof of a pre-request rejection.
       // A later extension input can be handled after a paid turn.
-      if (!run && source === "interactive" && process.connected) process.send?.("pi-child-rejected", () => {});
+      if (!run && source === "interactive" && process.connected) {
+        // Startup extensions can append usage before Pi creates a transcript.
+        try {
+          countUsage(ctx);
+          const price = counter.price.cost === undefined && !counter.price.partial ? { cost: 0 } : counter.price;
+          process.send?.({ type: "pi-child-rejected", tokens: counter.tokens, ...price }, () => {});
+        } catch {
+          // Pi continues on input handler exceptions. Never let reporting unblock the prompt.
+        }
+      }
       return { action: "handled" } as const;
     }
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
