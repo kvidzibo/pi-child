@@ -214,9 +214,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     child.stdin.end("Assigned task:\n" + task);
     const outcome = await done.catch(error => ({ error }));
     controls.wrapUp.removeEventListener("abort", sendControl);
-    // Match our ID even for a failed run: earlier turns may already have used tokens.
     // Startup output from an extension isn't an answer to a rejected prompt.
     const failed = rejectedBeforeStart || "error" in outcome || outcome.code !== 0 || !output.trim();
+    // Match our ID even for a failed run: earlier turns may already have used tokens.
     const lookup = readdir(sessionDir, { withFileTypes: true }).then(files => {
       const file = files.find(f => f.isFile() && f.name.endsWith(`_${sessionId}.jsonl`));
       return file && join(sessionDir, file.name);
@@ -226,8 +226,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       accounting.signal.throwIfAborted();
       // Only the guard can confirm a pre-request rejection. Keep any usage
       // evidence and don't infer zero from stderr or a missing transcript.
-      if (!path && rejectedBeforeStart && !("error" in outcome) && outcome.code === 0 &&
-          live.cost === undefined && !live.partial) {
+      if (!path && rejectedBeforeStart && live.cost === undefined && !live.partial) {
         live.cost = 0;
         return;
       }
@@ -244,7 +243,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       // A worker can hit its gate deadline before our startup watchdog if
       // every activity report was lost. Preserve the single safe retry only
       // when we saw the closed gate and never sent permission to open it.
-      if (code === startupAckTimeoutExit && startupSafe && !retry && monitor?.settings.retry && !monitor.toolStarted) {
+      if (!rejectedBeforeStart && code === startupAckTimeoutExit && startupSafe && !retry && monitor?.settings.retry && !monitor.toolStarted) {
         throw retryAttempt;
       }
       // Pi warns on stderr when --session-id intentionally creates a fresh session.
