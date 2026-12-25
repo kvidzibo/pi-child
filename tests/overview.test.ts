@@ -580,6 +580,32 @@ test("prompts, close hint and task dividers share a reading column capped at 140
   }
 });
 
+test("wide child status rows expand the list only as needed and keep actions clickable", t => {
+  const { manager, submit, click, overview, target } = setup(t);
+  submit("x".repeat(160));
+  submit("next");
+  const task = manager.tasks[0];
+  task.activity = { label: "Tool: run_integration_tests_with_coverage", since: 0, warning: false, timeoutMinutes: 10 };
+  task.context = { tokens: 43600, contextWindow: 128000 };
+  task.cost = 1.284;
+  click("0:00");
+  const wide = overview(220);
+  assert.match(wide[3], /running .*≈\$1\.284 .*Tool: .*ctx .*0 tool calls +\[ Ask to wrap up \]$/);
+  const end = visibleWidth(wide[3]);
+  assert.ok(end > 141 && end < 219);
+  assert.equal(visibleWidth(wide[1]), end);
+  assert.equal(wide[4], " " + "x".repeat(140));
+  assert.equal(wide[6], " " + "─".repeat(end - 1));
+  assert.equal(overview(end + 1)[3], wide[3], "exact fit with both insets");
+  const narrow = overview(end);
+  assert.ok(narrow.every(line => visibleWidth(line) <= end));
+  assert.match(narrow[4], /0 tool calls +\[ Ask to wrap up \]$/);
+  const ask = "[ Ask to wrap up ]";
+  const hit = target(ask, 220);
+  assert.ok(hit("press", ask.length - 1) && hit("click", ask.length - 1));
+  assert.equal(task.wrapRequested, true);
+});
+
 test("tier slots stay clickable next to neighboring statuses when the price no longer fits", async t => {
   const { manager, click, overview, bottom } = setup(t);
   manager.configure({ ...manager.limits, concurrency: 2 });
