@@ -14,6 +14,8 @@ import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
+const lightOutputLimit = 2_000;
+
 function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
   if (tier === "light") {
@@ -23,7 +25,9 @@ function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[]
       ["worker/report-results/light", "Only run assigned checks or gather facts. Don't edit source or fix failures. " +
         "Briefly report commands and exit status or file:line evidence, plus blockers."],
     ];
-    const prompt = [timeout], fallback: string[] = [];
+    const budget = "Lead with results, blockers and key evidence. " +
+      `Aim for ≤1600 characters; answers are truncated after ${lightOutputLimit}.`;
+    const prompt = [timeout, budget], fallback: string[] = [];
     for (const [id, text] of rules) (ruleIds.includes(id) ? fallback : prompt).push(text);
     return { prompt: prompt.join(" "), fallback: fallback.join(" ") || undefined };
   }
@@ -201,7 +205,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
-    const outputLimit = controls.tier === "light" ? 2_000 : 50_000;
+    const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
     // Allow Pi's final newline and one extra character to detect overflow.
     const captureLimit = outputLimit + 2;
     let output = "", diagnostics = "";

@@ -753,7 +753,9 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   }
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
   assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
+  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 2000/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
+  assert.doesNotMatch(JSON.stringify(workers[2].messages), /Aim for ≤1600 characters/);
   assert.ok(workers[2].tools.some(t => t.function.name === "edit"));
   const results = parent.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
   assert.match(results, /Light Child #1 completed:\s*test failed, exit 1/);
@@ -889,7 +891,8 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     assert.match(system, /allow time to report partial results/);
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
-  assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s.");
+  assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s. " +
+    "Lead with results, blockers and key evidence. Aim for ≤1600 characters; answers are truncated after 2000.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);
   assert.doesNotMatch(partial!, /Never delegate/);
