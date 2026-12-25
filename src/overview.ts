@@ -475,10 +475,11 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   // Align usage next to the statuses, independent of the terminal's right edge.
   const elapsedMs = (task: Task) =>
     task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt;
-  let statusWidth = 0, longest = 0, mostTokens = 0;
+  let statusWidth = 0, tierWidth = 0, longest = 0, mostTokens = 0;
   for (const task of tasks) {
     const icon = states[task.state][1];
     statusWidth = Math.max(statusWidth, visibleWidth(`#${task.taskId}  ${icon} ${task.state}`));
+    if (task.tier) tierWidth = Math.max(tierWidth, tierLabel[task.tier].length);
     longest = Math.max(longest, elapsedMs(task) ?? 0);
     mostTokens = Math.max(mostTokens, task.tokens ?? 0);
   }
@@ -493,7 +494,8 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     const tokens = task.tokens === undefined || task.finishedAt === undefined ? "" :
       task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
     const { activity, context } = task;
-    const stats: string[] = task.tier ? [muted(tierLabel[task.tier])] : [];
+    const stats: string[] = [];
+    if (tierWidth) stats.push(muted((task.tier ? tierLabel[task.tier] : "—").padStart(tierWidth)));
     if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
       ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
     if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
@@ -513,8 +515,9 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   }
   // Keep counts and actions aligned even when phases and context lengths differ.
   const live = running.map(metadata);
+  const tierSpace = tierWidth ? tierWidth + separator.length : 0;
   const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
-    view.context ? statusWidth + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
+    view.context ? statusWidth + tierSpace + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
   let moreRows = false;
   for (const [i, task] of tasks.entries()) {
     // The editor pages through the preview, so look one page ahead. In the
