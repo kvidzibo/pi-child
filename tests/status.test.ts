@@ -88,14 +88,14 @@ test("an unconfirmed empty turn marks a live subtotal partial through completion
     record(Promise.resolve(counter.price));
   });
   await Promise.resolve();
-  assert.deepEqual(readings, ["≈$0.250", "≈$0.250", "≈$0.250 partial"]);
+  assert.deepEqual(readings, ["≈$0.250", "≈$0.250", "≈$0.250 ⚠"]);
   finish.resolve();
   await manager.collect(true);
   const snapshot = await manager.snapshot();
-  assert.equal(status(), "≈$0.250 partial");
+  assert.equal(status(), "≈$0.250 ⚠");
   manager.restore(snapshot);
   bar.paint();
-  assert.equal(status(), "≈$0.250 partial");
+  assert.equal(status(), "≈$0.250 ⚠");
 });
 
 test("cancellation before run starts leaves the known branch total complete after restore", async t => {
@@ -136,10 +136,10 @@ test("a rejected preset stays failed without making the footer partial; unknown 
   });
   await manager.collect(true);
   const second = await manager.snapshot(2);
-  assert.equal(status(), "≈$0.250 partial" + gap + "✘ 3");
+  assert.equal(status(), "≈$0.250 ⚠" + gap + "✘ 3");
   manager.restore(second, [first]);
   bar.paint();
-  assert.equal(status(), "≈$0.250 partial" + gap + "✘ 3");
+  assert.equal(status(), "≈$0.250 ⚠" + gap + "✘ 3");
 });
 
 test("partial prices, legacy data, queued cancellations and zero are distinct", t => {
@@ -155,12 +155,12 @@ test("partial prices, legacy data, queued cancellations and zero are distinct", 
   assert.match(status()!, /∴ 2\s+≈\$0\.000\s+#1/);
   for (const bad of [undefined, "3", NaN, -1, Infinity]) {
     restore(bad, 1);
-    assert.match(status()!, /∴ 2\s+≈\$0\.000 partial/);
+    assert.match(status()!, /∴ 2\s+≈\$0\.000 ⚠/);
   }
   restore(1.342, 1, true);
-  assert.match(status()!, /∴ 2\s+≈\$1\.342 partial/);
+  assert.match(status()!, /∴ 2\s+≈\$1\.342 ⚠/);
   bar.setBar(defaultBar.map(item => item.id === "cost" ? { ...item, format: "off" } : item));
-  assert.doesNotMatch(status()!, /≈|\$|partial|·/);
+  assert.doesNotMatch(status()!, /≈|\$|⚠|·/);
 });
 
 test("the footer shows live runtime, freezes on completion and survives new requests until disabled", async t => {

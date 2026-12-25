@@ -115,6 +115,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
 
     const { theme } = ui;
+    const warningIcon = () => icons.render(theme, "warning", "⚠");
     function stat(color: ThemeColor, icon: string, count: number, aligned = false) {
       const glyph = icons.render(theme, color, icon);
       return (aligned ? alignRight(glyph, 2) : glyph) + " " + theme.fg("text", String(count).padStart(aligned ? 2 : 1, blank));
@@ -177,7 +178,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
         addPrice(price, task);
       }
       values.total = counts(totals, "muted", aligned);
-      values.cost = formatCost(theme, price);
+      if (enabled("cost")) values.cost = formatCost(theme, price, warningIcon);
     }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
@@ -190,9 +191,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const { label, since, timeoutMinutes } = warned.activity;
       const more = warnings > 1 ? ` +${warnings - 1}` : "";
       const timeout = warning.format === "long" ? ` (${timeoutMinutes}m timeout)` : "";
-      const head = `⚠ #${warned.taskId}${more}`;
-      warningWidth = visibleWidth(head + "…");
-      values.warnings = theme.fg("warning", `${head} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
+      const icon = warningIcon();
+      const prefix = icon + (visibleWidth(icon) === 1 ? " " : "");
+      const head = `#${warned.taskId}${more}`;
+      warningWidth = visibleWidth(prefix + head + "…");
+      values.warnings = prefix + theme.fg("warning", `${head} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
     }
     // Avoid repeating the same phase, but keep it visible if warnings are off.
     const activity = enabled("activity");
@@ -207,7 +210,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
 
-    fit = aligned || !!(enabled("cost") && values.cost);
+    fit = aligned || !!values.cost;
     const text = aligned ? shortBar(values, space, trailing, warningWidth, shown) : customBar();
     panel.setFooterVisible(!!text);
     const next = text ? statusMark + text + statusMark : undefined;

@@ -63,12 +63,14 @@ test("status glyphs fill one row and use the current theme colour", t => {
   const { render, writes } = kitty(t);
   const rgb = [12, 34, 56];
   const colors = theme(rgb);
-  const statuses = [["∴", "accent", 2], ["◕", "warning", 2], ["✔", "success", 3], ["✘", "error", 2]] as const;
-  for (const [glyph, color, columns] of statuses) {
+  const statuses = [
+    ["∴", "accent", 2, 1], ["◕", "warning", 2, 1], ["✔", "success", 3, 1],
+    ["✘", "error", 2, 2], ["⚠", "warning", 2, 3],
+  ] as const;
+  for (const [glyph, color, columns, edgeRows] of statuses) {
     const text = render(colors, color, glyph);
     const { alpha } = decode(writes.at(-1)!, text, columns);
-    const width = columns * 18;
-    const edge = glyph === "✘" ? 2 * width : width;
+    const edge = edgeRows * columns * 18;
     assert.ok(alpha.subarray(0, edge).some(Boolean), `${glyph} reaches the top of the row`);
     assert.ok(alpha.subarray(-edge).some(Boolean), `${glyph} reaches the bottom of the row`);
   }
