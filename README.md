@@ -124,8 +124,9 @@ the normal `/resume` list, even if the parent uses `--no-session`. The default p
 under the active Pi agent directory. Transcripts can contain prompts, file contents
 and command output. Successful results keep the session ID and absolute path in
 structured `details` (one per `pi_child_wait` result or automatic message),
-not in the parent’s prompt. Answers over 2,000 characters for Light or 50,000
-for Standard are truncated with the path to the full transcript.
+not in the parent’s prompt. Light workers are asked to lead with results, blockers
+and key evidence and aim for at most 1,600 characters. Answers over 2,000 characters
+for Light or 50,000 for Standard are truncated with the path to the full transcript.
 
 With the default bottom bar, the **Indicator** (`∴`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
