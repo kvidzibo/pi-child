@@ -230,14 +230,17 @@ test("tier slots follow admission order and the indicator follows the timer thro
   assert.equal(status(), "🪶 0:00");
 });
 
-test("only a leading enabled indicator stays visible before launch and shares the first slot", async t => {
+test("the first enabled row pins either empty running slots or the shared indicator", async t => {
   const { manager, bar, status } = setup(t);
   const indicator = { id: "indicator", format: "short" } as const;
   const running = { id: "running", format: "long" } as const;
   const off = { ...indicator, format: "off" } as const;
+  const idle = "\u00a0▫\u00a0▫ 0/2 running";
   bar.setBar([off, running]);
-  assert.equal(status(), undefined);
+  assert.equal(status(), idle);
   bar.setBar([running, indicator]);
+  assert.equal(status(), idle);
+  bar.setBar([{ id: "total", format: "short" }, running]);
   assert.equal(status(), undefined);
   bar.setBar([{ id: "cost", format: "off" }, indicator, running]);
   assert.equal(status(), "∴");
@@ -250,7 +253,13 @@ test("only a leading enabled indicator stays visible before launch and shares th
   assert.equal(status(), "🤖\u00a0▫ 1/2 running");
   gate.resolve();
   await manager.collect(true);
-  assert.equal(status(), undefined);
+  assert.equal(status(), idle);
+  bar.setBar([{ id: "running", format: "short" }]);
+  assert.equal(status(), "\u00a0▫\u00a0▫");
+  manager.configure({ ...manager.limits, concurrency: Number.MAX_SAFE_INTEGER });
+  assert.equal(status(), "▫".repeat(12));
+  bar.setBar([running]);
+  assert.equal(status(), "0/9007199254740991 running");
 });
 
 test("tier counts replace individual slots when the limit cannot be drawn exactly", async t => {

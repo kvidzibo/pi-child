@@ -21,7 +21,7 @@ function capacity(theme: ExtensionUIContext["theme"], running: number, limit: nu
 
   // Scale large limits without showing an empty or full meter for partial use.
   // A limit lowered below the current running count also counts as full.
-  const occupied = running >= limit ? width
+  const occupied = running === 0 ? 0 : running >= limit ? width
     : Math.max(1, Math.min(width - 1, Math.round(running / limit * width)));
   const meter = theme.fg("accent", "▪".repeat(occupied)) + theme.fg("dim", "▫".repeat(width - occupied));
   return long ? meter + " " + ratio : meter;
@@ -88,9 +88,9 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const first = layout.find(item => item.format !== "off");
     const pinned = first?.id === "indicator";
     const meter = layout.find(item => item.id === "running" && item.format !== "off");
-    if (running.length && meter) {
+    if (meter && (running.length || first === meter)) {
       const tiered = running.some(Boolean);
-      const individual = tiered && limit <= 12 && running.length <= limit;
+      const individual = (!running.length || tiered) && limit <= 12 && running.length <= limit;
       let slots = "";
       if (individual) {
         slots = running.map((tier, i) => icons.render(theme, "accent", tier ? tierIcon[tier] : "∴", i % 2 === 1)).join("") +

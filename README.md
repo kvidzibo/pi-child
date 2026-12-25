@@ -151,8 +151,11 @@ The indicator shows the timed child’s tier: 🪶 Light, 🤖 Standard or ∴ u
 empty slots (`▫`). For example, `🪶🤖🪶▫▫` means two Light and one Standard child
 are running with two slots free. Above 12 slots, or if you lower the limit
 below the number already running, the bar groups counts by tier instead.
-**Long** adds the exact ratio (`3/5 running`). Both hide when no children
-are running. Counts after the clock (`◕`) are waiting children grouped by tier.
+**Long** adds the exact ratio (`3/5 running`). When **Running** is the first
+enabled row, the meter stays visible while idle (`▫▫▫` or `▫▫▫ 0/3 running`).
+Click it in fullscreen to open the list, even before the first launch.
+Otherwise the meter hides while idle. Counts after the clock (`◕`) are
+waiting children grouped by tier.
 
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
