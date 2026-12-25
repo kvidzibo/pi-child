@@ -35,6 +35,16 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
   }
 });
 
+test("a malformed Light profile requires repair rather than silently defaulting to Standard", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  for (const light of [null, false, {}, { model: "fixture/cheap" },
+    { model: "fixture/cheap", thinking: "low", contextPreset: "bad\nname" }]) {
+    await writeFile(file, JSON.stringify({ model: "fixture/worker", thinking: "high", light }));
+    await assert.rejects(loadSettings(), /Invalid Light/);
+  }
+});
+
 test("stall settings default missing and invalid groups without undoing opt-outs", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
@@ -554,7 +564,7 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
         const screen = picker.render(100).join("\n");
         assert.match(screen, /Model Name: child/);
         assert.doesNotMatch(screen, /extra/);
-        assert.match(hint?.[0] ?? "", /child default/);
+        assert.match(hint?.[0] ?? "", /Standard child model/);
         if (refreshCount === 2) {
           picker.handleInput("\t");
           picker.handleInput("extra");
@@ -615,7 +625,8 @@ test("guided Children list previews branch history and shares saved views with F
     assert.match(screen(), /Children list +Default/);
     assert.match(screen(), /Tasks this request +1/);
     assert.doesNotMatch(screen(), /Pi Context/);
-    for (let i = 0; i < 7; i++) key("j");
+    assert.match(screen(), /Light model +Off/);
+    for (let i = 0; i < 8; i++) key("j");
     assert.match(screen(), /→ Children list/);
     key("\r");
   };
@@ -654,7 +665,7 @@ test("Children list works without tasks and repair stays staged until explicitly
       (screen, key) => {
         assert.match(screen(), /Repair mode/);
         assert.doesNotMatch(screen(), /Tasks this request/);
-        for (let i = 0; i < 8; i++) key("j");
+        for (let i = 0; i < 9; i++) key("j");
         key("\r");
       },
       (screen, key) => {

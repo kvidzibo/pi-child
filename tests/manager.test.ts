@@ -34,6 +34,18 @@ test("parallel submissions reserve budget immediately, run in FIFO order, and re
   assert.deepEqual(manager.tasks.map(t => t.taskId), [4], "the menu still lists only this request after a steer");
 });
 
+test("tier follows submissions through the queue, failures and restored history", async () => {
+  const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 10 }, () => {});
+  manager.submit("check", undefined, async () => { throw new Error("blocked"); }, "light");
+  manager.submit("fix", undefined, async (_signal, _usage, _context, _monitor, controls) => controls.tier, "standard");
+  assert.deepEqual(await manager.collect(true), [
+    { taskId: 1, tier: "light", error: "blocked", cancelled: false },
+    { taskId: 2, tier: "standard", value: "standard" },
+  ]);
+  manager.restore(await manager.snapshot());
+  assert.deepEqual(manager.allTasks.map(t => t.tier), ["light", "standard"]);
+});
+
 test("token accounting after the deadline cannot time out a finished worker or hold its slot", async t => {
   const timer = new AbortController();
   t.mock.method(AbortSignal, "timeout", () => timer.signal);

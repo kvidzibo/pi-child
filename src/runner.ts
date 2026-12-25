@@ -14,10 +14,21 @@ import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "
 import { spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
-function instructions(commandTimeout: number) {
+function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
-  return "Never delegate. Complete and verify the task. Report changed files, checks, results and blockers briefly. " +
-    timeout + " On timeout check partial results; narrow the command or justify a longer timeout.";
+  if (tier === "light") {
+    // Match enabled, visible rule IDs, never a preset name (local copies can be edited).
+    const rules = [
+      ["worker/implementation-only", "Never delegate."],
+      ["worker/report-results/light", "Only run assigned checks or gather facts. Don't edit source or fix failures. " +
+        "Briefly report commands and exit status or file:line evidence, plus blockers."],
+    ];
+    const prompt = [timeout], fallback: string[] = [];
+    for (const [id, text] of rules) (ruleIds.includes(id) ? fallback : prompt).push(text);
+    return { prompt: prompt.join(" "), fallback: fallback.join(" ") || undefined };
+  }
+  return { prompt: "Never delegate. Complete and verify the task. Report changed files, checks, results and blockers briefly. " +
+    timeout + " On timeout check partial results; narrow the command or justify a longer timeout." };
 }
 
 const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
@@ -112,12 +123,14 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const { plan, endpoint, agentDir, sessionDir } = prepared ??= await prepare(attemptSignal);
     attemptSignal.throwIfAborted();
     const sessionId = randomUUID();
+    const { prompt, fallback } = instructions(controls, plan?.ruleIds);
     const args = [
       "--print", "--session-dir", sessionDir, "--session-id", sessionId,
       "--model", config.model, "--thinking", config.thinking,
       "-e", guard,
-      "--append-system-prompt", instructions(controls.commandTimeout),
+      "--append-system-prompt", prompt,
     ];
+    if (controls.tier === "light") args.push("--tools", "read,bash");
     if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
     // Do not pass the parent's role or preset verification token to a fresh worker.
     const env = { ...process.env };
@@ -130,7 +143,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
-        PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout),
+        PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
         PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,
@@ -179,10 +192,12 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
-    const outputLimit = 50_000;
+    const outputLimit = controls.tier === "light" ? 2_000 : 50_000;
+    // Allow Pi's final newline and one extra character to detect overflow.
+    const captureLimit = outputLimit + 2;
     let output = "", diagnostics = "";
     child.stdout.setEncoding("utf8").on("data", data => {
-      if (output.length <= outputLimit) output = (output + data).slice(0, outputLimit + 1);
+      if (output.length < captureLimit) output = (output + data).slice(0, captureLimit);
     });
     child.stderr.setEncoding("utf8").on("data", data => {
       diagnostics = (diagnostics + data).slice(-4096);
@@ -223,10 +238,13 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       const error = stripVTControlCharacters(diagnostics).replace(warning, "").trim();
       throw new Error(error || (code === 0 ? "Child returned no answer." : "Child exited with " + (termination ?? code)));
     }
-    const text = output.length > outputLimit ? output.slice(0, outputLimit) + "\n[Child output truncated]" : output.trim();
     // The answer needs a session reference, but accounting can outlive execution.
     const sessionFile = await untilAborted(lookup, signal);
     if (!sessionFile) throw new Error(`Child session ${sessionId} not found in ${sessionDir}.`);
+    const truncated = output.length === captureLimit || output.trimEnd().length > outputLimit;
+    const text = truncated
+      ? output.slice(0, outputLimit).replace(/[\uD800-\uDBFF]$/, "") + "\n[Child output truncated] Transcript: " + sessionFile
+      : output.trim();
     return { text, sessionId, sessionFile };
   }
 

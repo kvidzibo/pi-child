@@ -54,7 +54,12 @@ export default function guard(pi: ExtensionAPI) {
     process.channel?.unref(); // A message listener would otherwise keep the print worker alive.
   });
   pi.on("session_shutdown", () => { process.off("message", control); });
-  pi.on("before_agent_start", (_, ctx) => {
+  pi.on("before_agent_start", (event, ctx) => {
+    // With the legacy rule extension, Pi Context resolves the preset but skips rule injection.
+    const fallback = process.env.PI_CHILD_LIGHT_FALLBACK;
+    if (fallback && pi.getCommands().some(c => c.source === "extension" && c.name === "pi-model-rules")) {
+      event.systemPromptOptions.appendSystemPrompt += " " + fallback;
+    }
     if (run) return;
     run = ctx;
     if (requested) return { message: wrapUp };

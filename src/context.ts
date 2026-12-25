@@ -22,6 +22,7 @@ export function presets(events: Events) {
 interface Plan {
   fingerprint: string;
   extensions?: string[];
+  ruleIds?: string[];
 }
 
 // Slow provider and preset lookups must not hold the worker slot after cancellation.
@@ -48,5 +49,6 @@ export async function launchPlan(events: Events, model: string, cwd: string, sig
     return;
   }
   if (typeof plan?.fingerprint !== "string" || !plan.fingerprint) throw new Error("Missing Pi Context preset fingerprint.");
-  return { fingerprint: plan.fingerprint, extensions: plan.extensions, preset };
+  return { fingerprint: plan.fingerprint, extensions: plan.extensions, preset,
+    ...(Array.isArray(plan.ruleIds) && { ruleIds: plan.ruleIds }) };
 }

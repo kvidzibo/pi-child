@@ -597,6 +597,23 @@ test("inline stats align running and completed times without dangling separators
   assert.equal(lines[6], " #1  ✓ completed  ·  0:31  ·  53,183 tokens  ·  0 tool calls");
 });
 
+test("Light, Standard and legacy rows align elapsed times and tokens", async t => {
+  const { manager, click, overview } = setup(t);
+  for (const tier of [undefined, "standard", "light"] as const) {
+    manager.submit("check", undefined, async (_, record) => record(Promise.resolve({ tokens: 123 })), tier);
+  }
+  await manager.collect(true);
+  manager.restore(await manager.snapshot());
+  click("Σ");
+  const lines = overview().filter(line => line.includes("123 tokens"));
+  assert.equal(lines.length, 3);
+  for (const [i, label] of ["Light", "Standard", "—"].entries()) {
+    assert.ok(lines[i].includes(label));
+    assert.equal(lines[i].indexOf("0:00"), lines[0].indexOf("0:00"));
+    assert.equal(lines[i].indexOf("123 tokens"), lines[0].indexOf("123 tokens"));
+  }
+});
+
 test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {
   const { manager, click, overview, above } = setup(t);
   const running = Promise.withResolvers<(usage: unknown) => void>();
