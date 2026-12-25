@@ -3,7 +3,10 @@ import test, { type TestContext } from "node:test";
 import {
   FooterComponent, type ExtensionUIContext, type ExtensionWidgetOptions, type TerminalInputHandler,
 } from "@earendil-works/pi-coding-agent";
-import { Container, stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import {
+  Container, hyperlink, ScrollView, stripTerminalSequences, truncateToWidth, TuiAltScreen, visibleWidth, VStack,
+  type Component, type TUI,
+} from "@earendil-works/pi-tui";
 import { Manager } from "../src/manager.ts";
 import { footer } from "../src/status.ts";
 import { defaultView, type View } from "../src/view.ts";
@@ -18,7 +21,7 @@ type WidgetFactory = (tui: TUI, theme: ExtensionUIContext["theme"]) => Widget;
 
 const f3 = "\x1bOR", f4 = "\x1bOS", f6 = "\x1b[17~";
 function setup(t: TestContext, existingHandler?: Component["handleMouse"], view = defaultView,
-  save: NonNullable<Parameters<typeof footer>[4]> = async () => true) {
+  save: NonNullable<Parameters<typeof footer>[4]> = async () => true, screen?: TuiAltScreen) {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const statuses = new Map([["pi-context", `\x1b[36m${before}\x1b[39m`], ["zz-neighbor", after]]);
@@ -46,6 +49,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
     requestRender() {},
     hasOverlay: (): boolean => false,
   });
+  if (screen) screen.children.push(new Container(), ...tui.children);
   const widgets = new Map<string, { component: Widget; parent: Container }>();
   const listeners = new Set<TerminalInputHandler>();
   const theme = {
@@ -71,7 +75,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
       if (content !== undefined) {
         assert(typeof content === "function", "expected a widget factory");
         const parent = options?.placement === "belowEditor" ? below : above;
-        const component = content(tui as unknown as TUI, theme);
+        const component = content(screen ?? tui as unknown as TUI, theme);
         parent.addChild(component);
         widgets.set(key, { component, parent });
       }
@@ -409,6 +413,68 @@ test("the widget opens above the editor from the timer or its ID, not neighborin
   assert.equal(overview().join("\n"), text);
   assert.equal(click(timer, visibleWidth(timer) - 1)?.handled, true, "click on the final timer digit");
   assert.deepEqual(overview(), []);
+});
+
+test("fullscreen clicks outside the list dismiss it without stealing the click", t => {
+  let send!: (data: string) => void;
+  const openUrl = t.mock.fn();
+  const screen = new TuiAltScreen({
+    columns: width, rows: 30, start(input) { send = input; }, kittyProtocolActive: false,
+    write() {}, hideCursor() {}, showCursor() {}, stop() {}, async drainInput() {}, moveBy() {},
+    clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {},
+  }, false, undefined, { copyOnSelect: false, openUrl });
+  const { submit, prompt, above, overview, input } = setup(t, undefined, undefined, undefined, screen);
+  const [document, ...dock] = screen.children;
+  document.render = () => ["Transcript", hyperlink("Example", "https://example.com")];
+  const editorClick = t.mock.fn(() => ({ handled: true }));
+  prompt.addChild({
+    render: () => ["Editor"], invalidate() {},
+    handleMouse: event => event.type === "click" ? editorClick() : undefined,
+  });
+  const widgetClick = t.mock.fn(() => ({ handled: true }));
+  above.addChild({
+    render: () => ["Other widget"], invalidate() {},
+    handleMouse: event => event.type === "click" ? widgetClick() : { handled: true },
+  });
+  const scroll = new ScrollView(document, { primary: true });
+  screen.setLayoutRoot(new VStack([{ component: scroll, basis: 0, grow: 1 }, ...dock]));
+  screen.start();
+  t.after(() => screen.stop());
+  submit("active child");
+  function hit(label: string, button = 0) {
+    screen.renderNow();
+    const lines = screen.getScreenLines().map(stripTerminalSequences);
+    const y = lines.findIndex(line => label ? line.includes(label) : !line.trim());
+    assert.notEqual(y, -1, label);
+    const x = visibleWidth(lines[y].slice(0, lines[y].indexOf(label)));
+    const report = `\x1b[<${button};${x + 1};${y + 1}`;
+    send(report + "M");
+    if (button < 64) send(report + "m");
+  }
+  for (const outside of ["Transcript", "Example", "", "Editor", "Other widget", before]) {
+    hit("∴");
+    hit("active child");
+    hit("Transcript", 65);
+    assert.match(overview().join("\n"), /active child/);
+    hit(outside);
+    assert.deepEqual(overview(), ["Other widget"], outside || "empty transcript space");
+    assert.equal(input(escape), false);
+    assert.equal(scroll.handleMouse, Container.prototype.handleMouse);
+  }
+  assert.equal(openUrl.mock.callCount(), 1);
+  assert.equal(editorClick.mock.callCount(), 1);
+  assert.equal(widgetClick.mock.callCount(), 1);
+  hit("∴");
+  screen.renderNow();
+  // Dragging a text selection back to its starting cell isn't a click.
+  for (const point of ["0;1;1M", "32;3;1M", "32;1;1M", "0;1;1m"]) send("\x1b[<" + point);
+  assert.match(overview().join("\n"), /active child/);
+  assert.equal(input(f3), true);
+  hit("Transcript");
+  assert.match(overview().join("\n"), /Preview/);
+  assert.equal(input(escape), true);
+  hit("∴");
+  assert.deepEqual(overview(), ["Other widget"]);
 });
 
 test("a warning leads the overview and distinguishes phase time from total runtime", t => {

@@ -151,8 +151,8 @@ requests. Running and queued children appear first, followed by completed and
 failed children. Each child’s ID and status appear above its full prompt.
 Elapsed time appears once the child starts. In narrow terminals, usage moves
 to the next line. Prompts wrap to the available width, up to 140 columns, and
-stay expanded as children finish. Scroll with the mouse wheel, and click the
-status again or press Esc to close.
+stay expanded as children finish. Scroll with the mouse wheel. Click anywhere
+outside the list (including the status) or press Esc to close it.
 
 Choose **/pi-child → Children list** to customise the list independently of the
 bottom bar, even before launching a child. **F3 → View** in the open list
