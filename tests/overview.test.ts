@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import {
-  FooterComponent, type ExtensionUIContext, type ExtensionWidgetOptions, type TerminalInputHandler,
+  FooterComponent, initTheme, type ExtensionUIContext, type ExtensionWidgetOptions, type TerminalInputHandler,
 } from "@earendil-works/pi-coding-agent";
 import {
   Container, hyperlink, ScrollView, stripTerminalSequences, truncateToWidth, TuiAltScreen, visibleWidth, VStack,
   type Component, type TUI,
 } from "@earendil-works/pi-tui";
+import type { BarItem } from "../src/bar.ts";
 import { Manager } from "../src/manager.ts";
+import { statusMark } from "../src/overview.ts";
 import { footer } from "../src/status.ts";
 import { defaultView, type View } from "../src/view.ts";
 
@@ -32,13 +34,16 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
   editor.addChild(prompt);
   const below = new Container();
   const bottom = new Container();
-  const builtin = Object.create(FooterComponent.prototype) as FooterComponent & Component;
-  builtin.render = (columns: number) => {
-    const status = [...statuses].sort(([a], [b]) => a.localeCompare(b))
-      .map(([, value]) => value.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim()).join(" ");
-    return ["working directory", "model info", truncateToWidth(status, columns, "...")];
-  };
-  builtin.invalidate = () => {};
+  initTheme("dark", false);
+  const builtin = new FooterComponent({
+    state: {}, sessionManager: {
+      getEntryCount: () => 0, getSessionId: () => "test", getLeafId: () => null,
+      getEntries: () => [], getCwd: () => "/test", getSessionName: () => undefined,
+    }, getContextUsage: () => undefined,
+  } as unknown as ConstructorParameters<typeof FooterComponent>[0], {
+    getGitBranch: () => null, getAvailableProviderCount: () => 0,
+    getExtensionStatuses: () => statuses, onBranchChange: () => () => {},
+  }) as FooterComponent & Component;
   if (existingHandler) builtin.handleMouse = existingHandler;
   bottom.addChild(builtin);
   const originalMouse = bottom.handleMouse;
@@ -61,10 +66,10 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
   const ui = {
     theme,
     notify(message: string) { notifications.push(message); },
-    setStatus(key: string, value?: string) {
+    setStatus: t.mock.fn((key: string, value?: string) => {
       if (value === undefined) statuses.delete(key);
       else statuses.set(key, value);
-    },
+    }),
     setWidget(key: string, content: string[] | WidgetFactory | undefined, options?: ExtensionWidgetOptions) {
       const previous = widgets.get(key);
       if (previous) {
@@ -86,7 +91,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
     },
   } satisfies Pick<ExtensionUIContext, "theme" | "notify" | "setStatus" | "setWidget" | "onTerminalInput">;
   const manager = new Manager<void | { text: string }>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
-  const bar = footer(ui as ExtensionUIContext, manager, undefined, view, save);
+  const bar = footer(ui as unknown as ExtensionUIContext, manager, undefined, view, save);
   let cleared = false;
   function clear() {
     if (!cleared) bar.clear();
@@ -106,7 +111,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
   }
   return {
     tui, prompt, editor, above, below, bottom, builtin, originalMouse, manager, bar, click, clear,
-    listeners, statuses, originalStatuses, notifications,
+    listeners, statuses, originalStatuses, notifications, writes: () => ui.setStatus.mock.callCount(),
     advance(ms: number) {
       now += ms;
       bar.paint();
@@ -653,6 +658,129 @@ test("cost remains clickable and compacts around other footer statuses on resize
   statuses.set("pi-context", before.repeat(3));
   assert.deepEqual(overview(120), []);
   assert.match(line(120), /∴ 1\u00a0{2}≈\$1\.284/);
+});
+
+const shortMeterBar: BarItem[] = (["running", "total", "cost", "elapsed", "activity", "warnings"] as const)
+  .map(id => ({ id, format: "short" }));
+const nbsp = "\u00a0";
+const idleFive = (nbsp + "▫").repeat(5);
+
+test("short footer budgets from the rendered context at 66 and 50 columns, without repainting in a loop", async t => {
+  const { manager, bar, click, overview, builtin, bottom, statuses, writes, advance } = setup(t);
+  statuses.delete("zz-neighbor");
+  const original = builtin.render.bind(builtin);
+  builtin.render = columns => {
+    // A settings-style footer compacts context for the actual pane width, uses
+    // wider dividers, and may wrap the session ID to an extra row.
+    const context = "進".repeat(columns >= 100 ? 25 : columns >= 66 ? 16 : 12) + (columns >= 66 && columns < 100 ? "!" : "");
+    const separator = " │ ";
+    const own = statuses.get("pi-workers")!.replace(/ +/g, " ").trim();
+    const neighbor = statuses.get("zz-neighbor");
+    const row = [context, own, ...(neighbor ? [neighbor] : [])].join(separator);
+    return [...original(columns).slice(0, 2), "wrapped session ID", truncateToWidth(row, columns, "...")];
+  };
+  function rendered(columns: number) {
+    overview(columns);
+    const row = stripTerminalSequences(bottom.render(columns).at(-1)!);
+    const [preceding, own, following] = row.split(statusMark);
+    assert.notEqual(following, undefined, "footer kept both hit markers");
+    const count = writes();
+    for (let i = 0; i < 3; i++) overview(columns);
+    assert.equal(writes(), count, "stable renders do not publish another status");
+    return { preceding, own, following };
+  }
+  manager.configure({ ...manager.limits, concurrency: 5, launches: 12 });
+  bar.setBar(shortMeterBar);
+  assert.equal(rendered(66).own, idleFive);
+  assert.equal(click("▫", -1, "press", 66)?.handled, true, "idle padding belongs to the hit region");
+  assert.equal(click("▫", -2, "click", 66)?.handled, undefined, "the divider is not clickable");
+
+  const gate = Promise.withResolvers<void>();
+  const usage = Promise.withResolvers<void>();
+  const reported = Promise.withResolvers<void>();
+  manager.submit("Light", undefined, async (_, record, report) => {
+    await usage.promise;
+    report(undefined, { cost: 0.125 });
+    reported.resolve();
+    await gate.promise;
+    record(Promise.resolve({ cost: 0.125 }));
+  }, "light");
+  manager.tasks[0].activity = { label: "A long activity label", warning: false, since: 0, timeoutMinutes: 10 };
+  advance(9_000);
+  const meter = "🪶" + (nbsp + "▫").repeat(4);
+  const lead = `${meter} 🪶 ${nbsp}1`;
+  const unpriced = rendered(66);
+  assert.equal(visibleWidth(unpriced.preceding), 36);
+  assert.equal(visibleWidth(unpriced.own), 30);
+  assert.equal(unpriced.own, `${lead} ${nbsp.repeat(7)} ${nbsp}0:09`);
+  usage.resolve();
+  await reported.promise;
+  assert.equal(rendered(66).own, `${lead} ≈$0.125 ${nbsp}0:09`);
+  assert.ok(click("0:09", 3, "click", 66)?.handled);
+  assert.match(overview(66).join("\n"), /Light/);
+
+  const narrow = rendered(50);
+  assert.equal(visibleWidth(narrow.preceding), 27);
+  assert.equal(narrow.own, `${lead} ${nbsp}0:09`);
+  assert.equal(rendered(66).own, `${lead} ≈$0.125 ${nbsp}0:09`);
+  statuses.set("zz-neighbor", "next");
+  const shared = rendered(66);
+  assert.equal(shared.own, `${lead} ${nbsp}0:09`);
+  assert.equal(shared.following, " │ next");
+  assert.equal(click("next", 0, "click", 66)?.handled, undefined);
+  statuses.delete("zz-neighbor");
+  advance(591_000);
+  assert.equal(rendered(66).own, `${lead} ≈$0.125 10:00`);
+  gate.resolve();
+  await manager.collect(true);
+  assert.equal(rendered(66).own, `${idleFive} 🪶 ${nbsp}1 ≈$0.125 10:00`);
+});
+
+test("aligned short fields keep tier totals, full partial amounts and warnings ahead of activity", async t => {
+  const { manager, bar, overview, bottom, statuses, advance } = setup(t);
+  statuses.delete("pi-context");
+  statuses.delete("zz-neighbor");
+  manager.configure({ ...manager.limits, concurrency: 5, launches: 12 });
+  bar.setBar(shortMeterBar);
+  for (let i = 0; i < 8; i++) manager.submit("Earlier Light", undefined,
+    async (_, record) => record(Promise.resolve({ cost: 0 })), "light");
+  await manager.collect(true);
+  manager.newRequest();
+  const gate = Promise.withResolvers<void>();
+  for (const tier of ["light", "standard", "light"] as const) {
+    manager.submit(tier, undefined, async (_, record, report) => {
+      const price = { cost: 0.15, partial: tier === "standard" };
+      report(undefined, price);
+      await gate.promise;
+      record(Promise.resolve(price));
+    }, tier);
+  }
+  await Promise.resolve();
+  const [active, warned] = manager.tasks;
+  active.activity = { label: "Model response", warning: false, since: 0, timeoutMinutes: 10 };
+  warned.activity = { label: "Tool: bash", warning: true, since: 0, timeoutMinutes: 10 };
+  advance(71_000);
+  const lead = `🪶🤖🪶${(nbsp + "▫").repeat(2)} 🪶 10 🤖 ${nbsp}1`;
+  const core = `${lead} ≈$0.450 partial ${nbsp}1:11`;
+  const alert = "⚠ #10 Tool: bash 1:11";
+  function rendered(columns: number) {
+    overview(columns);
+    const [, own, end] = stripTerminalSequences(bottom.render(columns)[2]).split(statusMark);
+    assert.equal(end, "", "the native footer didn't clip our status");
+    return own;
+  }
+  assert.equal(rendered(100), `${core} Model response ${alert}`);
+  assert.equal(rendered(visibleWidth(`${core} ${alert}`)), `${core} ${alert}`);
+  assert.equal(rendered(visibleWidth(core)), core);
+  assert.equal(rendered(36), `${lead} ${nbsp.repeat(7)} ${nbsp}1:11`, "don't clip the partial qualifier");
+  const slots = "🪶🤖🪶" + (nbsp + "▫").repeat(2);
+  for (const columns of [27, 26]) {
+    assert.equal(rendered(columns), `${slots} 🪶 10 🤖 1 1:11`, "drop padding before clipping elapsed time");
+  }
+  assert.equal(rendered(23), `${slots} 🪶10🤖1 1:11`);
+  assert.equal(rendered(100), `${core} Model response ${alert}`);
+  gate.resolve();
+  await manager.collect(true);
 });
 
 test("inline stats align running and completed times without dangling separators", async t => {

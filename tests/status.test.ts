@@ -312,7 +312,7 @@ test("the first enabled row pins either empty running slots or the shared indica
   await manager.collect(true);
   assert.equal(status(), idle);
   bar.setBar([{ id: "running", format: "short" }]);
-  assert.equal(status(), "▫▫");
+  assert.equal(status(), "\u00a0▫\u00a0▫");
 });
 
 test("tier counts replace individual slots when the limit cannot be drawn exactly", async t => {
@@ -431,7 +431,7 @@ test("untiered short capacity stays square-only and long preserves the exact rat
   limit(1);
   assert.equal(status(), "▪");
   limit(12);
-  assert.equal(status(), "▪▪" + "▫".repeat(10));
+  assert.equal(status(), "\u00a0▪".repeat(2) + "\u00a0▫".repeat(10));
   limit(24);
   assert.equal(status(), "▪" + "▫".repeat(11));
   limit(Number.MAX_SAFE_INTEGER);
