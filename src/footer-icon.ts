@@ -6,6 +6,8 @@ import { deflateSync, gunzipSync } from "node:zlib";
 // One-row alpha masks sampled at 36 px. At 18 px, the clock, check and X
 // use 3 px strokes.
 const masks: Record<string, string> = {
+  "🪶": "H4sIAAAAAAACA2NgoCHg8mqaPCFHG48Kkc4v/8HgmBEuJRZP/8PAryTsSvx+/EeA3+7YlHgiK/n//zEXFlN+gmQeVv+FKcrDYcpDZYZEmKJD2E25J8/AoPoK5iImVCUuYCV35BgYtJ7BXSSKosTkE0jslgyKkv8CyEpUX4KEbkozMJi8RSj5yoikhOMiSOiGFAODKZKS/zuQjZkCErkqwcDg8Bk5gDKQlOj/+f///xVxBga3r8hK3iCH4er///9fk2Bg8Pr+H5cxon/+/78gwsAQ8gtFyQ7k0In+//+cMAND9G8UJZf4kV3cCVYS8wdFyXVJlPBbdEqQgSHrH0Tux4nVfflBphJoMZUpwMBQ9A9mwBYDHOmvHMmWf5v1sClpRnHK/4scGCoYe/7jcy5YyRRUJZfEMJQwzUFVspEfQwnzYhQVVyMZMZSwrgLrrZ+0dPupA9sb7ZkwPcS2HqRkJQu+zA22aCkzPiUC/wgqYWC5R1AJA4Pa/AJmBroAABuKG40QBQAA",
+  "🤖": "H4sIAAAAAAACA2NgoA1wCQ11IaTmzP//Z4aRGvOVT379RwG/Hq8wQ1ES/fs/FvA7EkmJ0Of/WMEnQYSaxP84QBxCTRcuNZ0INTNwqZmBUDMTl5qZEHnNM9UQNdeMjY2ND4FYh0CsaxA11Wc0GRiM/8+EqAEH3SYQaxM0MP+DpYwHsZon5eXl5WDfXAOxnmBTgz18iFbDZSzPMAWXmikM8sZckLCuw6WmBhFfTrjUOCDUMJ7CruQ4I1JClDmJVYk0SoJmdKydMhMFTKlxYGQYugAAWlWkbxAFAAA=",
   "∴": "H4sIAAAAAAAAA2NgQADVWWuhYGUmMwNWwNLy4y8U/DvBjl0N64Tf/2HgPMeoGnLUsLT9gqs5hSOcGS1beqCgOwlHfI0CmgJuh6BAMAjyU4eJMZsHQkGAOYjvfv0pFDyZzQhVo3oULnYaxM//A4/tAzA1Lm/hYj9B/CKEmv0wNW4INT9GupoCLGpcEWq+g/ger3/DwEqYGpXrMKFf9xkYAPGinjIQBQAA",
   "◕": "H4sIAAAAAAAAA3WTO08CQRDHh7sTYwIKYqNi4qewELXUYIOPUqMJPj4OhygkUvqg9VUYgaCJz0Kl8VGraKLhLE04TNbc7OxxHOs0M//d3+3MztwCNCy0kLuvmqZRzi2GQGaemVKd2fZ7OutpQUaumMuuR5sJbc1NWJbSHEjwRIYwVgjaSOBRjjD23C0S2ae8rk/0t7X1jade7JMoXZJ0ZUkVJ6vxN1ET6gipfZ/zFr49WsbbXdAHiiW8ie/vhNeKFJ2vX3kAYjw8QARwQ8dQoZNmAIoYvPt5CsMSBqXjNZ1CwMRgmcrgn5KI87H0zPEraTJGfUW1uI0uDTIGUqhyt+iicmYCVfkLXbiZyQ5y1YvK+EHX0cwwM4k90lDUXYwhBqU7mE90A4LRBYM96uMhr3lSMN6k6WCo5i10mcYwB7OmnWsdN3ddPURqk+ZKPVzoqqFfBYkt81mEoIDBR2cr4q/gVsn+N45VN6Ls851pADjn4YbiQugXvrTe4jB15Kgpnf+AliMoE6Q+Vu3baSvvtJjkC+qxaG4lEx1o94ajafEqWF58Fnhg/9hT46H6D+VIPuioUE3IEN3ZfQAYOnMTN2OtbY0VzQZQL07JpgMQnNu+q9Zq1budeWch8AfzQ9ZMEAUAAA==",
   "✔": "H4sIAAAAAAAAA5XTO0gDQRAG4D93mMTOBwkWIYigghZiJRgbG+EKOxs7BRubw85KCAaxEIIEbMROsBCxEKwkTQQDUdOZQu1MoYURDsWoya1kZ9dgc5nd6gbmY29mZwDmmb9plFLcZHWGz4UQwkuYmK5MXcjjGqDBohDGauFNI/4fWjvaiHt2NyJH2nyko1zUV9DojN+/gYoydTfERvE7XdEk26D3VqFijI96rhU67eaj6KVCuxYfhQ414htgS6F9fvOAZYUOTND0N6HjwJpSpX87F68SugrsXsJrTXRSh/YFocfgd3JlUk6HGUKvo8FlkHrvp8hpyrDpBCMkf2Tehgxiz3TVZgcE0Ba9yOJPCOXtjmrCl5mrAFYIPXEmlrr2YGPIk1+NGQbCHN2wZKuZ3eYggHapuk6oHOapRUqn+j7HeQhWWbTPGhMBThsVDPYwr9HXGB9hylcqbYD+hqISMVIjchX9WSME5FpqzxAhnK3Vspz3/QVY25dZmAcAAA==",
@@ -35,7 +37,8 @@ function directKitty() {
 // redraws the entire alternate screen whenever an image line changes.
 export function footerIcons(ui: Pick<ExtensionUIContext, "setWidget">,
                             terminal: { isTTY?: boolean; write(text: string): void } = process.stdout) {
-  const firstId = randomInt(65536, 0x1000000 - Object.keys(masks).length);
+  // Reserve room for both placements of each glyph in the four status colours.
+  const firstId = randomInt(65536, 0x1000000 - Object.keys(masks).length * 2 * 4);
   const cache = new Map<string, { id: number; tint: string; text: string; data: string }>();
   const widget = "pi-child-icon-screen";
 
@@ -57,14 +60,17 @@ export function footerIcons(ui: Pick<ExtensionUIContext, "setWidget">,
     }, { placement: "belowEditor" });
   }
 
-  function render(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string) {
+  function render(theme: ExtensionUIContext["theme"], color: ThemeColor, glyph: string, alternate = false) {
     const fallback = () => theme.fg(color, theme.bold(glyph));
     if (!terminal.isTTY || !directKitty() || !Object.hasOwn(masks, glyph)) return fallback();
 
     const tint = theme.getFgAnsi?.(color);
     const match = tint?.match(/38;2;(\d+);(\d+);(\d+)m/);
     if (!match) return fallback();
-    const cached = cache.get(glyph);
+    // Adjacent placeholders with the same ID continue one image in Kitty.
+    // Alternate IDs across slots, and keep queued and running tints independent.
+    const key = `${glyph}:${color}:${alternate}`;
+    const cached = cache.get(key);
     if (cached?.tint === tint) return cached.text;
 
     const id = cached?.id ?? firstId + cache.size;
@@ -75,7 +81,7 @@ export function footerIcons(ui: Pick<ExtensionUIContext, "setWidget">,
     // Kitty reads the 24-bit image ID from the placeholder's foreground color.
     const idColor = `\x1b[38;2;${id >> 16};${(id >> 8) & 255};${id & 255}m`;
     const text = idColor + "\u{10eeee}".repeat(cols) + "\x1b[39m";
-    cache.set(glyph, { id, tint, text, data });
+    cache.set(key, { id, tint, text, data });
     return text;
   }
 

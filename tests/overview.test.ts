@@ -364,7 +364,7 @@ test("every Pi Child status cell toggles the overview, but adjacent spaces do no
       assert.deepEqual(overview(), []);
     }
   }
-  assert.equal(statuses.has("pi-workers"), false);
+  checkStatus();
   const done = submit("done");
   checkStatus();
   done.resolve();
@@ -556,6 +556,30 @@ test("prompts, close hint and task dividers share a reading column capped at 140
     assert.equal(lines[5], " " + "x".repeat(160 - readingWidth));
     assert.equal(lines[6], " " + "─".repeat(readingWidth));
   }
+});
+
+test("tier slots stay clickable next to neighboring statuses when the price no longer fits", async t => {
+  const { manager, click, overview, bottom } = setup(t);
+  manager.configure({ ...manager.limits, concurrency: 2 });
+  const gate = Promise.withResolvers<void>();
+  for (const tier of ["light", "standard"] as const) {
+    manager.submit(tier, undefined, async (_, _record, report) => {
+      report(undefined, { cost: 0.15 });
+      await gate.promise;
+    }, tier);
+  }
+  await Promise.resolve();
+  const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
+  assert.match(line(120), /≈\$0\.300/);
+  const columns = visibleWidth(line(120)) - 9;
+  overview(columns);
+  assert.doesNotMatch(line(columns), /\$/);
+  assert.ok(line(columns).includes("🪶🤖 Σ 2 #1 0:00"));
+  assert.ok(line(columns).endsWith(after));
+  assert.ok(click("🪶🤖", 3, "click", columns)?.handled);
+  assert.ok(overview(columns).length);
+  gate.resolve();
+  await manager.collect(true);
 });
 
 test("cost remains clickable and compacts around other footer statuses on resize", async t => {

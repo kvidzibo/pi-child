@@ -42,9 +42,11 @@ export function formatItem({ id, format }: BarItem, value: string): string {
   }
 }
 
-const samples = { indicator: "∴", total: "Σ 7", cost: "≈$1.284", taskId: "#4", elapsed: "1:11", running: "▪▪▪", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1" };
+export const tierIcon = { light: "🪶", standard: "🤖" };
+
+const samples = { indicator: "🪶", total: "Σ 7", cost: "≈$1.284", taskId: "#4", elapsed: "1:11", running: "🪶🤖🪶", queued: "◕ 🤖 1", completed: "✔ 2", failed: "✘ 1" };
 
 export function example(id: BarId, format: BarItem["format"]) {
-  const value = id === "running" && format === "long" ? "▪▪▪ 3/3" : samples[id];
+  const value = id === "running" && format === "long" ? samples.running + " 3/3" : samples[id];
   return formatItem({ id, format }, value) || "—";
 }
