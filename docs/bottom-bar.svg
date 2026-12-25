@@ -1,0 +1,341 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1016" height="1570" viewBox="0 0 1016 1570" role="img" aria-labelledby="title desc">
+  <title id="title">Pi Child · Bottom bar states</title>
+  <desc id="desc">Pi terminal captures of Light and Standard children starting, running, queued, completed, failed and cancelled. Warnings precede the slots. Layout settings change the idle indicator, labels and capacity display.</desc>
+  <!-- Pi 1.11.0 / Pi Child 0.34.0. Kitty ANSI cells (get-text) and matching RGBA icon uploads (dump-bytes). -->
+  <style>
+    text { font-family: 'DejaVu Sans', sans-serif; fill: #f1f2f6; }
+    .section { font-size: 16px; font-weight: bold; fill: #c7baf3; }
+    .label { font-size: 14px; fill: #c4cad4; }
+    .bar { font-family: 'DejaVu Sans Mono', 'Liberation Mono', 'Courier New', monospace; font-size: 15px; }
+    .accent { fill: #a798d7; }
+    .warn { fill: #cd9a22; }
+    .ok { fill: #68b78d; }
+    .error { fill: #ea7f81; }
+    .muted { fill: #9da5a9; }
+    .dim { fill: #7e888e; }
+    .text { fill: #dee0e1; }
+    .default { fill: #dddddd; }
+  </style>
+  <defs>
+    <image id="idle-accent" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAAA+ElEQVR42u3XPw4BQRTH8RWExDWII4hO4V8lOIJORZxBNBRK4QCyhTPQSIRCuaWGStTWf79JZitr501iGnnFp9qdl281L2NNR46lKQVjmCnY0ISwznzdmAh0wYWHwhNWEDMZFIUh3OBFsIU4B3EQB3HQPweJm7oHV2LQ2vRNHYKsXB8DhT40TO8y4ziIgziIgzgoICgBOahD7QvxrQJpwnCxMjIBszxV+d9HUAkcOCjsYSL3mur9tiTO2/gFteBO3OILQlAeTsR5F7+gjkbQnBBU1AhyOYiDOIiDoP3joIJG0NkvqAxH+QhUsQlBSbmKVLPEG2/nnXsDZE8oY/twuu4AAAAASUVORK5CYII="/>
+    <image id="light-accent" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACGklEQVR42uWYTShEURTHZxiabIwYxkcsxIJCouxYiFhYyEZsWA0J2VhYCKspSVhYKEWTsJAos5SFZCGEQVISRWx85GMw/rfu1O1133j3vjczaha/mubdzvvNuWfOue+ZFqa9pv+EKVqEEkA9GAaTYBx0gcJwC6UAF3gBfhW2QWk4hCrATRARlk/QHkqhBvCuUSaAD9SGQqhOQibANa03w4RIZj44N7oCA+Bbg1S3UUJqmSEyuXRNmwapLSOE1DJzCXKYdXngXkMtxegRqlaRuQDZzLoCcKuxluyyQmXgiRPwHGRJyhBsMkIk/XecYGcgUyH9KCDzCsyiQlZwwAl2CjKYdeWCMgSPTFFPcQIdAwezpgo8S/Qip6hQMfhSBDkCacyaGpp6UZkHmca4rAhyosgMmepvkp3aKTo67Irs7NOJHrjeRAeljIyH7T9ahVqYAHsgWXHNJylzCBJlpr1LRaaVU1da8YJ02fPQHNgFScx3neAnyA3JfNuhtTcGekAjbQkOvSfGDraLgr4/ZAKsg5JQn6n7BbeGiK+BolAIjUjWi592eKtRQmTGjOqQCVrAokJmlZEh8tdONaqGSMOa0SGzqtZnZIRiwbykCBm4zexxQq9QHFhS+cWDYAK4wQbtT5v08xCo5I0CPULxYIUjswgskXi2522Tm25h2F822DgdOOwyrJCFPsJEVEa5ZflgFvRGSiaqXlhJ8wvRhjh/HK7lGgAAAABJRU5ErkJggg=="/>
+    <image id="light-muted" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACGUlEQVR42uWYSyhEURjHZxiabIy8xiMWYkEhUXYsRCwsZCM2rIaEbCwshNWUJCxJ0SyGhUSZpSwkCyHvpCSK2HjkMRj/U2fqdDt33HPuvTNqFr+a5p6++5vvfPN9517LrMdr+U9YokUoATSAETAFJkA3KAq3UApwgxcQUGELlIVDqBLchBBh+QQdZgo1gneNMkH8oM4MoXoJmSDXtN4MEyKZ+eDc6AoMgm8NUj1GCallhsjk0TXtGqQ2jRBSy8wlyGXW5YN7DbUUo0eoRkXmAuQw6wrBrcZaSpUVKgdPnIDnIFtShuCQESLpv+MEOwNZCulHAZlXYBUVsoN9TrBTkMmsqxCUIfhkinqaE+gIOJk11eBZohe5RIVKwJciyCFIZ9bU0tSLyjzINMYlRZBjRWbIVH+T7NQu0dGRqsjOHp3owevNdFDKyPjY/qNVqJUJsAuSFdf8kjIHIFFm2rtVZNo4daWVE5Ahex6aBzsgifmuC/yEuCGZb9u09sZBL2iiLcGp98TYyXZR0P+HTJA1UGr2mXpAcGuI+CooNkNoVLJeArTD240SIjNmTIdMyAIWFbKqjAyRv3aaUTVEGtaMDpkVtT4jIxQLFiRFyMBtYY8TeoXiwKLKLx4Ck8AD1ml/2qCfh0EVbxToEYoHyxwZL7BF4tmet00euoVhf9ng4HTgsMuwQjb6CBNRGeWWFYA50Bcpmah6YSXNLzSJXsDyYmfeAAAAAElFTkSuQmCC"/>
+    <image id="light-ok" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACGUlEQVR42uWYSyhEURjHZxiabIy8xiMWYkEhUXYsRCwsZCM2rIaEbCwshNUUEpZK0SywkKiZpSwkCyHvpCSK2HjkMRj/U2fqdDt33HPuvTNqFr+a5p6++5vvfPN9516Lyztu+U9YokUoATSAETANJkE3KAq3UApwgxcQUGELlIVDqBLchBBh+QQdZgo1gneNMkH8oM4MoXoJmSDXtN4MEyKZ+eDc6AoMgm8NUj1GCallhsjk0TXtGqQ2jRBSy8wlyGXW5YN7DbUUo0eoRkXmAuQw6wrBrcZaSpUVKgdPnIDnIFtShuCQESLpv+MEOwNZCulHAZlXYBUVsoN9TrBTkMmsqxCUIfhkinqGE+gIOJk11eBZohe5RIVKwJciyCFIZ9bU0tSLyjzINMZlRZBjRWbIVH+T7NQu0dGRqsjOHp3owevNdFDKyPjY/qNVqJUJsAuSFdf8kjIHIFFm2rtVZNo4daWVE5Ahex6aBzsgifmuC/yEuCGZb9u09iZAL2iiLcGp98TYyXZR0P+HTJB1UGr2mXpAcGuI+BooNkNoVLJeArTD240SIjNmTIdMyAIWFbKqjAyRv3aaUTVEGtasDplVtT4jIxQLFiRFyMBtYY8TeoXiwJLKLx4CU8ADvLQ/bdDPw6CKNwr0CMWDFY7MIrBF4tmet00euoVhf9ng4HTgsMuwQjb6CBNRGeWWFYA50Bcpmah6YSXNL6z3H8F/aXArAAAAAElFTkSuQmCC"/>
+    <image id="done-ok" width="27" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADYAAAAkCAYAAADCW8lNAAACHklEQVR42tWZSyhEURjHB3ntPCKLSVIoFrJS2NioWdjZ2FEWbCY7KzWZZCGTpmxkpywkCyULzWYU5TE7s8COBQuUyHgM/qfOLd3mPO65j3PP4rea851zf53zfecxkemDlYgBjIJz8A1OwaAoJuxCHWAf/Np4AVETxSpBEhRKSFnETRNrAyccISPFxsCzhJQxS7EcLEsIEa5MKR7VYEtC6A0kQI1Mv7qlGkBWQmpPtPTCJNYC8gKhAi0SZU771yXVDC4lcqlPdQwdUvXgQiBFyn2Tm3GClqoDZwKpXVDrdqwgpUg1OxJIrdLSHzFFjCT/poSUZ2MGJbYokFpXqXy6xSYFUhteSwUhNgA+OVLbXuWUU7FBerGTvuDZ9qo7jtSxF9VPRSxKT9H2U3WrRMcV4JAjdeN2n3IjFmd8VFqi4yRH6hF0+Z3bKmKvoJETFwNFRmyR/h7RKUaW3BfjA+cZMWR53XNmayGoA4GoAeue9MBI/B2OVIbmXijEesEP40NnbG2nOFK3fhcLlX2MVd2u/81Ae4kKakG2iqGgbxEyjUY4MzFB5XiH2yUddz7Zhqz7E9mA5zhSOVAVZrFxzsezcvAd9Oh6enDyPJaTfB6zmNX5UOSkccyBVNavw61fp/uMhNQH6Nb9Xuk0oJ+TUxaJMLwuqwTxThd5+rJrpFgn4/JIZnI4LH9wqAamS4ithemfG9VAsummwBMlpWsjZvEHXdIVis8ZMmQAAAAASUVORK5CYII="/>
+    <image id="standard-accent" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABIElEQVR42u3YsQqCQBjAcVvbai1wdhZqtfAVGiIIeooGq71mB32CavURXKJwtgfIJ6itBvuETxA5jc+4w+yG/1Bcfb/C7iRl71yVOqU0EWRCE8ysAyiAYiyQIAmSICJoCB2hCHpmBlNLXnuDDtCgKmgGvb5AFJW855QK6kIPDpi0O9ShgBYcMWlzCmgnALSlgBwBIIcCcgWA3DKQhnuIVQIKIT2Xz1jnM9aFJSALZ2tZkJ5bxAKxNj2Psc77sHnGBbN0CZIg0aDkgF3mCgt+jfl1EQ8Qr33oN0BtfELFx7YAkI2zVJzdLjs6NgJAK8pZNhYAMiigFnThiDnhDNItbB86c8L0qt7kJ59iBK3xInQrZuM1YxR9M43+90OC/hv0BgzomIZsleZbAAAAAElFTkSuQmCC"/>
+    <image id="standard-muted" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABIElEQVR42u3YsQ7BQBjA8VptrCRmcxNWpK9gEInEUxiKnbmDDkaJrn2ELkLMfQF9AjYGviZfk+Zyd/JV7kLd8B/I8f1I3TWs7S6wvimrjCAHGmLON4DO0BM7G5ABGRAR1IUCKIHuucHU0tdeoD3UKQoaQ48PEKLS9xxRQXXopgCTdYVqFNBUISZrQgGtNYBWFNBGA2hDAfkaQL4M1MY9xJWAYshmijjrIs66WAJycXY7D7KZRTwQb9MLOevCN5vnUzDLNiAD0g1KD9gZUyz4NbLrEhUgVfvQb4Cq+EQLH3saQB7OauHsquzoWGoAzSln2UADqEcBVaCTQswBZ5BuYZvQURGmUfQmP/0UfWiBF6FfMA+vmZ7omyn1vx8G9N+gF2/cvsfcRdFkAAAAAElFTkSuQmCC"/>
+    <image id="queue-warn" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACjklEQVR42r2YS08UQRDH190RQ+IqDy8gJsQP4UHAowQuKh4xkCDycXZWERI4qnCVx4EIBEhQ9CBy4XH2RSJhPJqwmKz/TmqSzdhVXfPi8LtMVXX/px/V1V3Ynb1diEk7GAHz4As4BTUiAHtkGyXfWO1rHS+BIbABzkFdyV+wCR5TG5kI6gU7MURwfAR9aQR54HkGQqK8oLZjCWoF73IQE7JGfagEtYCDHMWEHIE2lyBPOTLfwCToBzfBZaIT3Kdp+aocKU8SVHU08AM8BSXFZjA+Y+C7Yk1ZBfU4AhfA1QR5y8S8dbTdZxP03vEXRUtnTaACfhMV+hb1M7G+0P5OmKfCgAeC8yIjpsB04jO+RcdIDTUKWmecfoKyMB2BJSZwTB+3pjZDQS10Dtmcxh3rg/tbKWZMOGZuGIdhYUd5OQgqUdqwxY0ah9eMcUqxg5IIKtAmscXNG+NnxjiQo6B+Jm7PGE8YY1cKQbOgW4jrYOICY/zDGJtTCKrTRqkyecljYs7TCgoU55UfV9AvxnhLIchXCLLlpU5pyrhFPagQ1ETTUospSFzUrxjjdIwDtJsWck05ZZNMn3NpE6NN2IzjsJUS44hxuA7OGIeJBOWGi3Hh6GgPndYYp2NwLUMxZRp5W18b2vJjRVkhuihSkcf18yhaoG0Lzi+FmkgrRiqPP0QLNMNdRz5ZTjh9ZSrypLZ7uCK/4gg8poWu2X3G5xkVeVKbVenWUaI1U1fcPqapIjAZ/Qpt7y76NqW4bRhWXdegsILcv4CL4qHt9irN+1KOYlbjXKUbp6+Sgxg/yWNDI3fAVgZCPoF7WT1Yhclz3XGy/1ffUMzDrF/Qok81w3Q52KUnvTPilL69AU+4dSLxD7wxUJQoSySyAAAAAElFTkSuQmCC"/>
+    <image id="light-warn" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACGUlEQVR42uWYTShEURTHZxiabIwYxkcUsaCQKDsWIhYWshEbVkNCNhYWwmpKElZSimaBhUSZpSwkRch3UhJFbHzkYzD+t+7U7XXfePe+NzNqFr+a5t3O+825Z86575l2prJN/wlTpAjFgTowBCbAGOgEBaEWSgIu8AJ8KmyCklAIlYObACIsn6AtmEL14F2jjB8vqAmGUK2EjJ9rWm+GCZHMfHBudAX6wbcGqS6jhNQyQ2Ry6JpWDVIbRgipZeYSZDHrcsG9hlqK0iNUpSJzATKZdfngVmMt2WWFSsETJ+A5yJCUIdhkhEj67zjBzkC6QvpRQOYVmEWFrGCfE+wUpDHrygRlCB6Zop7kBDoCDmZNJXiW6EVOUaEi8KUIcghSmDXVNPWiMg8yjXFREeRYkRky1d8kO7VTdHTYFdnZoxPdf72RDkoZGQ/bf7QKNTMBdkGi4ppXUuYAxMtMe5eKTAunrrRyAlJlz0OzYBskMN91gJ8ANyTzbYvW3ijoBg20JTj0nhjb2S4Kev+Q8bMKioN9pu4T3BoivgIKgyE0LFkvPtrhrUYJkRkzokMmYAGLCplVRobIXzvZqBoiDWtah8yyWp+REYoGc5IiZOA2sccJvUIxYEHlFw+AceAGa7Q/rdPPg6CCNwr0CMWCJY7MPLCE49met01uuoUhf9lg43TgkMuwQhb6CBNWGeWW5YEZ0BMumYh6YSXNL4xaboK7wJIzAAAAAElFTkSuQmCC"/>
+    <image id="standard-warn" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABIklEQVR42u3Yvw7BQBzA8VptrCRNbJ2bsCJewSASiacwFDtzB/UErH2ELkJq7QvoE7Ax1O+Sn0Qud5Vf5S7+3PAdyPH7kLprWMd1w/qkrF8E9aA+1vsEUAxlWGxABmRARFAL2kIpdH0aTI299gRtoGZR0BC6vYGQxd5zQAVVoYsCzKMzVKGAxgoxj0YU0FIDaEEBrTSAVhRQoAEU5IEc3EO8HFACuVyRYF0kWJfkgDyc7TyDXG6RCCTa9ELBuvDF5plJZrkGZEC6QeyAnXAlkl8jvy5VAVK1D30HqIxP2PjY1wDycZaNs8t5R8dcA2hKOcu6GkBtCqgEHRRidjiDdAtbh/aKMLWiN/nsU3SgGV6EQcF8vGbasm/mp//9MKD/Bt0Bx63OiaXCCjQAAAAASUVORK5CYII="/>
+    <image id="failed-error" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABN0lEQVR42s2YOwrCQBRFJxYi1oJbsHANFsGFJFWWIRaxTDZho/swhVsQXICQQDqx0ReYNIPz5ove4jSBuXMn7zMf8djtBRLqhylREZ2kkt9iTWjUVwfUxFvhRCQRzCRSS9WvOUPtlwEDZQRDpUa79TE0kAeYyRnd1jVkIy8i9TCTyrE6XTZkM+LCDO6JtYOZlUxend6VmHOGBhbEjRG5E0sLM1460VYW609zK9wQT0b0TEw05X005OLWtjGqZIywrh0cDGMKl04tAifwWYCzIdsQ+IbY2dCYpA0zWWcogkZqiFiGbMo4tE04G7JpB6GNVPjsS6ZcsSrvmIZMm2XQZuxrKLMwVPzKEFTIoJIaquyhGiPc1gG1uUIdP6AOaFBHWKhDPtw1CO6iCHeVhntsgHuOgXuw+jsf6ZV9ySE26CMAAAAASUVORK5CYII="/>
+    <image id="standard-ok" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABIklEQVR42u3YsQqCQBjAcVvdai1wdhZqtegVGiII2nqDBqu9oM1B36BWl3aXKJx9gXyC2mqwT/gEkdP4jDvKbvgPxdX3K+xOUubHnfJNKXUEDaERNvwGUADFWCBBEiRBRFAPOkAR9MgMppa89grtoW5V0AR6foAoKnnPMRXUgu4cMGk3qEkBzThi0qYU0FYAaEMBOQJADgXkCgC5ZSAd9xCrBBRCRi6fsc5nrAtLQBbO1rMgI7eIBWJteh5jnfdm84wLZhkSJEGiQckBu8gVFvwa8+siHiBe+9BvgFR8QsPHtgCQjbM0nK2WHR1rAaAl5SwbCACZFFADunDEnHAG6Ra2A505YdpVb/KTT9GHVngRuhWz8Zoxi76ZWv/7IUH/DXoB6Ep/yDAgVFoAAAAASUVORK5CYII="/>
+    <image id="standard-error" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABIUlEQVR42u3Yvw7BQBzA8Vq7sZJ07tyEFfEKBpFIPIXBvxiZO+gbsHoEi5DOfQEmIxtD/S75NWku15Nf5S7UDd+BHL8PqbuGdZ0vrG/KKiKoA3WxzjeAQijGQgMyIAMighrQFrpAj9Rgauy1Z2gD1fOC+tDzA0RW7D17VFAFuivAJN2gMgU0VIhJGlBAKw2gJQW01gBaU0CBBlAgA7m4h4wloAjyuPaCdXvBukgCGuNsNw3yuEUikGjT2wnW7d5snnHGLM+ADEg3iB2wI64o49fIr7uoAKnah34DZOMTDj72NYB8nOXgbFt2dMw0gCaUs6ytAdSkgErQSSHmgDNIt7A16KgIU817k88+RQua4kUY5MzHa6aZ9c0U+t8PA/pv0Asdpbm3i5OH8wAAAABJRU5ErkJggg=="/>
+    <image id="light-error" width="18" height="18" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACGklEQVR42uWYTShEURTHZxiabIwYxkcsxIJCouxYiFhYyEZsWA0J2VhYTMNqShKWStEssJAos5SFZCHkOymJMrHxkY/B+N+6U7fXfePd+97MqFn8app3O+835545575n8rvcpv+EKV6EUkAzGAXTYBL0gdJoC2UAD3gBQRW2QWU0hGrAbRgRlk/QHUmhFvCuUSZEADRGQqhJQibEDa03w4RIZj44N7oGI+Bbg1S/UUJqmSEyhXRNlwapLSOE1DJzBQqYdUXAr6GWEvQI1avIXIJ8Zl0JuNNYS3ZZoSrwxAl4AfIkZQg2GSGS/ntOsHOQq5B+FJB5BWZRISs44AQ7AznMumpBGYJPpqhnOIGOgYNZUweeJXqRU1SoHHwpghyBLGZNA029qMyDTGNcVgQ5UWSGTPU3yU7tFB0ddkV29ulED11vo4NSRsbH9h+tQh1MgD2QrrgWkJQ5BKky096jItPJqSutnIJs2fPQPNgFacx3veAnzA3JfNuhtTcBBkArbQkOvSfGHraLgqE/ZEKsg4pIn6mHBbeGiK+BskgIjUnWS5B2eKtRQmTGjOuQCVvAokJmlZEh8tfONKqGSMOa1SGzqtZnZIQSwYKkCBm47exxQq9QElhS+cUuMAW8YIP2p0362Q1qeaNAj1AyWOHILAJLLJ7tedvkpVsY9ZcNNk4HjroMK2ShjzAxlVFuWTGYA4OxkomrF1bS/ALiQ1mwNgTENwAAAABJRU5ErkJggg=="/>
+  </defs>
+  <rect width="1016" height="1570" rx="12" fill="#191b24"/>
+  <text x="24" y="34" font-size="23" font-weight="bold">Pi Child · Bottom bar</text>
+  <text class="label" x="24" y="58">Pi 1.11.0 in Kitty · Local test provider · Shortened warning thresholds</text>
+  <use xlink:href="#light-accent" x="738" y="24"/><text class="label" x="762" y="38">Light</text>
+  <use xlink:href="#standard-accent" x="824" y="24"/><text class="label" x="848" y="38">Standard</text>
+  <text class="section" x="24" y="95">One Light child</text>
+  <rect x="16" y="108" width="984" height="232" rx="7" fill="#080a0e"/>
+  <path d="M182 116v216" stroke="#30333e"/>
+  <g transform="translate(196 128)">
+    <text class="label" x="-168" y="5">Idle</text>
+    <use xlink:href="#idle-accent" x="0" y="-9"/>
+  </g>
+  <g transform="translate(196 160)">
+    <text class="label" x="-168" y="5">Starting</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="117" class="accent">0:00</tspan><tspan x="162" class="muted">Starting</tspan></text>
+  </g>
+  <g transform="translate(196 192)">
+    <text class="label" x="-168" y="5">Waiting for model</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="117" class="accent">0:00</tspan><tspan x="162" class="muted">Model response</tspan></text>
+  </g>
+  <g transform="translate(196 224)">
+    <text class="label" x="-168" y="5">Running a tool</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="117" class="accent">0:03</tspan><tspan x="162" class="muted">Tool: bash (sleep …)</tspan></text>
+  </g>
+  <g transform="translate(196 256)">
+    <text class="label" x="-168" y="5">First cost update</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="117" class="muted">≈</tspan><tspan x="126" class="text">$0.012</tspan><tspan x="198" class="accent">0:04</tspan><tspan x="243" class="muted">Model response</tspan></text>
+  </g>
+  <g transform="translate(196 288)">
+    <text class="label" x="-168" y="5">Between turns</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="117" class="muted">≈</tspan><tspan x="126" class="text">$0.024</tspan><tspan x="198" class="accent">0:05</tspan><tspan x="243" class="muted">Between turns</tspan></text>
+  </g>
+  <g transform="translate(196 320)">
+    <text class="label" x="-168" y="5">Completed</text>
+    <use xlink:href="#light-ok" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#done-ok" x="216" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">1</tspan><tspan x="81" class="muted">≈</tspan><tspan x="90" class="text">$0.024</tspan><tspan x="162" class="ok">0:05</tspan><tspan x="252" class="text">1</tspan></text>
+  </g>
+  <text class="section" x="24" y="373">Multiple children and outcomes</text>
+  <rect x="16" y="386" width="984" height="328" rx="7" fill="#080a0e"/>
+  <path d="M182 394v312" stroke="#30333e"/>
+  <g transform="translate(196 406)">
+    <text class="label" x="-168" y="5">Two tiers active</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <text class="bar" y="5"><tspan x="45" class="dim">▫</tspan><tspan x="90" class="text">1</tspan><tspan x="135" class="text">1</tspan><tspan x="162" class="accent">#1</tspan><tspan x="189" class="accent">0:01</tspan><tspan x="234" class="muted">Model response</tspan></text>
+  </g>
+  <g transform="translate(196 438)">
+    <text class="label" x="-168" y="5">Both tiers queued</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#light-accent" x="36" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <use xlink:href="#queue-warn" x="459" y="-9"/>
+    <use xlink:href="#light-warn" x="486" y="-9"/>
+    <use xlink:href="#standard-warn" x="531" y="-9"/>
+    <use xlink:href="#done-ok" x="585" y="-9"/>
+    <text class="bar" y="5"><tspan x="90" class="text">4</tspan><tspan x="135" class="text">2</tspan><tspan x="162" class="muted">≈</tspan><tspan x="171" class="text">$0.024</tspan><tspan x="243" class="accent">#2</tspan><tspan x="270" class="accent">0:00</tspan><tspan x="315" class="muted">Model response</tspan><tspan x="513" class="text">1</tspan><tspan x="558" class="text">1</tspan><tspan x="621" class="text">1</tspan></text>
+  </g>
+  <g transform="translate(196 470)">
+    <text class="label" x="-168" y="5">One left in queue</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#standard-accent" x="36" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <use xlink:href="#queue-warn" x="459" y="-9"/>
+    <use xlink:href="#light-warn" x="486" y="-9"/>
+    <use xlink:href="#done-ok" x="540" y="-9"/>
+    <text class="bar" y="5"><tspan x="90" class="text">4</tspan><tspan x="135" class="text">2</tspan><tspan x="162" class="muted">≈</tspan><tspan x="171" class="text">$0.036</tspan><tspan x="243" class="accent">#2</tspan><tspan x="270" class="accent">0:01</tspan><tspan x="315" class="muted">Model response</tspan><tspan x="513" class="text">1</tspan><tspan x="576" class="text">2</tspan></text>
+  </g>
+  <g transform="translate(196 502)">
+    <text class="label" x="-168" y="5">All four states</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#standard-accent" x="36" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <use xlink:href="#queue-warn" x="531" y="-9"/>
+    <use xlink:href="#light-warn" x="558" y="-9"/>
+    <use xlink:href="#standard-warn" x="603" y="-9"/>
+    <use xlink:href="#done-ok" x="657" y="-9"/>
+    <use xlink:href="#failed-error" x="720" y="-9"/>
+    <text class="bar" y="5"><tspan x="90" class="text">4</tspan><tspan x="135" class="text">4</tspan><tspan x="162" class="muted">≈</tspan><tspan x="171" class="text">$0.024</tspan><tspan x="234" class="warn">partial</tspan><tspan x="315" class="accent">#2</tspan><tspan x="342" class="accent">0:04</tspan><tspan x="387" class="muted">Model response</tspan><tspan x="585" class="text">1</tspan><tspan x="630" class="text">1</tspan><tspan x="693" class="text">2</tspan><tspan x="747" class="text">1</tspan></text>
+  </g>
+  <g transform="translate(196 534)">
+    <text class="label" x="-168" y="5">Queue drained</text>
+    <use xlink:href="#standard-accent" x="0" y="-9"/>
+    <use xlink:href="#light-accent" x="18" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <use xlink:href="#done-ok" x="531" y="-9"/>
+    <use xlink:href="#failed-error" x="594" y="-9"/>
+    <text class="bar" y="5"><tspan x="45" class="dim">▫</tspan><tspan x="90" class="text">4</tspan><tspan x="135" class="text">4</tspan><tspan x="162" class="muted">≈</tspan><tspan x="171" class="text">$0.060</tspan><tspan x="234" class="warn">partial</tspan><tspan x="315" class="accent">#6</tspan><tspan x="342" class="accent">0:06</tspan><tspan x="387" class="muted">Model response</tspan><tspan x="567" class="text">5</tspan><tspan x="621" class="text">1</tspan></text>
+  </g>
+  <g transform="translate(196 566)">
+    <text class="label" x="-168" y="5">Partial cost</text>
+    <use xlink:href="#standard-ok" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#standard-muted" x="72" y="-9"/>
+    <use xlink:href="#done-ok" x="360" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">1</tspan><tspan x="99" class="text">1</tspan><tspan x="126" class="muted">≈</tspan><tspan x="135" class="text">$0.012</tspan><tspan x="198" class="warn">partial</tspan><tspan x="279" class="ok">#2</tspan><tspan x="306" class="ok">0:01</tspan><tspan x="396" class="text">2</tspan></text>
+  </g>
+  <g transform="translate(196 598)">
+    <text class="label" x="-168" y="5">All completed</text>
+    <use xlink:href="#standard-ok" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#standard-muted" x="72" y="-9"/>
+    <use xlink:href="#done-ok" x="288" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">1</tspan><tspan x="99" class="text">1</tspan><tspan x="126" class="muted">≈</tspan><tspan x="135" class="text">$0.024</tspan><tspan x="207" class="ok">#2</tspan><tspan x="234" class="ok">0:05</tspan><tspan x="324" class="text">2</tspan></text>
+  </g>
+  <g transform="translate(196 630)">
+    <text class="label" x="-168" y="5">Failed</text>
+    <use xlink:href="#standard-error" x="0" y="-9"/>
+    <use xlink:href="#standard-muted" x="27" y="-9"/>
+    <use xlink:href="#failed-error" x="135" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">1</tspan><tspan x="81" class="error">0:01</tspan><tspan x="162" class="text">1</tspan></text>
+  </g>
+  <g transform="translate(196 662)">
+    <text class="label" x="-168" y="5">Four cancelled</text>
+    <use xlink:href="#light-error" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#standard-muted" x="72" y="-9"/>
+    <use xlink:href="#done-ok" x="360" y="-9"/>
+    <use xlink:href="#failed-error" x="423" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">3</tspan><tspan x="99" class="text">3</tspan><tspan x="126" class="muted">≈</tspan><tspan x="135" class="text">$0.012</tspan><tspan x="198" class="warn">partial</tspan><tspan x="279" class="error">#3</tspan><tspan x="306" class="error">0:02</tspan><tspan x="396" class="text">2</tspan><tspan x="450" class="text">4</tspan></text>
+  </g>
+  <g transform="translate(196 694)">
+    <text class="label" x="-168" y="5">Mixed results</text>
+    <use xlink:href="#light-ok" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#standard-muted" x="72" y="-9"/>
+    <use xlink:href="#done-ok" x="360" y="-9"/>
+    <use xlink:href="#failed-error" x="423" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">4</tspan><tspan x="99" class="text">4</tspan><tspan x="126" class="muted">≈</tspan><tspan x="135" class="text">$0.084</tspan><tspan x="198" class="warn">partial</tspan><tspan x="279" class="ok">#7</tspan><tspan x="306" class="ok">0:07</tspan><tspan x="396" class="text">7</tspan><tspan x="450" class="text">1</tspan></text>
+  </g>
+  <text class="section" x="24" y="747">Warnings and retries</text>
+  <rect x="16" y="760" width="984" height="232" rx="7" fill="#080a0e"/>
+  <path d="M182 768v216" stroke="#30333e"/>
+  <g transform="translate(196 780)">
+    <text class="label" x="-168" y="5">Slow startup</text>
+    <use xlink:href="#light-accent" x="180" y="-9"/>
+    <use xlink:href="#light-muted" x="243" y="-9"/>
+    <text class="bar" y="5"><tspan x="0" class="warn">⚠ #1 Starting 0:01</tspan><tspan x="207" class="dim">▫ ▫</tspan><tspan x="270" class="text">1</tspan><tspan x="297" class="accent">0:01</tspan></text>
+  </g>
+  <g transform="translate(196 812)">
+    <text class="label" x="-168" y="5">Slow tool</text>
+    <use xlink:href="#light-accent" x="288" y="-9"/>
+    <use xlink:href="#light-muted" x="351" y="-9"/>
+    <text class="bar" y="5"><tspan x="0" class="warn">⚠ #1 Tool: bash (sleep …) 0:02</tspan><tspan x="315" class="dim">▫ ▫</tspan><tspan x="378" class="text">1</tspan><tspan x="405" class="accent">0:03</tspan></text>
+  </g>
+  <g transform="translate(196 844)">
+    <text class="label" x="-168" y="5">Two slow models</text>
+    <use xlink:href="#light-accent" x="261" y="-9"/>
+    <use xlink:href="#standard-accent" x="279" y="-9"/>
+    <use xlink:href="#light-muted" x="324" y="-9"/>
+    <use xlink:href="#standard-muted" x="369" y="-9"/>
+    <text class="bar" y="5"><tspan x="0" class="warn">⚠ #1 +1 Model response 0:02</tspan><tspan x="306" class="dim">▫</tspan><tspan x="351" class="text">1</tspan><tspan x="396" class="text">1</tspan><tspan x="423" class="accent">#1</tspan><tspan x="450" class="accent">0:02</tspan></text>
+  </g>
+  <g transform="translate(196 876)">
+    <text class="label" x="-168" y="5">Restarting</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <text class="bar" y="5"><tspan x="45" class="dim">▫</tspan><tspan x="90" class="text">1</tspan><tspan x="135" class="text">1</tspan><tspan x="162" class="accent">#1</tspan><tspan x="189" class="accent">0:05</tspan><tspan x="234" class="muted">Restarting</tspan></text>
+  </g>
+  <g transform="translate(196 908)">
+    <text class="label" x="-168" y="5">Retrying</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <text class="bar" y="5"><tspan x="45" class="dim">▫</tspan><tspan x="90" class="text">1</tspan><tspan x="135" class="text">1</tspan><tspan x="162" class="accent">#1</tspan><tspan x="189" class="accent">0:07</tspan><tspan x="234" class="muted">Model retry</tspan></text>
+  </g>
+  <g transform="translate(196 940)">
+    <text class="label" x="-168" y="5">Slow retries</text>
+    <use xlink:href="#light-accent" x="234" y="-9"/>
+    <use xlink:href="#standard-accent" x="252" y="-9"/>
+    <use xlink:href="#light-muted" x="297" y="-9"/>
+    <use xlink:href="#standard-muted" x="342" y="-9"/>
+    <text class="bar" y="5"><tspan x="0" class="warn">⚠ #1 +1 Model retry 0:03</tspan><tspan x="279" class="dim">▫</tspan><tspan x="324" class="text">1</tspan><tspan x="369" class="text">1</tspan><tspan x="396" class="accent">#1</tspan><tspan x="423" class="accent">0:08</tspan></text>
+  </g>
+  <g transform="translate(196 972)">
+    <text class="label" x="-168" y="5">Retries exhausted</text>
+    <use xlink:href="#standard-error" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#standard-muted" x="72" y="-9"/>
+    <use xlink:href="#failed-error" x="207" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">1</tspan><tspan x="99" class="text">1</tspan><tspan x="126" class="error">#2</tspan><tspan x="153" class="error">0:10</tspan><tspan x="234" class="text">2</tspan></text>
+  </g>
+  <text class="section" x="24" y="1025">Bottom bar settings</text>
+  <rect x="16" y="1038" width="984" height="360" rx="7" fill="#080a0e"/>
+  <path d="M182 1046v344" stroke="#30333e"/>
+  <g transform="translate(196 1058)">
+    <text class="label" x="-168" y="5">Indicator · Long</text>
+    <use xlink:href="#idle-accent" x="0" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="default">Pi Child</tspan></text>
+  </g>
+  <g transform="translate(196 1090)">
+    <text class="label" x="-168" y="5">Running first · Short</text>
+    <text class="bar" y="5"><tspan x="0" class="dim">▫▫▫</tspan></text>
+  </g>
+  <g transform="translate(196 1122)">
+    <text class="label" x="-168" y="5">Running first · Long</text>
+    <text class="bar" y="5"><tspan x="0" class="dim">▫▫▫</tspan><tspan x="36" class="text">0</tspan><tspan x="45" class="dim">/3</tspan><tspan x="72" class="default">running</tspan></text>
+  </g>
+  <g transform="translate(196 1154)">
+    <text class="label" x="-168" y="5">Running · Off</text>
+    <use xlink:href="#standard-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="27" y="-9"/>
+    <use xlink:href="#standard-muted" x="72" y="-9"/>
+    <text class="bar" y="5"><tspan x="54" class="text">1</tspan><tspan x="99" class="text">1</tspan><tspan x="126" class="accent">#1</tspan><tspan x="153" class="accent">0:01</tspan><tspan x="198" class="muted">Model response</tspan></text>
+  </g>
+  <g transform="translate(196 1186)">
+    <text class="label" x="-168" y="5">Total first</text>
+    <use xlink:href="#light-muted" x="0" y="-9"/>
+    <use xlink:href="#standard-muted" x="45" y="-9"/>
+    <use xlink:href="#standard-accent" x="99" y="-9"/>
+    <use xlink:href="#standard-accent" x="342" y="-9"/>
+    <use xlink:href="#light-accent" x="360" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="text">1</tspan><tspan x="72" class="text">1</tspan><tspan x="126" class="accent">#1</tspan><tspan x="153" class="accent">0:01</tspan><tspan x="198" class="muted">Model response</tspan><tspan x="387" class="dim">▫</tspan></text>
+  </g>
+  <g transform="translate(196 1218)">
+    <text class="label" x="-168" y="5">Indicator · Off</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#light-accent" x="36" y="-9"/>
+    <use xlink:href="#light-muted" x="180" y="-9"/>
+    <use xlink:href="#standard-muted" x="225" y="-9"/>
+    <use xlink:href="#queue-warn" x="666" y="-9"/>
+    <use xlink:href="#light-warn" x="693" y="-9"/>
+    <text class="bar" y="5"><tspan x="63" class="text">3</tspan><tspan x="72" class="dim">/3</tspan><tspan x="99" class="default">running</tspan><tspan x="207" class="text">3</tspan><tspan x="252" class="text">1</tspan><tspan x="270" class="default">total&#160;&#160;Task</tspan><tspan x="378" class="accent">#1</tspan><tspan x="405" class="default">Elapsed</tspan><tspan x="477" class="accent">0:00</tspan><tspan x="522" class="muted">Model response</tspan><tspan x="720" class="text">1</tspan><tspan x="738" class="default">queued</tspan></text>
+  </g>
+  <g transform="translate(196 1250)">
+    <text class="label" x="-168" y="5">All fields · Long</text>
+    <use xlink:href="#standard-ok" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="108" y="-9"/>
+    <use xlink:href="#standard-muted" x="153" y="-9"/>
+    <use xlink:href="#done-ok" x="585" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="default">Pi Child</tspan><tspan x="135" class="text">1</tspan><tspan x="180" class="text">1</tspan><tspan x="198" class="default">total</tspan><tspan x="261" class="muted">≈</tspan><tspan x="270" class="text">$0.024</tspan><tspan x="333" class="default">cost&#160;&#160;Task</tspan><tspan x="432" class="ok">#2</tspan><tspan x="459" class="default">Elapsed</tspan><tspan x="531" class="ok">0:02</tspan><tspan x="621" class="text">2</tspan><tspan x="639" class="default">completed</tspan></text>
+  </g>
+  <g transform="translate(196 1282)">
+    <text class="label" x="-168" y="5">Limit 16 · Idle</text>
+    <text class="bar" y="5"><tspan x="0" class="dim">▫▫▫▫▫▫▫▫▫▫▫▫</tspan></text>
+  </g>
+  <g transform="translate(196 1314)">
+    <text class="label" x="-168" y="5">Limit 16 · Short</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="45" y="-9"/>
+    <use xlink:href="#light-muted" x="99" y="-9"/>
+    <use xlink:href="#standard-muted" x="144" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="text">2</tspan><tspan x="72" class="text">1</tspan><tspan x="126" class="text">2</tspan><tspan x="171" class="text">1</tspan><tspan x="198" class="accent">#1</tspan><tspan x="225" class="accent">0:02</tspan><tspan x="270" class="muted">Model response</tspan></text>
+  </g>
+  <g transform="translate(196 1346)">
+    <text class="label" x="-168" y="5">Limit 16 · Long</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="45" y="-9"/>
+    <use xlink:href="#light-muted" x="216" y="-9"/>
+    <use xlink:href="#standard-muted" x="261" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="text">2</tspan><tspan x="72" class="text">1</tspan><tspan x="90" class="text">3</tspan><tspan x="99" class="dim">/16</tspan><tspan x="135" class="default">running</tspan><tspan x="243" class="text">2</tspan><tspan x="288" class="text">1</tspan><tspan x="315" class="accent">#1</tspan><tspan x="342" class="accent">0:01</tspan><tspan x="387" class="muted">Model response</tspan></text>
+  </g>
+  <g transform="translate(196 1378)">
+    <text class="label" x="-168" y="5">Stall detection off</text>
+    <use xlink:href="#standard-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <use xlink:href="#done-ok" x="324" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="135" class="text">1</tspan><tspan x="162" class="muted">≈</tspan><tspan x="171" class="text">$0.012</tspan><tspan x="243" class="accent">#2</tspan><tspan x="270" class="accent">0:02</tspan><tspan x="360" class="text">1</tspan></text>
+  </g>
+  <text class="section" x="24" y="1431">Terminal variants</text>
+  <rect x="16" y="1444" width="984" height="104" rx="7" fill="#080a0e"/>
+  <path d="M182 1452v88" stroke="#30333e"/>
+  <g transform="translate(196 1464)">
+    <text class="label" x="-168" y="5">38 columns</text>
+    <use xlink:href="#light-accent" x="0" y="-9"/>
+    <use xlink:href="#standard-accent" x="18" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <text class="bar" y="5"><tspan x="45" class="dim">▫</tspan><tspan x="90" class="text">2</tspan><tspan x="135" class="text">1</tspan><tspan x="153" class="muted">≈</tspan><tspan x="162" class="text">$0.012</tspan><tspan x="225" class="accent">#2</tspan><tspan x="252" class="accent">0:02</tspan><tspan x="297" class="muted">Mo</tspan><tspan x="315" class="dim">...</tspan></text>
+  </g>
+  <g transform="translate(196 1496)">
+    <text class="label" x="-168" y="5">20 columns</text>
+    <use xlink:href="#standard-accent" x="0" y="-9"/>
+    <use xlink:href="#light-muted" x="63" y="-9"/>
+    <use xlink:href="#standard-muted" x="108" y="-9"/>
+    <text class="bar" y="5"><tspan x="27" class="dim">▫ ▫</tspan><tspan x="90" class="text">1</tspan><tspan x="135" class="text">1</tspan><tspan x="153" class="dim">...</tspan></text>
+  </g>
+  <g transform="translate(196 1528)">
+    <text class="label" x="-168" y="5">Text and emoji</text>
+    <text class="bar" y="5"><tspan x="0" class="accent" font-weight="bold">🪶🤖🪶</tspan><tspan x="63" class="muted" font-weight="bold">🪶</tspan><tspan x="90" class="text">2</tspan><tspan x="108" class="muted" font-weight="bold">🤖</tspan><tspan x="135" class="text">2</tspan><tspan x="162" class="accent">#1</tspan><tspan x="189" class="accent">0:02</tspan><tspan x="234" class="muted">Model response</tspan><tspan x="378" class="warn" font-weight="bold">◕</tspan><tspan x="396" class="warn" font-weight="bold">🤖</tspan><tspan x="423" class="text">1</tspan></text>
+  </g>
+</svg>

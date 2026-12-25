@@ -73,11 +73,16 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const { theme } = ui;
     const stat = (color: ThemeColor, icon: string, count: number) =>
       icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
-    function counts(tiers: ChildTier[], color: ThemeColor) {
-      return (["light", "standard", undefined] as const).flatMap(tier => {
-        const count = tiers.filter(value => value === tier).length;
-        return count ? [stat(color, tier ? tierIcon[tier] : "∴", count)] : [];
+    function counts(byTier: Record<Tier | "unknown", number>, color: ThemeColor) {
+      return (["light", "standard", "unknown"] as const).flatMap(tier => {
+        const count = byTier[tier];
+        return count ? [stat(color, tier === "unknown" ? "∴" : tierIcon[tier], count)] : [];
       }).join(" ");
+    }
+    function tally(tiers: ChildTier[]) {
+      const byTier = { light: 0, standard: 0, unknown: 0 };
+      for (const tier of tiers) byTier[tier ?? "unknown"]++;
+      return byTier;
     }
     const limit = manager.limits.concurrency;
     const now = performance.now();
@@ -97,7 +102,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
           theme.fg("dim", "\u00a0▫".repeat(limit - running.length));
       } else if (tiered) {
         // Aggregated slots could imply the wrong tier when limits change.
-        slots = counts(running, "accent");
+        slots = counts(tally(running), "accent");
       }
       const value = capacity(theme, running.length, limit, meter.format === "long", slots);
       // The first slot is the timed child. Keep the group together and don't
@@ -107,14 +112,17 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
     if (total || pinned) values.indicator ??= icons.render(theme, taskColor, timed?.tier ? tierIcon[timed.tier] : "∴");
     if (total) {
-      values.total = theme.fg("muted", "Σ") + " " + theme.fg("text", String(total));
-      const price: Price = { partial: manager.allTasks.length < total };
+      // Older snapshots can include finished children without individual rows.
+      const totals = { light: 0, standard: 0, unknown: total - manager.allTasks.length };
+      const price: Price = { partial: totals.unknown > 0 };
       for (const task of manager.allTasks) {
+        totals[task.tier ?? "unknown"]++;
         // Queued (including cancelled in queue) and not-yet-reported turns
         // have no recorded spend. Finished legacy rows may lack a price.
         if (task.startedAt === undefined || (task.state === "running" && task.cost === undefined && !task.partial)) continue;
         addPrice(price, task);
       }
+      values.total = counts(totals, "muted");
       if (price.cost !== undefined) {
         values.cost = theme.fg("muted", "≈") + theme.fg("text", "$" + price.cost.toFixed(3)) +
           (price.partial ? theme.fg("warning", " partial") : "");
@@ -129,7 +137,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       }
     }
     if (queued.length) values.queued = queued.some(Boolean)
-      ? icons.render(theme, "warning", "◕") + " " + counts(queued, "warning")
+      ? icons.render(theme, "warning", "◕") + " " + counts(tally(queued), "warning")
       : stat("warning", "◕", queued.length);
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);

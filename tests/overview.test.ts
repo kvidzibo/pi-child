@@ -593,12 +593,12 @@ test("tier slots stay clickable next to neighboring statuses when the price no l
   await Promise.resolve();
   const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
   assert.match(line(120), /≈\$0\.300/);
-  const columns = visibleWidth(`${before} 🪶🤖 Σ 2 #1 0:00 ${after}`);
+  const columns = visibleWidth(`${before} 🪶🤖 🪶 1 🤖 1 #1 0:00 ${after}`);
   overview(columns + 4);
   assert.match(line(columns + 4), /≈\$0\.300/, "keep a complete price when only later fields clip");
   overview(columns);
   assert.doesNotMatch(line(columns), /\$/);
-  assert.ok(line(columns).includes("🪶🤖 Σ 2 #1 0:00"));
+  assert.ok(line(columns).includes("🪶🤖 🪶 1 🤖 1 #1 0:00"));
   assert.ok(line(columns).endsWith(after));
   assert.ok(click("🪶🤖", 3, "click", columns)?.handled);
   assert.ok(overview(columns).length);
@@ -614,10 +614,10 @@ test("cost remains clickable and compacts around other footer statuses on resize
   await manager.collect(true);
   const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
   const full = line(120);
-  assert.match(full, /Σ 1\u00a0{2}≈\$1\.284/);
+  assert.match(full, /∴ 1\u00a0{2}≈\$1\.284/);
   const columns = visibleWidth(full) - 3;
   overview(columns);
-  assert.match(line(columns), /Σ 1 ≈\$1\.284 0:00 ✔ 1/);
+  assert.match(line(columns), /∴ 1 ≈\$1\.284 0:00 ✔ 1/);
   assert.ok(line(columns).endsWith(after));
   click("$1.284", 5, "click", columns);
   assert.match(overview(columns).join(" "), /estimate/);
@@ -626,7 +626,7 @@ test("cost remains clickable and compacts around other footer statuses on resize
   assert.doesNotMatch(line(columns - 12), /\$/, "never display a truncated price");
   statuses.set("pi-context", before.repeat(3));
   assert.deepEqual(overview(120), []);
-  assert.match(line(120), /Σ 1\u00a0{2}≈\$1\.284/);
+  assert.match(line(120), /∴ 1\u00a0{2}≈\$1\.284/);
 });
 
 test("inline stats align running and completed times without dangling separators", async t => {
@@ -652,7 +652,7 @@ test("Light, Standard and legacy rows align elapsed times and tokens", async t =
   }
   await manager.collect(true);
   manager.restore(await manager.snapshot());
-  click("Σ");
+  click("🪶 1 🤖 1 ∴ 1");
   const lines = overview().filter(line => line.includes("123 tokens"));
   assert.equal(lines.length, 3);
   for (const [i, label] of ["Light", "Standard", "—"].entries()) {

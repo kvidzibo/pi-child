@@ -129,9 +129,20 @@ for Standard are truncated with the path to the full transcript.
 With **Indicator** first in the bottom bar (the default), `∴` is visible
 before the first child starts. Click it in fullscreen to open the empty list.
 While children run, the first slot doubles as the indicator. For example,
-`🪶🤖🪶 Σ 8  ≈$1.284  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means eight children on the current
-session branch: three running at a limit of three, one queued, three completed
-and one failed or cancelled. Zero counts are hidden.
+`🪶🤖🪶 🪶 5 🤖 3  ≈$1.284  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means five Light and three
+Standard children on the current session branch. Three are running at a limit
+of three, one is queued, three completed and one failed or was cancelled.
+Zero counts are hidden.
+
+<details>
+<summary>See the bottom bar in real Pi sessions</summary>
+
+These captures use a local test provider and shorter warning thresholds.
+The costs and timings are examples.
+
+![Pi Child bottom bar showing task progress, queues, outcomes, warnings, retries and layout options](docs/bottom-bar.svg)
+
+</details>
 
 **Cost** (`≈$1.284`) is the estimated USD total for all children on this
 branch across requests, separate from Pi’s parent cost. It updates after
@@ -161,19 +172,21 @@ Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime. The indicator, task ID and timer use the
 theme’s accent while running, then switch to the success or error colour for
-the last child to finish. The total (Σ) stays neutral, regardless of that
-child’s outcome. Completed and failed counts accumulate across
-messages. After a run with children settles, Pi Child saves the totals,
-finished prompts, final reports or errors, runtimes, costs, token counts and
-final context readings in the parent session, outside the model’s context.
-`/reload` and `/resume` restore the current branch’s history and continue task
-numbering. `/new` starts fresh.
+the last child to finish. The **Total** icons stay neutral and count each tier
+separately. `∴` counts children whose tier is unknown on older branches.
+Completed and failed counts accumulate across messages.
+
+After a run with children settles, Pi Child saves the totals, finished prompts,
+final reports or errors, runtimes, costs, token counts and final context
+readings in the parent session, outside the model’s context. `/reload` and
+`/resume` restore the current branch’s history and continue task numbering.
+`/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time, cost and each count. Select a row with ↑/↓ and use ←/→ to
 choose **Off**, **Short** (the default) or **Long** (with a label). For example,
-**Total** can appear as `Σ 8` or `Σ 8 total`. Use Alt+↑/↓ to move a row. The list
-runs from left to right in the footer; hidden rows keep their place.
+**Total** can appear as `🪶 5 🤖 3` or `🪶 5 🤖 3 total`. Use Alt+↑/↓ to move a row.
+The list runs from left to right in the footer; hidden rows keep their place.
 When **Indicator** is the first enabled row, individual running slots appear
 together there. Move **Indicator** after another enabled row to display the
 fields separately and hide the idle icon. Turn **Running** off to keep

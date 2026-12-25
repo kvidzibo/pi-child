@@ -39,22 +39,22 @@ test("live costs replace estimates and accumulate across requests, failures and 
     record(Promise.resolve({ cost: 1.2836 }));
   });
   await Promise.resolve();
-  assert.match(status()!, /^∴ Σ 1\s+≈\$1\.284\s+0:00/);
+  assert.match(status()!, /^∴ ∴ 1\s+≈\$1\.284\s+0:00/);
   finish.resolve();
   await manager.collect(true);
   const first = await manager.snapshot();
   manager.newRequest();
-  assert.match(status()!, /Σ 1\s+≈\$1\.284/);
+  assert.match(status()!, /∴ 1\s+≈\$1\.284/);
   manager.submit("two", undefined, async (_, record) => {
     record(Promise.resolve({ cost: 0.3886 }));
     throw new Error("failure after usage");
   });
   await manager.collect(true);
   const second = await manager.snapshot(1);
-  assert.match(status()!, /Σ 2\s+≈\$1\.672\s+#2/);
+  assert.match(status()!, /∴ 2\s+≈\$1\.672\s+#2/);
   manager.restore(second, [first, first]);
   bar.paint();
-  assert.match(status()!, /Σ 2\s+≈\$1\.672\s+#2/);
+  assert.match(status()!, /∴ 2\s+≈\$1\.672\s+#2/);
   bar.setBar([{ id: "cost", format: "long" }]);
   assert.equal(status(), "≈$1.672 cost");
   manager.restore(first);
@@ -110,7 +110,7 @@ test("cancellation before run starts leaves the known branch total complete afte
   assert.equal(saved.tasks[1].cost, 0);
   manager.restore(saved);
   bar.paint();
-  assert.match(status()!, /Σ 2\s+≈\$1\.284\s+#2/);
+  assert.match(status()!, /∴ 2\s+≈\$1\.284\s+#2/);
 });
 
 test("partial prices, legacy data, queued cancellations and zero are distinct", t => {
@@ -123,13 +123,13 @@ test("partial prices, legacy data, queued cancellations and zero are distinct", 
     bar.paint();
   }
   restore(undefined, null);
-  assert.match(status()!, /Σ 2\s+≈\$0\.000\s+#1/);
+  assert.match(status()!, /∴ 2\s+≈\$0\.000\s+#1/);
   for (const bad of [undefined, "3", NaN, -1, Infinity]) {
     restore(bad, 1);
-    assert.match(status()!, /Σ 2\s+≈\$0\.000 partial/);
+    assert.match(status()!, /∴ 2\s+≈\$0\.000 partial/);
   }
   restore(1.342, 1, true);
-  assert.match(status()!, /Σ 2\s+≈\$1\.342 partial/);
+  assert.match(status()!, /∴ 2\s+≈\$1\.342 partial/);
   bar.setBar(defaultBar.map(item => item.id === "cost" ? { ...item, format: "off" } : item));
   assert.doesNotMatch(status()!, /≈|\$|partial|·/);
 });
@@ -139,31 +139,31 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   assert.equal(status(), "∴");
   const gate = Promise.withResolvers<void>();
   manager.submit("check", undefined, () => gate.promise);
-  assert.equal(status(), `∴ Σ 1${gap}0:00${gap}▪▫`);
+  assert.equal(status(), `∴ ∴ 1${gap}0:00${gap}▪▫`);
   advance(62_900);
-  assert.match(status()!, /^∴ Σ 1\s+1:02\s+▪▫$/);
+  assert.match(status()!, /^∴ ∴ 1\s+1:02\s+▪▫$/);
   manager.newRequest();
   advance(100);
   gate.resolve();
   await manager.collect(true);
   advance(5000);
-  assert.match(status()!, /^∴ Σ 1\s+1:03\s+✔ 1$/);
+  assert.match(status()!, /^∴ ∴ 1\s+1:03\s+✔ 1$/);
   manager.newRequest();
-  assert.match(status()!, /^∴ Σ 1\s+1:03\s+✔ 1$/);
+  assert.match(status()!, /^∴ ∴ 1\s+1:03\s+✔ 1$/);
   manager.submit("second", undefined, async () => { throw new Error("failed"); });
-  assert.match(status()!, /^∴ Σ 2\s+#2 0:00\s+▪▫\s+✔ 1$/);
+  assert.match(status()!, /^∴ ∴ 2\s+#2 0:00\s+▪▫\s+✔ 1$/);
   advance(2000);
   await manager.collect(true);
   manager.newRequest();
   manager.newRequest();
-  assert.match(status()!, /^∴ Σ 2\s+#2 0:02\s+✔ 1\s+✘ 1$/);
+  assert.match(status()!, /^∴ ∴ 2\s+#2 0:02\s+✔ 1\s+✘ 1$/);
   const snapshot = await manager.snapshot();
   manager.restore(undefined);
   bar.paint();
   assert.equal(status(), "∴");
   manager.restore(snapshot);
   bar.paint();
-  assert.match(status()!, /^∴ Σ 2\s+#2 0:02\s+✔ 1\s+✘ 1$/);
+  assert.match(status()!, /^∴ ∴ 2\s+#2 0:02\s+✔ 1\s+✘ 1$/);
   bar.clear();
   assert.equal(status(), undefined);
 });
@@ -194,13 +194,39 @@ test("the indicator, ID and timer follow the displayed child while total and cap
   manager.submit("first", undefined, async () => { throw new Error("failed"); });
   manager.submit("second", undefined, () => gate.promise);
   await manager.tasks[0].result;
-  assert.match(status()!, /^\[accent\]∴ \[muted\]Σ \[text\]2\s+\[accent\]#2 \[accent\]0:00\s+\[accent\]▪\[dim\]▫\s+\[error\]✘/);
+  assert.match(status()!, /^\[accent\]∴ \[muted\]∴ \[text\]2\s+\[accent\]#2 \[accent\]0:00\s+\[accent\]▪\[dim\]▫\s+\[error\]✘/);
   gate.resolve();
   await manager.tasks[1].result;
-  assert.match(status()!, /^\[success\]∴ \[muted\]Σ \[text\]2\s+\[success\]#2 \[success\]0:00\s+\[success\]✔ \[text\]1/);
+  assert.match(status()!, /^\[success\]∴ \[muted\]∴ \[text\]2\s+\[success\]#2 \[success\]0:00\s+\[success\]✔ \[text\]1/);
   manager.submit("third", undefined, async () => { throw new Error("failed"); });
   await manager.tasks[2].result;
-  assert.match(status()!, /^\[error\]∴ \[muted\]Σ \[text\]3\s+\[error\]#3 \[error\]0:00/);
+  assert.match(status()!, /^\[error\]∴ \[muted\]∴ \[text\]3\s+\[error\]#3 \[error\]0:00/);
+});
+
+test("Total groups all branch children by tier, including queued and missing legacy rows", async t => {
+  const { manager, bar, status } = setup(t);
+  bar.setBar([{ id: "total", format: "short" }]);
+  assert.equal(status(), undefined);
+  const gate = Promise.withResolvers<void>();
+  manager.submit("a", undefined, () => gate.promise, "standard");
+  assert.equal(status(), "🤖 1");
+  manager.submit("b", undefined, () => gate.promise, "light");
+  manager.submit("c", undefined, () => gate.promise, "light");
+  assert.equal(status(), "🪶 2 🤖 1");
+  gate.resolve();
+  await manager.collect(true);
+  const first = await manager.snapshot();
+  manager.newRequest();
+  manager.submit("d", undefined, async () => { throw new Error("failed"); }, "standard");
+  await manager.collect(true);
+  const second = await manager.snapshot(3);
+  assert.equal(status(), "🪶 2 🤖 2");
+  manager.restore(second, [first]);
+  bar.setBar([{ id: "total", format: "long" }]);
+  assert.equal(status(), "🪶 2 🤖 2 total");
+  manager.restore(second);
+  bar.paint();
+  assert.equal(status(), "🤖 1 ∴ 3 total");
 });
 
 test("tier slots follow admission order and the indicator follows the timer through restore", async t => {
@@ -289,20 +315,20 @@ test("time follows the oldest running child, then the last to finish", async t =
   manager.submit("second", undefined, () => second.promise);
   manager.submit("third", undefined, () => third.promise);
   advance(3000);
-  assert.match(status()!, /^∴ Σ 3\s+#1 0:05\s+▪▪\s+◕ 1$/);
+  assert.match(status()!, /^∴ ∴ 3\s+#1 0:05\s+▪▪\s+◕ 1$/);
 
   first.resolve();
   await manager.tasks[0].result;
-  assert.match(status()!, /^∴ Σ 3\s+#2 0:03\s+▪▪\s+✔ 1$/);
+  assert.match(status()!, /^∴ ∴ 3\s+#2 0:03\s+▪▪\s+✔ 1$/);
   advance(1000);
   third.resolve();
   await manager.tasks[2].result;
-  assert.match(status()!, /^∴ Σ 3\s+#2 0:04\s+▪▫\s+✔ 2$/);
+  assert.match(status()!, /^∴ ∴ 3\s+#2 0:04\s+▪▫\s+✔ 2$/);
   advance(2000);
   second.reject(new Error("failed"));
   await manager.collect(true);
   advance(5000);
-  assert.match(status()!, /^∴ Σ 3\s+#2 0:06\s+✔ 2\s+✘ 1$/);
+  assert.match(status()!, /^∴ ∴ 3\s+#2 0:06\s+✔ 2\s+✘ 1$/);
 });
 
 test("warnings lead the footer even for a newer child with hidden ID and timer", async t => {
@@ -315,7 +341,7 @@ test("warnings lead the footer even for a newer child with hidden ID and timer",
   first.activity = { label: "Model response", since: 5000, warning: false, timeoutMinutes: 10 };
   second.activity = { label: "Tool: bash", since: 10_000, warning: true, timeoutMinutes: 10 };
   advance(65_000);
-  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}∴ Σ 2${gap}#1 1:15 Model response${gap}▪▪`);
+  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}∴ ∴ 2${gap}#1 1:15 Model response${gap}▪▪`);
   bar.setBar([{ id: "running", format: "short" }]);
   assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}▪▪`);
   bar.setBar(defaultBar.map(item => ({ ...item, format: "off" })));
@@ -352,10 +378,10 @@ test("compact layout separates elapsed, total and capacity and drops idle capaci
   const gate = Promise.withResolvers<void>();
   for (let i = 0; i < 3; i++) manager.submit("active", undefined, () => gate.promise);
   advance(30_000);
-  assert.equal(status(), `∴ 0:30${gap}Σ 7${gap}▪▪▪▫▫▫`);
+  assert.equal(status(), `∴ 0:30${gap}∴ 7${gap}▪▪▪▫▫▫`);
   gate.resolve();
   await manager.collect(true);
-  assert.equal(status(), `∴ 0:30${gap}Σ 7`);
+  assert.equal(status(), `∴ 0:30${gap}∴ 7`);
 });
 
 test("untiered short capacity stays square-only and long preserves the exact ratio when limits change", async t => {
@@ -380,7 +406,7 @@ test("untiered short capacity stays square-only and long preserves the exact rat
   limit(3);
   assert.equal(status(), "▪▪▫ 2/3 running");
   bar.setBar(defaultBar.map(item => item.id === "running" ? { ...item, format: "off" } : item));
-  assert.equal(status(), `∴ Σ 2${gap}#1 0:00`);
+  assert.equal(status(), `∴ ∴ 2${gap}#1 0:00`);
   gate.resolve();
   await manager.collect(true);
 });
@@ -396,21 +422,21 @@ test("bar settings reorder and label live values, suppress hidden and zero count
   manager.submit("second", undefined, async () => { throw new Error("failed"); });
   manager.submit("queued", undefined, async () => {});
   advance(71_000);
-  assert.match(status()!, /^◕ 1 queued\s+▪▪ 2\/2 running\s+Elapsed 1:11\s+Task #1\s+Σ 3 total\s+∴ Pi Child$/);
+  assert.match(status()!, /^◕ 1 queued\s+▪▪ 2\/2 running\s+Elapsed 1:11\s+Task #1\s+∴ 3 total\s+∴ Pi Child$/);
   await manager.tasks[1].result;
   await manager.tasks[2].result;
   bar.setBar(layout.map(item => item.id === "elapsed" ? { ...item, format: "off" } : item));
-  assert.match(status()!, /^✘ 1 failed\s+✔ 1 completed\s+▪▫ 1\/2 running\s+Task #1\s+Σ 3 total\s+∴ Pi Child$/);
+  assert.match(status()!, /^✘ 1 failed\s+✔ 1 completed\s+▪▫ 1\/2 running\s+Task #1\s+∴ 3 total\s+∴ Pi Child$/);
   bar.setBar(layout.map(({ id }) => ({ id, format: "off" })));
   gate.resolve();
   await manager.collect(true);
   assert.equal(status(), undefined);
   bar.setBar(defaultBar.map(item => ["running", "queued", "completed", "failed"].includes(item.id)
     ? { ...item, format: "off" } : item));
-  assert.equal(status(), `∴ Σ 3${gap}#1 1:11`);
+  assert.equal(status(), `∴ ∴ 3${gap}#1 1:11`);
   manager.restore(await manager.snapshot());
   bar.paint();
-  assert.equal(status(), `∴ Σ 3${gap}#1 1:11`);
+  assert.equal(status(), `∴ ∴ 3${gap}#1 1:11`);
   bar.setBar();
-  assert.match(status()!, /^∴ Σ 3\s+#1 1:11\s+✔ 2\s+✘ 1$/);
+  assert.match(status()!, /^∴ ∴ 3\s+#1 1:11\s+✔ 2\s+✘ 1$/);
 });
