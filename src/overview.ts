@@ -4,7 +4,8 @@ import {
   Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, stripTerminalSequences, truncateToWidth,
   visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { tierLabel, type Manager } from "./manager.ts";
+import type { Manager } from "./manager.ts";
+import { tierIcon } from "./bar.ts";
 import { defaultView, type View } from "./view.ts";
 import { ViewEditor } from "./view-editor.ts";
 
@@ -52,7 +53,8 @@ function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: bool
   top: string, stacked: string, usageWidth: number, showCalls: boolean): Piece[][] {
   const count = showCalls ? (calls(task) + (task.toolCalls === 1 ? " " : "")).padStart(14) : "";
   // Reserve a context column while usage is unknown; a phase label can use that space.
-  const prefix = top + gap(usageWidth - visibleWidth(top)) + (count ? theme.fg("muted", separator) + count : "") + "    ";
+  const prefix = top + gap(usageWidth - visibleWidth(top)) +
+    (top && count ? theme.fg("muted", separator) : "") + count + "    ";
   const requested = theme.fg("warning", "Wrap-up requested");
   const control = (op: Action["op"], label: string, compact: string) =>
     ({ op, label: visibleWidth(label) <= width ? label : truncateToWidth(compact, width, "") });
@@ -68,7 +70,7 @@ function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: bool
   const inline = [prefix, ...(deciding ? decision : controls)];
   if (span(inline) <= width) return [inline];
 
-  const rows: Piece[][] = [[stacked]];
+  const rows: Piece[][] = stacked ? [[stacked]] : [];
   const space = width - count.length - span(controls);
   if (space > 0) {
     const indent = Math.min(3, space - 1);
@@ -531,14 +533,15 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       target.task || target.op === "view" || target.op === "reset" ? "accent" : "muted", label);
   }
 
-  // Align usage next to the statuses, independent of the terminal's right edge.
+  // Keep a compact inline layout when profiles are hidden or absent on older branches.
+  const profiles = (view.model || view.thinking) && tasks.some(task => task.profile);
+  const showTier = tasks.some(task => task.tier);
   const elapsedMs = (task: Task) =>
     task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt;
-  let statusWidth = 0, tierWidth = 0, longest = 0, mostTokens = 0;
+  let statusWidth = 0, longest = 0, mostTokens = 0;
   for (const task of tasks) {
     const icon = states[task.state][1];
     statusWidth = Math.max(statusWidth, visibleWidth(`#${task.taskId}  ${icon} ${task.state}`));
-    if (task.tier) tierWidth = Math.max(tierWidth, tierLabel[task.tier].length);
     longest = Math.max(longest, elapsedMs(task) ?? 0);
     mostTokens = Math.max(mostTokens, task.tokens ?? 0);
   }
@@ -554,7 +557,8 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
     const { activity, context } = task;
     const stats: string[] = [];
-    if (tierWidth) stats.push(muted((task.tier ? tierLabel[task.tier] : "—").padStart(tierWidth)));
+    const tier = task.tier ? tierIcon[task.tier] : "∴";
+    if (showTier && !profiles) stats.push(truncateToWidth(tier, 2, "", true));
     if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
       ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
     if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
@@ -567,6 +571,16 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       const percent = Math.round(100 * used / contextWindow);
       stats.push(muted(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
     }
+    if (profiles) {
+      const { profile } = task;
+      // Configured IDs are provider/model. Keep slashes within the model ID.
+      let detail = tier;
+      if (profile && view.model) detail += " " + muted(profile.model.slice(profile.model.indexOf("/") + 1));
+      if (profile && view.thinking) detail += muted(separator) + theme.fg("accent", profile.thinking);
+      const heading = truncateToWidth(id, statusWidth, "", true) + muted(separator) + detail;
+      const top = stats.length ? "    " + stats.join(muted(separator)) : "";
+      return { id: visibleWidth(heading) <= contentWidth ? heading : id + "\n" + detail, color, stats, top, stacked: top };
+    }
     const usage = stats.length ? muted(separator) + stats.join(muted(separator)) : "";
     const top = usage ? truncateToWidth(id, statusWidth, "", true) + usage : id;
     const stacked = visibleWidth(top) <= contentWidth || !usage ? top : id + "\n" + stats.join("  ");
@@ -574,9 +588,9 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   }
   // Keep counts and actions aligned even when phases and context lengths differ.
   const live = running.map(metadata);
-  const tierSpace = tierWidth ? tierWidth + separator.length : 0;
+  const tierSpace = showTier ? 2 + separator.length : 0;
   const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
-    view.context ? statusWidth + tierSpace + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
+    !profiles && view.context ? statusWidth + tierSpace + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
   let moreRows = false;
   for (const [i, task] of tasks.entries()) {
     // The editor pages through the preview, so look one page ahead. In the
@@ -588,6 +602,7 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     }
     if (focus?.task === task) focusedStart = lines.length;
     const { id, color, stats, top, stacked } = live[i] ?? metadata(task);
+    if (profiles) row(id);
     if (task.state === "running") {
       const decision = deciding && focus?.task === task;
       for (const pieces of liveRows(theme, task, decision, contentWidth, top, stacked, usageWidth, view.toolCalls)) {
@@ -600,7 +615,9 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     } else {
       const result = outcome(task);
       const end = [result && theme.fg(color, result), view.toolCalls && task.toolCalls !== undefined && muted(calls(task))].filter(Boolean).join("  ");
-      if (!end || task.state === "queued") row(stacked);
+      if (profiles) {
+        if (top || end) row([top, end].filter(Boolean).join(muted(separator)));
+      } else if (!end || task.state === "queued") row(stacked);
       else if (visibleWidth(top + separator + end) <= contentWidth) row(top + muted(separator) + end);
       else {
         const space = contentWidth - visibleWidth(id + end);

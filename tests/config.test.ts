@@ -690,7 +690,13 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
   t.after(() => rm(file, { force: true }));
   const controller = new AbortController();
   const next = { ...defaultView, prompt: "twoLines" as const, completed: false };
-  for (const view of [null, [], {}, { ...next, prompt: "bad" }, { ...next, tokens: "false" }]) {
+  const { model, thinking, ...legacy } = next;
+  await writeFile(file, JSON.stringify({ view: legacy }));
+  assert.deepEqual((await loadSettings()).view, next);
+  assert.ok(await saveView(next, { ...next, model: false, thinking: false }, controller.signal));
+  assert.deepEqual((await loadSettings()).view, { ...next, model: false, thinking: false });
+  for (const view of [null, [], {}, { ...next, prompt: "bad" }, { ...next, tokens: "false" },
+    { ...next, model: "false" }, { ...next, thinking: null }]) {
     await writeFile(file, JSON.stringify({ view, concurrency: 4 }));
     assert.equal((await loadSettings()).view, undefined);
   }

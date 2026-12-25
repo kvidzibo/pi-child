@@ -1,5 +1,5 @@
 import { addAbortListener } from "node:events";
-import type { Settings } from "./config.ts";
+import type { Configured, Settings } from "./config.ts";
 import { validCost, type ChildUsage, type Price } from "./usage.ts";
 import { defaultStalls } from "./stall-settings.ts";
 import { StallMonitor, type Activity } from "./stalls.ts";
@@ -31,7 +31,18 @@ function readContext(data: unknown) {
   return { tokens: usage.tokens, contextWindow: usage.contextWindow };
 }
 
+type Profile = Pick<Configured, "model" | "thinking">;
+
+// Copy only the display fields, never the worker's provider route or preset.
+function readProfile(data: unknown): Profile | undefined {
+  const { model, thinking } = (data ?? {}) as Profile;
+  if (typeof model !== "string" || !model.trim() || typeof thinking !== "string" || !thinking.trim() ||
+      /\p{Cc}/u.test(model) || /\p{Cc}/u.test(thinking)) return;
+  return { model, thinking };
+}
+
 interface Task<T> extends ChildUsage, ChildId {
+  profile?: Profile;
   name: string;
   state: State;
   output?: string;
@@ -94,9 +105,9 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, tier, name, state, output, startedAt, finishedAt, tokens, cost, partial, context, toolCalls, wrapRequested, killed }) => ({
+      tasks: tasks.map(({ taskId, tier, profile, name, state, output, startedAt, finishedAt, tokens, cost, partial, context, toolCalls, wrapRequested, killed }) => ({
         taskId, ...(tier && { tier }), name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
-        ...(output && { output }),
+        ...(profile && { profile }), ...(output && { output }),
         ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
         ...(cost !== undefined && { cost }), ...(partial && { partial }),
         ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
@@ -112,10 +123,11 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, tier, name, state, output, elapsed, tokens, cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
+      for (const { taskId, tier, profile, name, state, output, elapsed, tokens, cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
+          profile: readProfile(profile),
           output: typeof output === "string" ? output : undefined,
           tier: tier === "light" || tier === "standard" ? tier : undefined,
           cost: validCost(cost) ? cost : undefined, partial: partial === true,
@@ -237,7 +249,7 @@ export class Manager<T = unknown> {
     }
   }
 
-  submit(name: string, caller: AbortSignal | undefined, run: Run<T>, tier?: Tier) {
+  submit(name: string, caller: AbortSignal | undefined, run: Run<T>, tier?: Tier, profile?: Profile) {
     const controller = new AbortController();
     const signal = AbortSignal.any([this.lifetime.signal, controller.signal, ...(caller ? [caller] : [])]);
     signal.throwIfAborted();
@@ -247,7 +259,7 @@ export class Manager<T = unknown> {
     }
     this.launches++;
     const taskId = this.nextId++;
-    const task: Task<T> = { taskId, tier, name, state: "queued", controller };
+    const task: Task<T> = { taskId, tier, profile: readProfile(profile), name, state: "queued", controller };
     this.tasks.push(task);
     this.allTasks.push(task);
     task.result = this.execute(task, signal, run);

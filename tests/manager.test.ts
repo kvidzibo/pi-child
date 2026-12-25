@@ -46,6 +46,29 @@ test("tier follows submissions through the queue, failures and restored history"
   assert.deepEqual(manager.allTasks.map(t => t.tier), ["light", "standard"]);
 });
 
+test("profiles are captured at admission and restored without provider settings or invalid display text", async () => {
+  const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 10 }, () => {});
+  const config = { model: "fixture/first", thinking: "off", baseUrl: "private" };
+  manager.submit("test", undefined, async () => {}, "light", config);
+  config.model = "fixture/second";
+  config.thinking = "high";
+  manager.submit("review", undefined, async () => { throw new Error("failed"); }, "standard", config);
+  config.thinking = "low";
+  const expected = [{ model: "fixture/first", thinking: "off" }, { model: "fixture/second", thinking: "high" }];
+  assert.equal(manager.tasks[1].state, "queued");
+  assert.deepEqual(manager.tasks.map(task => task.profile), expected);
+  await manager.collect(true);
+  const snapshot = await manager.snapshot();
+  assert.deepEqual(snapshot.tasks.map(task => task.profile), expected);
+  manager.restore(JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(manager.allTasks.map(task => task.profile), expected);
+  assert.equal(manager.allTasks[1].state, "failed");
+  for (const profile of [undefined, {}, { ...config, thinking: 1 }, { ...config, model: "\x1b[2J" }, { ...config, thinking: "high\n" }]) {
+    manager.restore({ ...snapshot, tasks: snapshot.tasks.map(task => ({ ...task, profile })) });
+    assert.deepEqual(manager.allTasks.map(task => task.profile), [undefined, undefined]);
+  }
+});
+
 test("token accounting after the deadline cannot time out a finished worker or hold its slot", async t => {
   const timer = new AbortController();
   t.mock.method(AbortSignal, "timeout", () => timer.signal);

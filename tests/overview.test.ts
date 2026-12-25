@@ -655,11 +655,65 @@ test("Light, Standard and legacy rows align elapsed times and tokens", async t =
   click("🪶 1 🤖 1 ∴ 1");
   const lines = overview().filter(line => line.includes("123 tokens"));
   assert.equal(lines.length, 3);
-  for (const [i, label] of ["Light", "Standard", "—"].entries()) {
+  for (const [i, label] of ["🪶", "🤖", "∴"].entries()) {
     assert.ok(lines[i].includes(label));
-    assert.equal(lines[i].indexOf("0:00"), lines[0].indexOf("0:00"));
-    assert.equal(lines[i].indexOf("123 tokens"), lines[0].indexOf("123 tokens"));
+    for (const value of ["0:00", "123 tokens"]) {
+      assert.equal(visibleWidth(lines[i].split(value)[0]), visibleWidth(lines[0].split(value)[0]));
+    }
   }
+});
+
+test("profile headings follow each child through queue, narrow action rows and restored history", async t => {
+  const { manager, tui, click, overview, target } = setup(t);
+  tui.terminal.rows = 80;
+  const gate = Promise.withResolvers<void>();
+  manager.submit("Investigate.", undefined, () => gate.promise, "standard", { model: "fixture/astra", thinking: "high" });
+  manager.submit("Run tests.", undefined, async () => {}, "light", { model: "fixture/org/terra", thinking: "off" });
+  click("🤖");
+  const rows = overview().slice(3);
+  assert.match(rows[0], /^ #1  ● running  ·  🤖 astra  ·  high$/);
+  assert.match(rows[1], /0:00 +· +0 tool calls +\[ Ask to wrap up \]/);
+  assert.equal(rows[2], " Investigate.");
+  assert.match(rows[4], /^ #2  ○ queued +·  🪶 org\/terra  ·  off$/);
+  assert.equal(rows[5], " Run tests.");
+  const narrow = overview(26);
+  assert.ok(narrow.every(line => visibleWidth(line) <= 26));
+  assert.match(narrow.join("\n"), /running\n 🤖 astra  ·  high/);
+  const hit = target("[ Ask to wrap up ]", 26);
+  assert.ok(hit("press") && hit("click"));
+  assert.equal(manager.tasks[0].wrapRequested, true);
+  gate.resolve();
+  await manager.collect(true);
+  manager.restore(JSON.parse(JSON.stringify(await manager.snapshot())));
+  const restored = overview().join("\n");
+  assert.match(restored, /completed +·  🤖 astra  ·  high\n +0:00 +·  Wrapped up/);
+  assert.match(restored, /completed +·  🪶 org\/terra  ·  off/);
+  assert.doesNotMatch(restored, /fixture|Light|Standard/);
+});
+
+test("F3 independently previews and saves model and reasoning visibility without hiding the tier", async t => {
+  const writes: View[] = [];
+  const { manager, tui, click, overview, input } = setup(t, undefined, defaultView,
+    async (_, view) => { writes.push(view); return true; });
+  tui.terminal.rows = 80;
+  manager.submit("Check.", undefined, async () => {}, "light", { model: "fixture/terra", thinking: "medium" });
+  await manager.collect(true);
+  click("🪶");
+  for (const key of [f3, down, down, down, down]) input(key);
+  assert.match(overview().join("\n"), /→ Model/);
+  input(" ");
+  assert.match(overview()[2], /🪶  ·  medium/);
+  input(down);
+  assert.match(overview().join("\n"), /→ Reasoning/);
+  input(" ");
+  assert.match(overview()[2], /🪶 +·  0:00/);
+  input(up);
+  input(" ");
+  assert.match(overview()[2], /🪶 terra$/);
+  input(enter);
+  await Promise.resolve();
+  assert.deepEqual(writes, [{ ...defaultView, thinking: false }]);
+  assert.match(overview()[3], /🪶 terra$/);
 });
 
 test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {
