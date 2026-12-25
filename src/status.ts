@@ -12,6 +12,36 @@ import { addPrice, type Price } from "./usage.ts";
 const key = "pi-workers";
 
 type ChildTier = Tier | undefined;
+const blank = "\u00a0"; // Pi collapses ASCII spaces in setStatus.
+const shortFields: BarId[] = ["running", "total", "cost", "elapsed"];
+const alignRight = (text: string, width: number) => blank.repeat(Math.max(0, width - visibleWidth(text))) + text;
+
+function shortBar(values: Partial<Record<BarId, string>>, space: number, trailing: number, warningWidth: number,
+  layout: BarItem[]) {
+  const { running, total, cost, elapsed, activity, warnings } = values;
+  const lead = [running, total].filter(Boolean).join(" ");
+  const time = elapsed ? " " + alignRight(elapsed, 5) : "";
+  const coreWidth = visibleWidth(lead + time);
+  // Give trailing neighbors space left after the meter, counts and time.
+  // If they must clip, leave room for Pi's ellipsis as well.
+  let spare = space - coreWidth - Math.min(trailing, Math.max(3, space - coreWidth));
+  const priceWidth = 7;
+  let price = cost ? alignRight(cost, priceWidth) : "";
+  if (!price || visibleWidth(price) + 1 > spare) price = elapsed && spare > priceWidth ? blank.repeat(priceWidth) : "";
+  let text = lead + (price ? " " + price : "") + time;
+  if (price) spare -= visibleWidth(price) + 1;
+
+  // Leave room for the warning before fitting activity, but keep the configured order.
+  const alert = warnings && spare > warningWidth
+    ? truncateToWidth(warnings, spare - 1, "…") : "";
+  if (alert) spare -= visibleWidth(alert) + 1;
+  const phase = activity && spare > 2 ? truncateToWidth(activity, spare - 1, "…") : "";
+  for (const item of layout) {
+    const extra = item.id === "activity" ? phase : item.id === "warnings" ? alert : "";
+    if (extra) text += " " + extra;
+  }
+  return text;
+}
 
 function capacity(theme: ExtensionUIContext["theme"], running: number, limit: number, long: boolean, slots: string) {
   const width = Math.min(limit, 12);
@@ -31,18 +61,23 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
   view = defaultView, save = saveView) {
   let timer: NodeJS.Timeout | undefined;
   const icons = footerIcons(ui);
-  let space = Infinity;
-  let priced = false;
+  let space = Infinity, trailing = 0;
+  let fit = false;
+  let status: string | undefined;
   const panel = overview(ui, manager, view, save, (width, builtin) => {
-    if (!priced) return;
-    // Share Pi's one status line without replacing its footer or assuming a
-    // fixed width for adjacent extensions. Only repaint when our budget changes.
-    // Measure beyond the current right edge to include trailing neighbors too.
-    const [before, own, after] = builtin.render(width * 2)[2]?.split(statusMark) ?? [];
-    if (!own) return;
-    const available = width - visibleWidth(before) - visibleWidth(after ?? "");
-    if (space !== available) {
+    if (!fit) return;
+    // Use the actual pane width: other extensions can compact the preceding
+    // text and even add footer rows. A wider probe only measures trailing
+    // neighbors, including those clipped in the real row.
+    const row = (columns: number) => builtin.render(columns).find(line => line.includes(statusMark))?.split(statusMark);
+    const actual = row(width);
+    const wide = actual?.[2] === "" ? actual : row(width * 2);
+    if (!actual && !wide) return;
+    const available = actual ? width - visibleWidth(actual[0]) : 0;
+    const neighbors = visibleWidth(wide?.[2] ?? actual?.[2] ?? "");
+    if (space !== available || trailing !== neighbors) {
       space = available;
+      trailing = neighbors;
       paint();
     }
   });
@@ -71,12 +106,14 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
 
     const { theme } = ui;
-    const stat = (color: ThemeColor, icon: string, count: number) =>
-      icons.render(theme, color, icon) + " " + theme.fg("text", String(count));
-    function counts(byTier: Record<Tier | "unknown", number>, color: ThemeColor) {
+    function stat(color: ThemeColor, icon: string, count: number, aligned = false) {
+      const glyph = icons.render(theme, color, icon);
+      return (aligned ? alignRight(glyph, 2) : glyph) + " " + theme.fg("text", String(count).padStart(aligned ? 2 : 1, blank));
+    }
+    function counts(byTier: Record<Tier | "unknown", number>, color: ThemeColor, aligned = false) {
       return (["light", "standard", "unknown"] as const).flatMap(tier => {
         const count = byTier[tier];
-        return count ? [stat(color, tier === "unknown" ? "∴" : tierIcon[tier], count)] : [];
+        return count ? [stat(color, tier === "unknown" ? "∴" : tierIcon[tier], count, aligned)] : [];
       }).join(" ");
     }
     function tally(tiers: ChildTier[]) {
@@ -90,18 +127,24 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
     const values: Partial<Record<BarId, string>> = {};
     const total = running.length + queued.length + completed + failed;
-    const enabled = (id: BarId) => layout.find(item => item.id === id && item.format !== "off");
+    const shown = layout.filter(item => item.format !== "off");
+    const enabled = (id: BarId) => shown.find(item => item.id === id);
     // Leading warnings don't displace the pinned indicator or idle slots.
-    const first = layout.find(item => item.format !== "off" && item.id !== "warnings");
+    const first = shown.find(item => item.id !== "warnings");
     const pinned = first?.id === "indicator";
     const meter = enabled("running");
+    const fixedSlots = first === meter && meter?.format === "short" && limit <= 12;
+    const aligned = fixedSlots && shown.length >= shortFields.length && shown.every((item, i) => item.format === "short" &&
+      (i < shortFields.length ? item.id === shortFields[i] : item.id === "activity" || item.id === "warnings"));
     if (meter && (running.length || first === meter)) {
       const tiered = running.some(Boolean);
-      const individual = tiered && limit <= 12 && running.length <= limit;
+      const individual = (tiered || fixedSlots) && limit <= 12 && running.length <= limit;
       let slots = "";
       if (individual) {
-        slots = running.map((tier, i) => icons.render(theme, "accent", tier ? tierIcon[tier] : "∴", i % 2 === 1)).join("") +
-          theme.fg("dim", "\u00a0▫".repeat(limit - running.length));
+        slots = running.map((tier, i) => {
+          const icon = tiered ? icons.render(theme, "accent", tier ? tierIcon[tier] : "∴", i % 2 === 1) : theme.fg("accent", "▪");
+          return fixedSlots ? alignRight(icon, 2) : icon;
+        }).join("") + theme.fg("dim", (blank + "▫").repeat(limit - running.length));
       } else if (tiered) {
         // Aggregated slots could imply the wrong tier when limits change.
         slots = counts(tally(running), "accent");
@@ -124,7 +167,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
         if (task.startedAt === undefined || (task.state === "running" && task.cost === undefined && !task.partial)) continue;
         addPrice(price, task);
       }
-      values.total = counts(totals, "muted");
+      values.total = counts(totals, "muted", aligned);
       values.cost = formatCost(theme, price);
     }
     if (timed?.startedAt !== undefined) {
@@ -133,12 +176,14 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       values.elapsed = theme.fg(taskColor, duration(elapsed));
     }
     const warning = enabled("warnings");
+    let warningWidth = 0;
     if (warning && warned?.activity) {
       const { label, since, timeoutMinutes } = warned.activity;
       const more = warnings > 1 ? ` +${warnings - 1}` : "";
       const timeout = warning.format === "long" ? ` (${timeoutMinutes}m timeout)` : "";
-      values.warnings = theme.fg("warning",
-        `⚠ #${warned.taskId}${more} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
+      const head = `⚠ #${warned.taskId}${more}`;
+      warningWidth = visibleWidth(head + "…");
+      values.warnings = theme.fg("warning", `${head} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
     }
     // Avoid repeating the same phase, but keep it visible if warnings are off.
     const activity = enabled("activity");
@@ -153,39 +198,47 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
 
-    const parts: { id: BarId; text: string }[] = [];
-    for (const item of layout) {
-      if (item.format === "off") continue;
-      const value = values[item.id];
-      if (value) parts.push({ id: item.id, text: formatItem(item, value) });
-    }
-    priced = parts.some(part => part.id === "cost");
-    function join(tight: boolean) {
-      let text = "";
-      let previous: BarId | undefined;
-      for (const part of parts) {
-        const { id } = part;
-        const compact = tight || (previous === "indicator" && (id === "total" || id === "taskId" || id === "elapsed")) ||
-          (previous === "taskId" && id === "elapsed") || (previous === "elapsed" && id === "activity");
-        // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
-        const gap = !text ? "" : compact ? " " : "\u00a0\u00a0";
-        // Don't show half a dollar amount or clip its partial-pricing qualifier.
-        if (tight && id === "cost") {
-          const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
-          if (visibleWidth(text + gap + part.text) + reserve > space) {
-            if (!text && parts.length === 1) return "…";
-            continue;
-          }
-        }
-        text += gap + part.text;
-        previous = id;
-      }
-      return text;
-    }
-    let text = join(false);
-    if (priced && visibleWidth(text) > space) text = join(true);
+    fit = aligned || !!(enabled("cost") && values.cost);
+    const text = aligned ? shortBar(values, space, trailing, warningWidth, shown) : customBar();
     panel.setFooterVisible(!!text);
-    ui.setStatus(key, text ? statusMark + text + statusMark : undefined);
+    const next = text ? statusMark + text + statusMark : undefined;
+    if (next !== status) {
+      status = next;
+      ui.setStatus(key, next);
+    }
+
+    function customBar() {
+      const parts = shown.flatMap(item => {
+        const value = values[item.id];
+        return value ? [{ id: item.id, text: formatItem(item, value) }] : [];
+      });
+      const budget = space - trailing;
+      const text = join(false);
+      return fit && visibleWidth(text) > budget ? join(true) : text;
+
+      function join(tight: boolean) {
+        let text = "";
+        let previous: BarId | undefined;
+        for (const part of parts) {
+          const { id } = part;
+          const compact = tight || (previous === "indicator" && (id === "total" || id === "taskId" || id === "elapsed")) ||
+            (previous === "taskId" && id === "elapsed") || (previous === "elapsed" && id === "activity");
+          // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
+          const gap = !text ? "" : compact ? " " : blank.repeat(2);
+          // Don't show half a dollar amount or clip its partial-pricing qualifier.
+          if (tight && id === "cost") {
+            const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
+            if (visibleWidth(text + gap + part.text) + reserve > budget) {
+              if (!text && parts.length === 1) return "…";
+              continue;
+            }
+          }
+          text += gap + part.text;
+          previous = id;
+        }
+        return text;
+      }
+    }
   }
   paint();
   return {

@@ -169,7 +169,8 @@ are running with two slots free. Above 12 slots, or if you lower the limit
 below the number already running, the bar groups counts by tier instead.
 **Long** adds the exact ratio (`3/5 running`). When **Running** is the first
 enabled row, the meter stays visible while idle (`▫▫▫` or `▫▫▫ 0/3 running`).
-Click it in fullscreen to open the list, even before the first launch.
+A pinned **Short** meter reserves two terminal cells per slot, empty or occupied,
+for limits up to 12. Click it in fullscreen to open the list, even before the first launch.
 Otherwise the meter hides while idle. Counts after the clock (`◕`) are
 waiting children grouped by tier.
 
@@ -197,6 +198,12 @@ If **Indicator** comes first, individual running slots appear together there.
 Move **Indicator** after another enabled statistic to display the fields
 separately and hide the idle icon. Turn **Running** off to keep
 just the timed child’s icon, or **Indicator** off to show only the slots.
+For an aligned bar, enable **Running → Total → Cost → Elapsed time** in that
+order, all **Short**, with optional **Activity** and **Warnings** after them.
+The bar aligns counts to two digits per tier and reserves five cells for time
+and seven for cost, even before the first price arrives. In narrow panes it
+hides the price before sacrificing elapsed time; activity uses spare room
+after warnings. A price and its **partial** qualifier are shown together or not at all.
 The examples show sample values while the footer previews live data.
 Press Enter to save in `pi-child.json` or Esc to discard changes.
 
