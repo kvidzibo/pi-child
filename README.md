@@ -141,7 +141,8 @@ Zero counts are hidden.
 <summary>See the bottom bar in real Pi sessions</summary>
 
 These captures use a local test provider and shorter warning thresholds.
-The costs and timings are examples.
+The costs and timings are examples. In these older sessions, the footer
+shows `partial` instead of ⚠ and includes the child ID in stall warnings.
 
 ![Pi Child bottom bar showing task progress, queues, outcomes, warnings, retries and layout options](docs/bottom-bar.svg)
 
@@ -159,10 +160,10 @@ Pi uses provider totals when available and model rates otherwise. This is
 not an invoice: subscriptions and models configured with zero rates may not
 reflect actual charges.
 
-The amount stays hidden until a price is available. **partial** marks a
-known subtotal when some prices are missing, including on older sessions.
-If the final transcript scan is still pending one second after a child
-finishes, Pi Child keeps the available subtotal and marks it **partial**.
+The amount stays hidden until a price is available. A ⚠ after the amount
+(`≈$1.284 ⚠`) marks a subtotal when some prices are missing, including on
+older sessions. Pi Child also marks the subtotal if the final transcript
+scan is still pending one second after a child finishes.
 In a tight footer the gaps shrink before Pi clips the right edge.
 
 The indicator shows the timed child’s tier: 🪶 Light, 🤖 Standard or ∴ unknown.
@@ -206,7 +207,7 @@ order, all **Short**, with optional **Activity** and **Warnings** after them.
 The bar aligns counts to two digits per tier and reserves five cells for time
 and seven for cost, even before the first price arrives. In narrow panes it
 hides the price before sacrificing elapsed time; activity uses spare room
-after warnings. A price and its **partial** qualifier are shown together or not at all.
+after warnings. A subtotal and its ⚠ are shown together or not at all.
 The examples show sample values while the footer previews live data.
 Press Enter to save in `pi-child.json` or Esc to discard changes.
 
@@ -317,7 +318,8 @@ does not change the child deadline, parent commands or warning thresholds.
 
 Open **/pi-child → Stall detection** to change the defaults below. By default,
 **Activity** shows the longest-running child's current phase beside its timer.
-The **Warnings** row comes first and shows the affected ID, phase and phase duration.
+The **Warnings** row comes first and shows the stalled phase and its duration.
+A count such as `+1` indicates additional stalled children.
 If the warning already shows that child's phase, Activity doesn't repeat it.
 
 In **/pi-child → Bottom bar**, move or hide either row without changing

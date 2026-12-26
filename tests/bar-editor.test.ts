@@ -80,7 +80,7 @@ test("Cost follows Total by default and can be formatted and moved independently
 
 test("Warnings and Activity preview their timing details and move independently", async () => {
   const editor = open();
-  assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("⚠ #2 Tool: bash 1:05")));
+  assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("⚠ Tool: bash 1:05")));
   editor.press(keys.right, keys.altDown);
   assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("(8m timeout)")));
   editor.press(keys.left, keys.left, ...Array(5).fill(keys.down));

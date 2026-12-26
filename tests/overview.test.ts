@@ -553,7 +553,7 @@ test("a warning leads the overview and distinguishes phase time from total runti
   second.activity = { label: "Tool: 界", since: 15_000, warning: true, timeoutMinutes: 8 };
   advance(80_000);
   assert.deepEqual(overview(), []);
-  assert.equal(click("⚠ #2", 0, "click", 18)?.handled, true, "warning stays clickable in a clipped footer");
+  assert.equal(click("⚠ To", 0, "click", 18)?.handled, true, "warning stays clickable in a clipped footer");
   const controls = overview(142).filter(line => line.includes("[ Ask to wrap up ]"));
   assert.equal(controls.length, 2);
   assert.equal(visibleWidth(controls[0]), visibleWidth(controls[1]), "actions align across warning and normal phases");
@@ -802,8 +802,8 @@ test("aligned short fields keep tier totals, full partial amounts and warnings a
   warned.activity = { label: "Tool: bash", warning: true, since: 0, timeoutMinutes: 10 };
   advance(71_000);
   const lead = `🪶🤖🪶${(nbsp + "▫").repeat(2)} 🪶 10 🤖 ${nbsp}1`;
-  const core = `${lead} ≈$0.450 partial ${nbsp}1:11`;
-  const alert = "⚠ #10 Tool: bash 1:11";
+  const core = `${lead} ≈$0.450 ⚠ ${nbsp}1:11`;
+  const alert = "⚠ Tool: bash 1:11";
   function rendered(columns: number) {
     overview(columns);
     const [, own, end] = stripTerminalSequences(bottom.render(columns)[2]).split(statusMark);
@@ -813,7 +813,7 @@ test("aligned short fields keep tier totals, full partial amounts and warnings a
   assert.equal(rendered(100), `${core} Model response ${alert}`);
   assert.equal(rendered(visibleWidth(`${core} ${alert}`)), `${core} ${alert}`);
   assert.equal(rendered(visibleWidth(core)), core);
-  assert.equal(rendered(36), `${lead} ${nbsp.repeat(7)} ${nbsp}1:11`, "don't clip the partial qualifier");
+  assert.equal(rendered(visibleWidth(core) - 1), `${lead} ${nbsp.repeat(7)} ${nbsp}1:11`, "don't clip the subtotal icon");
   const slots = "🪶🤖🪶" + (nbsp + "▫").repeat(2);
   for (const columns of [27, 26]) {
     assert.equal(rendered(columns), `${slots} 🪶 10 🤖 1 1:11`, "drop padding before clipping elapsed time");

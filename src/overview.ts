@@ -40,10 +40,10 @@ export function duration(ms: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function formatCost(theme: ExtensionUIContext["theme"], { cost, partial }: Price) {
+export function formatCost(theme: ExtensionUIContext["theme"], { cost, partial }: Price, partialIcon?: () => string) {
   if (!validCost(cost)) return "";
   return theme.fg("muted", "≈") + theme.fg("text", "$" + cost.toFixed(3)) +
-    (partial ? theme.fg("warning", " partial") : "");
+    (partial ? " " + (partialIcon?.() ?? theme.fg("warning", "partial")) : "");
 }
 
 function compactTokens(tokens: number) {
