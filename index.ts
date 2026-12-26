@@ -294,7 +294,12 @@ export default function piChild(pi: ExtensionAPI) {
         if (manager !== current) return opened.close();
         cli = opened;
       }
-      event.systemPromptOptions.promptGuidelines.push(guidance(cli.file, tool));
+      // Custom prompts omit rules. A prior full replacement bypasses even
+      // custom sections, so extend that text without replacing its contents.
+      const options = event.systemPromptOptions;
+      const instructions = guidance(cli.file, tool);
+      if (options.forceSystemPrompt !== undefined) options.forceSystemPrompt += "\n\n" + instructions;
+      else options.sections.child_cli = instructions;
     } catch (error) {
       warnUnavailable(ctx, (error as Error).message);
     }

@@ -739,6 +739,28 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   return { agent, parent, work, requests, provider, print };
 }
 
+test("custom and previously forced prompts retain their text and one usable CLI command", { timeout: 15000 }, async t => {
+  const { agent, parent, requests, print, provider } = await delegationFixture(t);
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+  const force = join(parent, "force.ts");
+  await writeFile(force, `export default function(pi) {
+    pi.on("before_agent_start", () => ({ systemPrompt: "Forced instructions" }));
+  }`);
+  for (const [prefix, args] of [
+    ["Custom instructions", ["--system-prompt", "Custom instructions"]],
+    ["Forced instructions", ["--no-extensions", "-e", force, "-e", join(agent, "extensions", "pi-child", "index.ts")]],
+  ] as const) {
+    requests.length = 0;
+    await print(["--no-approve", ...args, "-p", "delegate"]);
+    const guide = parentGuidance(requests[0]);
+    assert.ok(guide.startsWith(prefix), guide);
+    assert.equal(guide.match(/pi-child\.cjs/g)?.length, 1);
+    assertStandardGuidance(requests[0]);
+    assert.equal(autoResults(requests.at(-1)).length, 1);
+  }
+});
+
 const bookkeeping = `
   pi.on("agent_settled", () => {
     pi.sendMessage({ customType: "pinote-context", display: false, content: "private bookkeeping" }, { triggerTurn: false });
