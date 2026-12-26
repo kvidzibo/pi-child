@@ -104,7 +104,7 @@ export default function piChild(pi: ExtensionAPI) {
   function guidance(file: string, tool: string) {
     const path = file.replaceAll("'", tool === "powershell" ? "''" : "'\\''");
     const tiers = settings.light
-      ? "Light default (read/bash). Narrow lookups may be direct. While launches remain, use Light for broader discovery, tests, builds and reruns. Use Standard only for edits, debugging and review."
+      ? "Light default (read/bash). Narrow lookups may be direct. While launches remain, use Light for broader discovery, tests, builds and reruns. Use Standard for parallel edits, debugging and review. Keep coupled edits local."
       : "Standard only. Delegate only when parallelism clearly saves time.";
     return `Delegate only via node '${path}' ${usage(!!settings.light)}. Quote TASK with context. Auto-reports. ` +
       `${settings.concurrency} concurrent, ${settings.launches} attempts/request, ${settings.timeoutMinutes} min/child. ` +
