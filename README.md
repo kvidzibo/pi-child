@@ -56,10 +56,6 @@ Both tiers share the queue, limits and usage totals. A missing model or preset
 does not trigger a fallback to the other tier. **Remove Light** clears the
 Light settings after confirmation. Accepted tasks retain their original tier.
 
-Pi Child asks the parent to explicitly report when Light didn't deliver a usable
-result and how it recovered or what remains blocked, even if a retry succeeds.
-A failing test with a useful failure report is **successful delivery**.
-
 **Children run with your permissions, not in a sandbox.** Only delegate trusted
 work. Child transcripts are saved separately, even when using `--no-session`.
 
