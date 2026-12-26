@@ -409,7 +409,8 @@ local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact n
 `contextPreset` in `pi-child.json`. Choose **Default** to follow the child
 model's assignment, or use normal discovery if there is none.
 
-Pi Context 0.48.0+ previews the parent’s delegation instructions at startup.
+Pi Child shares the parent’s delegation instructions through the
+`system-prompt:preview-v1` event. Pi Context 0.48.0+ uses it at startup.
 The preview shows `<session-dir>/pi-child.cjs` until the first run creates the
 session CLI, then shows its actual path.
 

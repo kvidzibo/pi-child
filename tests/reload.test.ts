@@ -34,7 +34,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   let events: ExtensionAPI["events"];
   function preview(...selectedTools: string[]) {
     const replies: { path: string; section: string; content: string }[] = [];
-    events.emit("pi-context:startup-v1", { selectedTools, reply: replies.push.bind(replies) });
+    events.emit("system-prompt:preview-v1", { selectedTools, reply: replies.push.bind(replies) });
     return replies;
   }
 
