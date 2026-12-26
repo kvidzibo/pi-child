@@ -372,14 +372,14 @@ test("warnings and activity move independently of the ID and timer without repea
   first.activity = { label: "Model response", since: 5000, warning: false, timeoutMinutes: 10 };
   second.activity = { label: "Tool: bash", since: 10_000, warning: true, timeoutMinutes: 10 };
   advance(65_000);
-  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}∴ ∴ 2${gap}#1 1:15 Model response${gap}▪▪`);
+  assert.equal(status(), `⚠ Tool: bash 1:05${gap}∴ ∴ 2${gap}#1 1:15 Model response${gap}▪▪`);
   bar.setBar([{ id: "activity", format: "long" }, { id: "warnings", format: "long" }]);
-  assert.equal(status(), `Model response 1:10${gap}⚠ #2 Tool: bash 1:05 (10m timeout)`);
+  assert.equal(status(), `Model response 1:10${gap}⚠ Tool: bash 1:05 (10m timeout)`);
   first.activity.warning = true;
   advance(1000);
-  assert.equal(status(), "⚠ #1 +1 Model response 1:11 (10m timeout)");
+  assert.equal(status(), "⚠ +1 Model response 1:11 (10m timeout)");
   bar.setBar([{ id: "warnings", format: "short" }]);
-  assert.equal(status(), "⚠ #1 +1 Model response 1:11");
+  assert.equal(status(), "⚠ +1 Model response 1:11");
   bar.setBar(defaultBar.map(item => ({ ...item, format: "off" })));
   assert.equal(status(), undefined);
   bar.setBar([{ id: "warnings", format: "off" }, { id: "activity", format: "short" }]);

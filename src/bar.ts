@@ -51,7 +51,7 @@ export function formatItem({ id, format }: BarItem, value: string): string {
 export const tierIcon = { light: "🪶", standard: "🤖" };
 
 const samples = {
-  warnings: "⚠ #2 Tool: bash 1:05", indicator: "🪶", total: "🪶 4 🤖 3", cost: "≈$1.284", taskId: "#4",
+  warnings: "⚠ Tool: bash 1:05", indicator: "🪶", total: "🪶 4 🤖 3", cost: "≈$1.284", taskId: "#4",
   elapsed: "1:11", activity: "Tool: bash", running: "🪶🤖🪶", queued: "◕ 🤖 1", completed: "✔ 2", failed: "✘ 1",
 };
 const details: Partial<Record<BarId, string>> = { warnings: " (8m timeout)", activity: " 0:08", running: " 3/3" };

@@ -146,7 +146,7 @@ Zero counts are hidden.
 
 These captures use a local test provider and shorter warning thresholds.
 The costs and timings are examples. In these older sessions, the footer
-shows `partial` instead of ⚠.
+shows `partial` instead of ⚠ and includes the child ID in stall warnings.
 
 ![Pi Child bottom bar showing task progress, queues, outcomes, warnings, retries and layout options](docs/bottom-bar.svg)
 
@@ -322,7 +322,8 @@ does not change the child deadline, parent commands or warning thresholds.
 
 Open **/pi-child → Stall detection** to change the defaults below. By default,
 **Activity** shows the longest-running child's current phase beside its timer.
-The **Warnings** row comes first and shows the affected ID, phase and phase duration.
+The **Warnings** row comes first and shows the stalled phase and its duration.
+A count such as `+1` indicates additional stalled children.
 If the warning already shows that child's phase, Activity doesn't repeat it.
 
 In **/pi-child → Bottom bar**, move or hide either row without changing

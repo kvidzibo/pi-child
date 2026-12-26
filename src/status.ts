@@ -189,13 +189,12 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     let warningWidth = 0;
     if (warning && warned?.activity) {
       const { label, since, timeoutMinutes } = warned.activity;
-      const more = warnings > 1 ? ` +${warnings - 1}` : "";
+      const more = warnings > 1 ? `+${warnings - 1} ` : "";
       const timeout = warning.format === "long" ? ` (${timeoutMinutes}m timeout)` : "";
       const icon = warningIcon();
       const prefix = icon + (visibleWidth(icon) === 1 ? " " : "");
-      const head = `#${warned.taskId}${more}`;
-      warningWidth = visibleWidth(prefix + head + "…");
-      values.warnings = prefix + theme.fg("warning", `${head} ${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
+      warningWidth = visibleWidth(prefix + more + "…");
+      values.warnings = prefix + theme.fg("warning", `${more}${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
     }
     // Avoid repeating the same phase, but keep it visible if warnings are off.
     const activity = enabled("activity");
