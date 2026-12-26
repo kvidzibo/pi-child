@@ -92,7 +92,6 @@ export default function piChild(pi: ExtensionAPI) {
       if (!settings.light) return ["Use pi_child only when parallelism clearly saves time. " + common];
       return [
         "pi_child: Narrow lookups may be direct. While launches remain, use Light for broader discovery, tests, builds and reruns. Use Standard only for edits, debugging and review.",
-        "Report unusable Light pi_child results to the user: ID, cause, recovery or blocker, even after retry. Failed checks count as results.",
         common,
       ];
     },

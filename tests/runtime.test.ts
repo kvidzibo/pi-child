@@ -781,8 +781,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assert.match(guide, /pi_child: Narrow lookups may be direct\./);
   assert.match(guide, /While launches remain, use Light for broader discovery, tests, builds and reruns\./);
   assert.match(guide, /Use Standard only for edits, debugging and review\./);
-  assert.match(guide, /Report unusable Light pi_child results to the user: ID, cause, recovery or blocker, even after retry/);
-  assert.match(guide, /Failed checks count as results/);
+  assert.doesNotMatch(guide, /Report unusable Light|Failed checks count as results/);
   assert.doesNotMatch(guide, /only when parallelism/);
   const tool = parent[0].tools.find(t => t.function.name === "pi_child").function;
   assert.deepEqual(tool.parameters.properties.tier.enum, ["light", "standard"]);
