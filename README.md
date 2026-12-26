@@ -70,29 +70,43 @@ the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.
 Once you save a valid model and thinking level, Pi Child starts immediately
 and automatically in every parent session, including after `/new`, `/resume`,
-forks and reloads. Child sessions never load the delegation tools or command.
+forks and reloads. Child sessions get neither the delegation CLI nor the menu.
 
 For print mode, use `pi -p "Use a child to review the tests"`.
-If using a tool allowlist, include both `pi_child` and `pi_child_wait`.
+If using a tool allowlist, include `bash` or `powershell`. As of 0.40, the parent
+uses its shell instead of the `pi_child` and `pi_child_wait` tools.
 If the saved settings are missing or unusable, Pi warns and continues without
 Pi Child. Open `/pi-child` to repair malformed JSON. Choose **Save repaired
 settings** to replace the file or Esc to leave it untouched.
 
 ## Background work
 
-- `pi_child({ task, cwd?, tier? })` returns a task ID and tier as soon as the child is accepted,
-  even if it is queued. **Since 0.9, this is not the child's answer.**
-- Omit `tier` for the configured default. Use `tier: "standard"` to request the
-  full worker or `tier: "light"` to require Light. For example:
-  `pi_child({ task: "Debug the flaky test", tier: "standard" })`.
-- At each turn boundary, Pi delivers completed answers and failures to the
-  parent as `pi-child` messages, identified by tier and task ID.
-- `pi_child_wait({})` returns outstanding results directly. An activity notice
-  can wake a wait early, along with any finished siblings. Wait again before
-  relying on unfinished work. Already delivered messages aren't repeated.
-- `pi_child_wait({ cancel: 4 })` stops just child #4 and returns without waiting
-  for siblings. Stopping **does not undo edits**. Check for partial work before
-  launching a replacement with `pi_child`; a new submission uses another launch.
+Pi Child gives the parent a session-specific CLI command in its instructions.
+It uses a private local socket (a named pipe on Windows), not a global install
+or a change to `PATH`. The shell needs Node.js and access to Pi's local temp
+directory. In Codemode, call the shell tool with the same command.
+
+For example, with the **current session’s path** in place of the sample path:
+
+```sh
+node '/tmp/pi-child-ABC123/pi-child.cjs' run 'Run the unit tests and summarize failures'
+node '/tmp/pi-child-ABC123/pi-child.cjs' run --standard --cwd ../fix 'Debug the flaky test'
+node '/tmp/pi-child-ABC123/pi-child.cjs' wait
+node '/tmp/pi-child-ABC123/pi-child.cjs' cancel 4
+```
+
+- `run [--standard] [--cwd DIR] TASK` accepts one quoted task. Use `--` before a
+  task starting with a dash. The default is Light if configured, otherwise
+  Standard. The CLI returns a task ID and tier immediately, even if queued.
+  Supply context: the child doesn't see the parent conversation.
+- `wait` blocks until the outstanding children finish or an activity notice is
+  ready. Wait again after a notice before relying on unfinished work.
+- `cancel ID` stops only that child, without waiting for siblings. It **does
+  not undo edits**. Check partial work before spending another launch.
+- Pi delivers reports, failures and notices as `pi-child` messages at turn
+  boundaries, not in shell output. Interrupting a wait doesn't lose a report
+  or cancel children. The CLI only accepts commands during an active parent
+  turn. Don't reuse a previous session's path.
 
 If the parent answers early, Pi waits for outstanding children and gives the
 parent another turn with their results before settling. Aborting the parent
@@ -105,8 +119,8 @@ covering scope, reporting, delegation and shell timeouts. Pi Context can trim
 the prompt and tool descriptions independently. The default directory is the parent's
 working directory. Use separate worktrees for concurrent edits to the same files.
 The parent model sees the current concurrency, launch limit and child timeout
-in the tool description, even after you change them in `/pi-child`.
-The tool does not accept model, thinking or limit overrides.
+in its instructions, refreshed on the next request after changes in `/pi-child`.
+The CLI does not accept model, thinking or limit overrides.
 
 Pi Child pins the configured **child** model’s API and exact base URL when
 the parent accepts a task. At launch, it also checks the base URL resolved
@@ -124,7 +138,7 @@ the normal `/resume` list, even if the parent uses `--no-session`. The default p
 `~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`
 under the active Pi agent directory. Transcripts can contain prompts, file contents
 and command output. Successful results keep the session ID and absolute path in
-structured `details` (one per `pi_child_wait` result or automatic message),
+the automatic message’s structured `details`,
 not in the parent’s prompt. Light workers are asked to lead with results, blockers
 and key evidence and aim for at most 1,600 characters. Answers over 2,000 characters
 for Light or 50,000 for Standard are truncated with the path to the full transcript.

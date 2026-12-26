@@ -171,7 +171,6 @@ export class Manager<T = unknown> {
     const task = this.tasks.find(t => t.taskId === taskId);
     if (!task?.controller || task.execution?.aborted || !task.wrapRequested) return false;
     task.killed = true;
-    // Leave the result for the parent's regular delivery path, unlike cancelTask().
     task.controller.abort(new Error("Killed by user."));
     this.update();
     return true;
@@ -198,27 +197,30 @@ export class Manager<T = unknown> {
     if (!task?.controller) throw new Error("No active child #" + taskId);
     task.controller.abort(new Error("Stopped by parent. Check for partial edits before retrying."));
     await task.result;
-    return this.collect(false, signal);
+  }
+
+  // CLI calls synchronize only. Keep reports for turn_end even if the shell
+  // exits, truncates its output, or is interrupted as a child finishes.
+  async wait(signal?: AbortSignal, selected = this.tasks.filter(t => t.result)) {
+    while (!signal?.aborted && selected.some(t => t.controller) && !selected.some(t => t.monitor?.hasNotice)) {
+      const wake = Promise.withResolvers<void>();
+      const listener = signal && addAbortListener(signal, () => wake.resolve());
+      this.waiters.add(wake.resolve);
+      try {
+        await wake.promise;
+      } finally {
+        this.waiters.delete(wake.resolve);
+        listener?.[Symbol.dispose]();
+      }
+    }
   }
 
   async collect(wait: boolean, signal?: AbortSignal): Promise<Outcome<T>[]> {
-    if (signal?.aborted) return [];
     const selected = this.tasks.filter(t => t.result);
     while (true) {
-      const joining = wait && selected.some(t => t.result && t.controller);
-      if (joining && !selected.some(t => t.monitor?.hasNotice)) {
-        const wake = Promise.withResolvers<void>();
-        const listener = signal && addAbortListener(signal, () => wake.resolve());
-        this.waiters.add(wake.resolve);
-        try {
-          await wake.promise;
-        } finally {
-          this.waiters.delete(wake.resolve);
-          listener?.[Symbol.dispose]();
-        }
-        if (signal?.aborted) return [];
-        continue;
-      }
+      if (wait) await this.wait(signal, selected);
+      if (signal?.aborted) return [];
+      const joining = wait && selected.some(t => t.controller);
       const ready = selected.filter(t => t.result && !t.controller);
       const outcomes = await Promise.all(ready.map(t => t.result!));
       // Only claim after the final await. A concurrent collector may have

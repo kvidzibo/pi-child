@@ -37,7 +37,7 @@ interface Preflight {
   _queueUserInput(text: string, images: Images, lane: string, source: string): ReturnType<AgentSession["followUp"]>;
 }
 
-export function observeSubmissions(session: AgentSession) {
+export function observeSubmissions(session: AgentSession, onDispose: () => void) {
   const host = session as unknown as Preflight;
   const { _preparePrompt: prepare, _queuePrompt: enqueue, _startRun: start, _queueUserInput: queue } = host;
   if (![prepare, enqueue, start, queue].every(method => typeof method === "function")) return;
@@ -103,6 +103,7 @@ export function observeSubmissions(session: AgentSession) {
   // before extensions loaded and no session_shutdown event was emitted.
   function onInvalidate(message?: string) {
     stop();
+    onDispose();
     invalidate.call(runner, message);
   }
   host._preparePrompt = observePrompt;
