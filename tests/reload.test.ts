@@ -5,9 +5,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
 import { Manager } from "../src/manager.ts";
 import type { runChild } from "../src/runner.ts";
@@ -30,12 +31,20 @@ test("child session stats persist at settlement and survive reload, but not a fr
   let beforeSave: (() => Promise<void>) | undefined;
   let parentError = false;
   const sessionDir = join(dir, "sessions");
+  let events: ExtensionAPI["events"];
+  function preview(...selectedTools: string[]) {
+    const replies: { path: string; section: string; content: string }[] = [];
+    events.emit("system-prompt:preview-v1", { selectedTools, reply: replies.push.bind(replies) });
+    return replies;
+  }
+
   async function createSession() {
     const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
     const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       // Another extension can write bookkeeping between the answer and our snapshot.
       extensionFactories: [pi => {
+        events = pi.events;
         pi.on("agent_settled", async () => {
           pi.appendEntry("fixture", {});
           await beforeSave?.();
@@ -45,6 +54,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
     const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
       sessionManager: SessionManager.create(dir, sessionDir) });
     t.after(() => session.dispose());
+    assert.deepEqual(preview("bash"), []);
     await session.bindExtensions({ onError: error => errors.push(error.error) });
     assert.ok(session.getActiveToolNames().includes("bash"));
     assert.ok(!session.getActiveToolNames().includes("pi_child"));
@@ -76,9 +86,11 @@ test("child session stats persist at settlement and survive reload, but not a fr
     let beforeSettled: unknown[] | undefined;
     let settled: unknown[] | undefined;
     let cli: string | undefined;
+    let systemPrompt = "";
     const unsubscribe = session.subscribe(event => {
       if (event.type === "agent_start" && !start) {
-        cli = /node '([^'\n]+pi-child\.cjs)' run/.exec(session.systemPrompt)?.[1];
+        systemPrompt = session.systemPrompt;
+        cli = /node '([^'\n]+pi-child\.cjs)' run/.exec(systemPrompt)?.[1];
         const manager = requests.mock.calls.at(-1)?.this as ChildManager | undefined;
         assert.ok(manager, "expected a child manager for the user prompt");
         start = { manager, totals: [manager.completed, manager.failed], lastId: manager.lastFinished?.taskId,
@@ -106,11 +118,20 @@ test("child session stats persist at settlement and survive reload, but not a fr
     assert.ok(beforeSettled);
     assert.ok(settled);
     assert.ok(cli && existsSync(cli));
-    return { ...start, beforeSettled, settled, cli };
+    return { ...start, beforeSettled, settled, cli, systemPrompt };
   }
 
   const session = await createSession();
+  assert.deepEqual(preview("read"), []);
+  const startup = preview("bash");
+  assert.equal(startup.length, 1);
+  const placeholder = "<session-dir>/pi-child.cjs";
+  assert.ok(startup[0].content.startsWith(`Delegate only via node '${placeholder}' run`));
+  assert.deepEqual(preview("powershell"), startup);
   const first = await prompt(session, ["completed", "failed", "completed"]);
+  const content = startup[0].content.replace(placeholder, () => first.cli);
+  assert.deepEqual(preview("bash"), [{ path: fileURLToPath(new URL("../index.ts", import.meta.url)), section: "child_cli", content }]);
+  assert.ok(first.systemPrompt.includes(content));
   assert.deepEqual(first.ids, [1, 2, 3]);
   assert.deepEqual(first.beforeSettled, []);
   assert.equal(first.settled.length, 1);
@@ -124,6 +145,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await assert.rejects(promisify(execFile)(process.execPath, [first.cli, "wait"]), /No active Pi Child turn/);
   await session.reload();
   assert.equal(existsSync(first.cli), false);
+  assert.deepEqual(preview("bash"), startup);
   const reloaded = await prompt(session, ["completed"]);
   assert.notEqual(reloaded.cli, first.cli);
   assert.notEqual(reloaded.manager, first.manager);
