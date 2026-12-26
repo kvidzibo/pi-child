@@ -209,10 +209,17 @@ readings in the parent session, outside the model’s context. `/reload` and
 `/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
-task ID, elapsed time, activity, warnings, cost and each count. Select a row with
-↑/↓ and use ←/→ to choose **Off**, **Short** (the default) or **Long**. For example,
+task ID, elapsed time, total time, activity, warnings, cost and each count. Select a row with
+↑/↓ and use ←/→ to choose **Off**, **Short** or **Long**. For example,
 **Total** can appear as `🪶 5 🤖 3` or `🪶 5 🤖 3 total`. Use Alt+↑/↓ to move a row.
 The list runs from left to right in the footer; hidden rows keep their place.
+
+**Total time** starts **Off** after **Cost**. Set it to **Short** (`Σ 4:23`) or
+**Long** (`Total time 4:23`) to add up child runtimes across requests on this
+branch. Two children running together for one minute add two minutes. Queue
+time doesn’t count. A ⚠ marks a subtotal when older history is missing child
+records. **Elapsed time** still shows just one child. All other rows start **Short**.
+
 The bar skips **Warnings** when deciding which row stays visible while idle.
 If **Indicator** comes first, individual running slots appear together there.
 Move **Indicator** after another enabled statistic to display the fields

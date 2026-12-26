@@ -699,6 +699,24 @@ test("cost remains clickable and compacts around other footer statuses on resize
   assert.match(line(120), /∴ 1\u00a0{2}≈\$1\.284/);
 });
 
+test("a narrow footer keeps total time and its missing-history warning together", t => {
+  const { manager, bar, overview, bottom } = setup(t);
+  manager.restore({ completed: 2, failed: 0, tasks: [
+    { taskId: 2, state: "completed", name: "known", elapsed: 263_000 },
+  ] });
+  bar.setBar([{ id: "totalTime", format: "short" }]);
+  function line(columns: number) {
+    overview(columns);
+    return stripTerminalSequences(bottom.render(columns)[2]);
+  }
+  const full = line(100);
+  assert.match(full, /Σ 4:23 ⚠/);
+  const narrow = line(visibleWidth(full) - 1);
+  assert.doesNotMatch(narrow, /Σ|4:23|⚠/);
+  assert.ok(narrow.endsWith(after));
+  assert.equal(line(100), full);
+});
+
 const shortMeterBar: BarItem[] = (["running", "total", "cost", "elapsed", "activity", "warnings"] as const)
   .map(id => ({ id, format: "short" }));
 const nbsp = "\u00a0";
