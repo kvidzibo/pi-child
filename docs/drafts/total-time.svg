@@ -18,10 +18,11 @@
     .off, .long { display: none }
     #off:target ~ .short, #long:target ~ .short { display: none }
     #off:target ~ .off, #long:target ~ .long { display: inline }
-    a[href="#short"] text, #off:target ~ a[href="#off"] text, #long:target ~ a[href="#long"] text {
+    .choose-short { font-weight: bold; fill: #c4a2ff }
+    #off:target ~ a .choose-off, #long:target ~ a .choose-long {
       font-weight: bold; fill: #c4a2ff
     }
-    #off:target ~ a[href="#short"] text, #long:target ~ a[href="#short"] text {
+    #off:target ~ a .choose-short, #long:target ~ a .choose-short {
       font-weight: normal; fill: #b7b2c6
     }
   </style>
@@ -51,9 +52,9 @@
   <text x="56" y="454"><tspan class="muted">≈</tspan>$1.284</text>
 
   <g id="off"/><g id="short"/><g id="long"/>
-  <a href="#off"><rect x="238" y="237" width="92" height="34" fill="transparent"/><text x="269" y="260">Off</text></a>
-  <a href="#short"><rect x="330" y="237" width="92" height="34" fill="transparent"/><text x="350" y="260">Short</text></a>
-  <a href="#long"><rect x="422" y="237" width="92" height="34" fill="transparent"/><text x="447" y="260">Long</text></a>
+  <a href="#off"><rect x="238" y="237" width="92" height="34" fill="transparent"/><text x="269" y="260" class="choose-off">Off</text></a>
+  <a href="#short"><rect x="330" y="237" width="92" height="34" fill="transparent"/><text x="350" y="260" class="choose-short">Short</text></a>
+  <a href="#long"><rect x="422" y="237" width="92" height="34" fill="transparent"/><text x="447" y="260" class="choose-long">Long</text></a>
   <defs>
     <text id="child" y="454" class="accent">#4 1:11 <tspan class="muted">Tool: bash</tspan></text>
   </defs>
