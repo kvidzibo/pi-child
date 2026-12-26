@@ -400,6 +400,10 @@ local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact n
 `contextPreset` in `pi-child.json`. Choose **Default** to follow the child
 model's assignment, or use normal discovery if there is none.
 
+Pi Context 0.47.0+ previews the parent’s delegation instructions at startup.
+The preview shows `<session-dir>/pi-child.cjs` until the first run creates the
+session CLI, then shows its actual path.
+
 **Light Pi Context** is independent: the Light model, thinking level and
 optional preset are stored together in `light` as `model`, `thinking` and
 `contextPreset`. Light does not inherit Standard’s preset. Pi Child skips duplicate

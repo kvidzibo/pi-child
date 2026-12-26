@@ -13,7 +13,7 @@ import { defaultView } from "../src/view.ts";
 import { configured, defaults, loadSettings, menu, saveView } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
-const noContext = { emit() {} };
+const noContext = { on() { return () => {}; }, emit() {} };
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agent: string;
 before(async () => {
@@ -400,7 +400,7 @@ test("stalled Pi Context discovery allows shutdown, reopening, repair and unrela
     registerCommand(_name: string, command: { handler: Function }) {
       open = () => command.handler("", ctx);
     },
-    events: { emit(channel: string, { reply }: { reply(value: Promise<string[]>): void }) {
+    events: { ...noContext, emit(channel: string, { reply }: { reply(value: Promise<string[]>): void }) {
       assert.equal(channel, "pi-context:presets-v1");
       reply(new Promise(() => {}));
       requested.resolve();
