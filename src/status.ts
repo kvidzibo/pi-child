@@ -168,17 +168,23 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (total || pinned) values.indicator ??= icons.render(theme, taskColor, timed?.tier ? tierIcon[timed.tier] : "∴");
     if (total) {
       // Older snapshots can include finished children without individual rows.
-      const totals = { light: 0, standard: 0, unknown: total - manager.allTasks.length };
-      const price: Price = { partial: totals.unknown > 0 };
+      const missing = total - manager.allTasks.length;
+      const totals = { light: 0, standard: 0, unknown: missing };
+      const price: Price = { partial: missing > 0 };
+      let totalMs: number | undefined;
       for (const task of manager.allTasks) {
         totals[task.tier ?? "unknown"]++;
-        // Queued (including cancelled in queue) and not-yet-reported turns
-        // have no recorded spend. Finished legacy rows may lack a price.
-        if (task.startedAt === undefined || (task.state === "running" && task.cost === undefined && !task.partial)) continue;
+        if (task.startedAt === undefined) continue;
+        totalMs = (totalMs ?? 0) + ((task.finishedAt ?? now) - task.startedAt);
+        // Not-yet-reported turns have no spend. Finished legacy rows may lack a price.
+        if (task.state === "running" && task.cost === undefined && !task.partial) continue;
         addPrice(price, task);
       }
       values.total = counts(totals, "muted", aligned);
       if (enabled("cost")) values.cost = formatCost(theme, price, warningIcon);
+      if (enabled("totalTime") && totalMs !== undefined) {
+        values.totalTime = theme.fg("text", duration(totalMs)) + (missing > 0 ? " " + warningIcon() : "");
+      }
     }
     if (timed?.startedAt !== undefined) {
       if (total > 1) values.taskId = theme.fg(taskColor, "#" + timed.taskId);
@@ -209,7 +215,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
 
-    fit = aligned || !!values.cost;
+    fit = aligned || !!values.cost || !!values.totalTime;
     const text = aligned ? shortBar(values, space, trailing, warningWidth, shown) : customBar();
     panel.setFooterVisible(!!text);
     const next = text ? statusMark + text + statusMark : undefined;
@@ -236,11 +242,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
             (previous === "taskId" && id === "elapsed") || (previous === "elapsed" && id === "activity");
           // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
           const gap = !text ? "" : compact ? " " : blank.repeat(2);
-          // Don't show half a dollar amount or clip its partial-pricing qualifier.
-          if (tight && id === "cost") {
+          // Keep each subtotal and its possible warning together.
+          if (tight && (id === "cost" || id === "totalTime")) {
             const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
             if (visibleWidth(text + gap + part.text) + reserve > budget) {
-              if (!text && parts.length === 1) return "…";
+              if (!text && part === parts.at(-1)) return "…";
               continue;
             }
           }

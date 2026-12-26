@@ -197,6 +197,45 @@ test("the footer shows live runtime, freezes on completion and survives new requ
   assert.equal(status(), undefined);
 });
 
+test("total time adds overlapping runtimes before rounding and follows branch history", async t => {
+  const { manager, bar, status, advance } = setup(t);
+  bar.setBar([{ id: "totalTime", format: "short" }, { id: "elapsed", format: "short" }]);
+  assert.equal(status(), undefined);
+  const gate = Promise.withResolvers<void>();
+  manager.submit("first", undefined, () => gate.promise);
+  assert.equal(status(), `Σ 0:00${gap}0:00`);
+  advance(1000);
+  manager.submit("second", undefined, async () => { throw new Error("failed"); });
+  manager.submit("queued", undefined, async () => {});
+  advance(1500);
+  assert.equal(status(), `Σ 0:04${gap}0:02`);
+  await manager.cancelTask(3);
+  await manager.tasks[1].result;
+  advance(3000);
+  gate.resolve();
+  await manager.collect(true);
+  const first = await manager.snapshot();
+  manager.newRequest();
+  advance(5000);
+  assert.equal(status(), `Σ 0:07${gap}0:05`);
+
+  manager.submit("next request", undefined, async () => {});
+  advance(60_000);
+  await manager.collect(true);
+  const second = await manager.snapshot(3);
+  bar.setBar([{ id: "totalTime", format: "long" }]);
+  assert.equal(status(), "Total time 1:07");
+  manager.restore(second);
+  bar.paint();
+  assert.equal(status(), "Total time 1:00 ⚠", "missing earlier runtimes");
+  manager.restore(second, [first, first]);
+  bar.paint();
+  assert.equal(status(), "Total time 1:07");
+  manager.restore(undefined);
+  bar.paint();
+  assert.equal(status(), undefined);
+});
+
 test("the timer starts when a queued child gets a slot", async t => {
   const { manager, bar, status, advance } = setup(t);
   bar.setBar(defaultBar.map(item => item.id === "total" ? { ...item, format: "off" } : item));
@@ -459,11 +498,11 @@ test("bar settings reorder and label live values, suppress hidden and zero count
   manager.submit("second", undefined, async () => { throw new Error("failed"); });
   manager.submit("queued", undefined, async () => {});
   advance(71_000);
-  assert.match(status()!, /^◕ 1 queued\s+▪▪ 2\/2 running\s+Elapsed 1:11\s+Task #1\s+∴ 3 total\s+∴ Pi Child$/);
+  assert.match(status()!, /^◕ 1 queued\s+▪▪ 2\/2 running\s+Elapsed 1:11\s+Task #1\s+Total time 2:22\s+∴ 3 total\s+∴ Pi Child$/);
   await manager.tasks[1].result;
   await manager.tasks[2].result;
   bar.setBar(layout.map(item => item.id === "elapsed" ? { ...item, format: "off" } : item));
-  assert.match(status()!, /^✘ 1 failed\s+✔ 1 completed\s+▪▫ 1\/2 running\s+Task #1\s+∴ 3 total\s+∴ Pi Child$/);
+  assert.match(status()!, /^✘ 1 failed\s+✔ 1 completed\s+▪▫ 1\/2 running\s+Task #1\s+Total time 2:22\s+∴ 3 total\s+∴ Pi Child$/);
   bar.setBar(layout.map(({ id }) => ({ id, format: "off" })));
   gate.resolve();
   await manager.collect(true);
