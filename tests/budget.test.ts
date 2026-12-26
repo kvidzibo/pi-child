@@ -75,7 +75,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   ] });
   await resourceLoader.reload();
   const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
-    sessionManager: SessionManager.inMemory(dir), noTools: "builtin" });
+    sessionManager: SessionManager.inMemory(dir) });
   t.after(() => session.dispose());
   const errors: string[] = [];
   const bind = () => session.bindExtensions({ onError: error => errors.push(error.error) });
@@ -90,7 +90,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     Reflect.get(target, "_queueUserInput"), Reflect.get(target, "_startRun"), Reflect.get(target, "_queuePrompt")];
   const originalPreflight = preflight();
   await Promise.all([bind(), bind()]);
-  assert.ok(session.getActiveToolNames().includes("pi_child"));
+  assert.ok(session.getActiveToolNames().includes("bash"));
   await t.test("rebinding and disposing a second view of the same transcript leave this session intact", async () => {
     const observed = preflight();
     assert.notDeepEqual(observed, originalPreflight);
@@ -99,15 +99,14 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     const otherLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, extensionFactories: [piChild] });
     await otherLoader.reload();
     const { session: other } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader: otherLoader,
-      settingsManager, sessionManager: SessionManager.inMemory(dir, undefined, [session.sessionManager.getHeader()!]),
-      noTools: "builtin" });
+      settingsManager, sessionManager: SessionManager.inMemory(dir, undefined, [session.sessionManager.getHeader()!]) });
     const disposeOther = other.dispose.bind(other);
     const originalOther = preflight(other);
     try {
       await other.bindExtensions({});
       await other.followUp("automated", undefined, { source: "extension" });
       assert.equal(other.sessionId, session.sessionId);
-      assert.ok(other.getActiveToolNames().includes("pi_child"));
+      assert.ok(other.getActiveToolNames().includes("bash"));
       assert.deepEqual(methods(), original);
     } finally {
       disposeOther();

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
@@ -40,10 +43,11 @@ test("child session stats persist at settlement and survive reload, but not a fr
       }, piChild] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd: dir, agentDir: dir, resourceLoader, settingsManager,
-      sessionManager: SessionManager.create(dir, sessionDir), noTools: "builtin" });
+      sessionManager: SessionManager.create(dir, sessionDir) });
     t.after(() => session.dispose());
     await session.bindExtensions({ onError: error => errors.push(error.error) });
-    assert.ok(session.getActiveToolNames().includes("pi_child"));
+    assert.ok(session.getActiveToolNames().includes("bash"));
+    assert.ok(!session.getActiveToolNames().includes("pi_child"));
     session.agent.streamFunction = model => {
       const stream = createAssistantMessageEventStream();
       const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
@@ -71,8 +75,10 @@ test("child session stats persist at settlement and survive reload, but not a fr
     let start: { manager: ChildManager; totals: number[]; lastId?: number; ids: number[] } | undefined;
     let beforeSettled: unknown[] | undefined;
     let settled: unknown[] | undefined;
+    let cli: string | undefined;
     const unsubscribe = session.subscribe(event => {
       if (event.type === "agent_start" && !start) {
+        cli = /node '([^'\n]+pi-child\.cjs)' run/.exec(session.systemPrompt)?.[1];
         const manager = requests.mock.calls.at(-1)?.this as ChildManager | undefined;
         assert.ok(manager, "expected a child manager for the user prompt");
         start = { manager, totals: [manager.completed, manager.failed], lastId: manager.lastFinished?.taskId,
@@ -99,7 +105,8 @@ test("child session stats persist at settlement and survive reload, but not a fr
     assert.ok(start);
     assert.ok(beforeSettled);
     assert.ok(settled);
-    return { ...start, beforeSettled, settled };
+    assert.ok(cli && existsSync(cli));
+    return { ...start, beforeSettled, settled, cli };
   }
 
   const session = await createSession();
@@ -114,8 +121,11 @@ test("child session stats persist at settlement and survive reload, but not a fr
 
   const answer = session.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant");
   assert.ok(answer);
+  await assert.rejects(promisify(execFile)(process.execPath, [first.cli, "wait"]), /No active Pi Child turn/);
   await session.reload();
+  assert.equal(existsSync(first.cli), false);
   const reloaded = await prompt(session, ["completed"]);
+  assert.notEqual(reloaded.cli, first.cli);
   assert.notEqual(reloaded.manager, first.manager);
   assert.deepEqual(reloaded.totals, [2, 1]);
   assert.equal(reloaded.lastId, 3);
@@ -200,4 +210,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.deepEqual(afterStall.totals, [4, 1]);
   assert.equal(afterStall.manager.lastFinished?.partial, true);
   assert.equal(afterStall.manager.lastFinished?.cost, undefined);
+  fresh.dispose();
+  assert.equal(existsSync(afterStall.cli), false);
+  assert.ok(existsSync(resumed.cli), "disposing a second session must not close the first CLI");
 });

@@ -158,7 +158,7 @@ test("invalid settings stay disabled until explicitly repaired", async t => {
     } as unknown as ExtensionCommandContext;
     registerParent({
       events: noContext,
-      registerTool() { assert.fail("invalid settings must not enable tools"); },
+      getActiveTools() { assert.fail("invalid settings must not enable the CLI"); },
       on(name: string, fn: Function) {
         if (name === "session_start") startup = () => fn({ reason: "startup" }, ctx);
       },
@@ -259,13 +259,13 @@ test("a restricted tool allowlist does not interrupt settings edits", async t =>
   } as unknown as ExtensionCommandContext;
   let open!: () => Promise<void>;
   registerParent({
-    events: noContext, on() {}, registerTool() {}, getActiveTools: () => ["read"],
+    events: noContext, on() {}, getActiveTools: () => ["read"],
     registerCommand(_name: string, command: { handler: Function }) {
       open = () => command.handler("", ctx);
     },
   } as unknown as ExtensionAPI);
   await open();
-  assert.match(messages[0], /allowlist excludes pi_child/);
+  assert.match(messages[0], /allowlist excludes bash/);
   const saved = await loadSettings();
   assert.equal(saved.concurrency, 7);
   assert.equal(saved.launches, 7);

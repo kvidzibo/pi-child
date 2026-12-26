@@ -159,8 +159,8 @@ test("a targeted stop joins only that task, and parent abort discards pending no
     await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve()));
   });
   await setImmediate();
-  const result = await manager.cancelTask(1);
-  assert.match(JSON.stringify(result), /Stopped by parent/);
+  await manager.cancelTask(1);
+  assert.match(JSON.stringify(await manager.collect(false)), /Stopped by parent/);
   assert.deepEqual(manager.tasks.map(t => t.state), ["failed", "running", "running"]);
   await assert.rejects(manager.cancelTask(1), /No active child/);
   tick(180);

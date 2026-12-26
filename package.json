@@ -1,6 +1,6 @@
 {
   "name": "@kvidzibo/pi-child",
-  "version": "0.39.9",
+  "version": "0.40.0",
   "description": "Delegate tasks to fresh Pi subagents with configurable models, concurrency limits and launch budgets.",
   "type": "module",
   "license": "MIT",
@@ -26,8 +26,7 @@
   "peerDependencies": {
     "@earendil-works/pi-ai": ">=1.10.0",
     "@earendil-works/pi-coding-agent": ">=1.10.0",
-    "@earendil-works/pi-tui": ">=1.10.0",
-    "typebox": "^1.3.27"
+    "@earendil-works/pi-tui": ">=1.10.0"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent@1.10.0": {
@@ -41,7 +40,6 @@
     "@earendil-works/pi-tui": "1.10.0",
     "@types/node": "22.20.8",
     "@types/proper-lockfile": "4.1.4",
-    "typebox": "1.3.27",
     "typescript": "5.9.3"
   }
 }
