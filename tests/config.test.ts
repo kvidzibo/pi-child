@@ -122,6 +122,17 @@ test("stall submenu validates before saving, persists each edit and restores def
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
 });
 
+function registerParent(pi: ExtensionAPI) {
+  const depth = process.env.PI_SUBAGENT_DEPTH;
+  try {
+    delete process.env.PI_SUBAGENT_DEPTH;
+    piChild(pi);
+  } finally {
+    if (depth === undefined) delete process.env.PI_SUBAGENT_DEPTH;
+    else process.env.PI_SUBAGENT_DEPTH = depth;
+  }
+}
+
 test("invalid settings stay disabled until explicitly repaired", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
@@ -145,7 +156,7 @@ test("invalid settings stay disabled until explicitly repaired", async t => {
         },
       },
     } as unknown as ExtensionCommandContext;
-    piChild({
+    registerParent({
       events: noContext,
       registerTool() { assert.fail("invalid settings must not enable tools"); },
       on(name: string, fn: Function) {
@@ -247,7 +258,7 @@ test("a restricted tool allowlist does not interrupt settings edits", async t =>
     },
   } as unknown as ExtensionCommandContext;
   let open!: () => Promise<void>;
-  piChild({
+  registerParent({
     events: noContext, on() {}, registerTool() {}, getActiveTools: () => ["read"],
     registerCommand(_name: string, command: { handler: Function }) {
       open = () => command.handler("", ctx);
@@ -346,7 +357,7 @@ test("Pi Context saves explicit choices locally and prevents overlapping menus",
       },
     },
   };
-  piChild(pi as ExtensionAPI);
+  registerParent(pi as ExtensionAPI);
   await open();
   await assert.rejects(readFile(file), { code: "ENOENT" });
   await open();
@@ -382,7 +393,7 @@ test("stalled Pi Context discovery allows shutdown, reopening, repair and unrela
   } } as unknown as ExtensionCommandContext;
   let open!: () => Promise<void>;
   let shutdown!: () => Promise<void>;
-  piChild({
+  registerParent({
     on(name: string, handler: () => Promise<void>) {
       if (name === "session_shutdown") shutdown = handler;
     },
