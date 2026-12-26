@@ -78,20 +78,34 @@ test("Cost follows Total by default and can be formatted and moved independently
     { id: "total", format: "short" }, ...defaultBar.slice(4)]);
 });
 
+test("Total time starts off after Cost and previews both formats before moving", async () => {
+  const editor = open();
+  editor.press(...Array(4).fill(keys.down));
+  assert(editor.plain(68).some(line => /→ Total time\s+Off\s+Short\s+Long\s+—/.test(line)));
+  editor.press(keys.right);
+  assert(editor.plain(68).some(line => /→ Total time.*Σ 4:23/.test(line)));
+  assert.deepEqual(editor.previews[0][4], { id: "totalTime", format: "short" });
+  editor.press(keys.right, keys.altUp);
+  assert(editor.plain(68).some(line => /→ Total time.*Total time 4:23/.test(line)));
+  editor.press("\r");
+  assert.deepEqual(await editor.result, [...defaultBar.slice(0, 3), { id: "totalTime", format: "long" },
+    { id: "cost", format: "short" }, ...defaultBar.slice(5)]);
+});
+
 test("Warnings and Activity preview their timing details and move independently", async () => {
   const editor = open();
   assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("⚠ Tool: bash 1:05")));
   editor.press(keys.right, keys.altDown);
   assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("(8m timeout)")));
-  editor.press(keys.left, keys.left, ...Array(5).fill(keys.down));
+  editor.press(keys.left, keys.left, ...Array(6).fill(keys.down));
   assert(editor.plain(80).some(line => line.includes("→ Activity") && line.trimEnd().endsWith("Tool: bash")));
   editor.press(keys.right, keys.altUp);
   assert(editor.plain(80).some(line => line.includes("→ Activity") && line.includes("Tool: bash 0:08")));
   editor.press("\r");
   const saved = await editor.result;
   assert.deepEqual(saved?.[1], { id: "warnings", format: "off" });
-  assert.deepEqual(saved?.[5], { id: "activity", format: "long" });
-  assert.deepEqual(saved?.[6], { id: "elapsed", format: "short" });
+  assert.deepEqual(saved?.[6], { id: "activity", format: "long" });
+  assert.deepEqual(saved?.[7], { id: "elapsed", format: "short" });
 });
 
 test("moves the selected item with Alt+arrows and fallback keys without wrapping", async () => {

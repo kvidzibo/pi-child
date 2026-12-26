@@ -805,15 +805,18 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     assert.deepEqual(await save(saved), [{ id: "warnings", format: "short" }, ...saved.slice(0, after),
       { id: "activity", format: format === "off" ? "off" : "short" }, ...saved.slice(after)]);
   }
-  const previous = layout.filter(item => item.id !== "cost");
+  const totalTime = { id: "totalTime", format: "off" };
+  const previous = layout.filter(item => item.id !== "cost" && item.id !== "totalTime");
   const legacy = previous.filter(item => item.id !== "total");
   for (const format of ["short", "long", "off"] as const) {
     const cost = { id: "cost", format };
+    const reordered = [{ ...totalTime, format }, ...previous, cost];
+    assert.deepEqual(await save(reordered), reordered);
     const custom = previous.map(item => item.id === "total" ? { ...item, format } : item);
-    assert.deepEqual(await save(custom), [...custom.slice(0, -1), cost, custom.at(-1)]);
-    assert.deepEqual(await save([cost, ...previous]), [cost, ...previous]);
+    assert.deepEqual(await save(custom), [...custom.slice(0, -1), cost, totalTime, custom.at(-1)]);
+    assert.deepEqual(await save([cost, ...previous]), [cost, totalTime, ...previous]);
     const oldest = legacy.map(item => item.id === "indicator" ? { ...item, format } : item);
-    assert.deepEqual(await save(oldest), [...oldest, { id: "total", format }, cost]);
+    assert.deepEqual(await save(oldest), [...oldest, { id: "total", format }, cost, totalTime]);
   }
   for (const invalid of [null, [], layout.slice(1), legacy.slice(0, -1), [layout[1], ...layout.slice(1)],
     [...layout, { id: "cost", format: "short" }], [...previous, { id: "cost", format: "invalid" }],
