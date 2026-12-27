@@ -2,6 +2,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export type Events = Pick<ExtensionAPI["events"], "emit">;
 
+export function registerSources(events: ExtensionAPI["events"], path: string,
+  messages: Record<string, string>, sections: Record<string, string>) {
+  events.on("context:sources-v1", data => {
+    const { reply } = data as { reply(value: object): void };
+    reply({ id: "pi-child", name: "pi-child", path, messages: { ...messages }, sections: { ...sections } });
+  });
+}
+
 // Pi's event bus is synchronous. No reply means the channel isn't supported;
 // a rejected reply is a real failure, never permission to launch unfiltered.
 function request<T>(events: Events, channel: string, data: object) {

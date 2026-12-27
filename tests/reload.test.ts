@@ -8,10 +8,34 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
+import guard from "../src/guard.ts";
 import { Manager } from "../src/manager.ts";
 import type { runChild } from "../src/runner.ts";
+
+function sources(events: ExtensionAPI["events"]) {
+  const replies: unknown[] = [];
+  events.emit("context:sources-v1", { reply: replies.push.bind(replies) });
+  return replies;
+}
+
+test("worker declares only its guard messages and execution budget", t => {
+  for (const key of ["PI_SUBAGENT_DEPTH", "PATH"]) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  process.env.PI_SUBAGENT_DEPTH = "1";
+  const events = createEventBus();
+  const pi = { events, on() {} } as unknown as ExtensionAPI;
+  piChild(pi);
+  guard(pi);
+  assert.deepEqual(sources(events), [{
+    id: "pi-child", name: "pi-child", path: fileURLToPath(new URL("../src/guard.ts", import.meta.url)),
+    messages: { "pi-child-wrap-up": "Wrap-up request", "pi-child-deadline": "Deadline warning" },
+    sections: { child_execution: "Execution budget" },
+  }]);
+});
 
 test("child session stats persist at settlement and survive reload, but not a fresh session", { timeout: 10000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "pi-child-reload-"));
@@ -31,7 +55,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   let beforeSave: (() => Promise<void>) | undefined;
   let parentError = false;
   const sessionDir = join(dir, "sessions");
-  let events: ExtensionAPI["events"];
+  let events!: ExtensionAPI["events"];
   function preview(...selectedTools: string[]) {
     const replies: { path: string; section: string; content: string }[] = [];
     events.emit("system-prompt:preview-v1", { selectedTools, reply: replies.push.bind(replies) });
@@ -123,8 +147,13 @@ test("child session stats persist at settlement and survive reload, but not a fr
 
   const session = await createSession();
   assert.deepEqual(preview("read"), []);
+  const parentSources = sources(events);
   const startup = preview("bash");
   assert.equal(startup.length, 1);
+  assert.deepEqual(parentSources, [{
+    id: "pi-child", name: "pi-child", path: startup[0].path,
+    messages: { "pi-child": "Child report" }, sections: { child_cli: "CLI instructions" },
+  }]);
   const placeholder = "<session-dir>/pi-child.cjs";
   assert.ok(startup[0].content.startsWith(`Delegate only via node '${placeholder}' run`));
   assert.deepEqual(preview("powershell"), startup);
@@ -132,6 +161,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   const content = startup[0].content.replace(placeholder, () => first.cli);
   assert.deepEqual(preview("bash"), [{ path: fileURLToPath(new URL("../index.ts", import.meta.url)), section: "child_cli", content }]);
   assert.ok(first.systemPrompt.includes(content));
+  assert.deepEqual(sources(events), parentSources);
   assert.deepEqual(first.ids, [1, 2, 3]);
   assert.deepEqual(first.beforeSettled, []);
   assert.equal(first.settled.length, 1);
@@ -146,6 +176,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await session.reload();
   assert.equal(existsSync(first.cli), false);
   assert.deepEqual(preview("bash"), startup);
+  assert.deepEqual(sources(events), parentSources);
   const reloaded = await prompt(session, ["completed"]);
   assert.notEqual(reloaded.cli, first.cli);
   assert.notEqual(reloaded.manager, first.manager);

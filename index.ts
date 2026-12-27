@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { openCli, usage, type Command } from "./src/cli.ts";
 import { configured, defaults, loadSettings, menu, type Settings } from "./src/config.ts";
+import { registerSources } from "./src/context.ts";
 import { Manager, tierLabel, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
@@ -127,6 +128,8 @@ export default function piChild(pi: ExtensionAPI) {
       `${settings.concurrency} concurrent, ${settings.launches} attempts/request, ${settings.timeoutMinutes} min/child. ${tiers}`;
   }
 
+  const entryPath = fileURLToPath(import.meta.url);
+  registerSources(pi.events, entryPath, { "pi-child": "Child report" }, { child_cli: "CLI instructions" });
   pi.events.on("system-prompt:preview-v1", data => {
     if (!manager) return;
     const { selectedTools, reply } = data as {
@@ -136,7 +139,7 @@ export default function piChild(pi: ExtensionAPI) {
     const tool = shell(selectedTools);
     if (!tool) return;
     reply({
-      path: fileURLToPath(import.meta.url),
+      path: entryPath,
       section: "child_cli",
       content: guidance(cli?.file ?? "<session-dir>/pi-child.cjs", tool),
     });

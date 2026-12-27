@@ -439,6 +439,10 @@ Pi Child shares the parent’s delegation instructions through the
 The preview shows `<session-dir>/pi-child.cjs` until the first run creates the
 session CLI, then shows its actual path.
 
+`context:sources-v1` supplies UI labels for the parent’s CLI instructions and
+automatic child reports, and for the worker’s execution budget and notices.
+It shares no message or prompt content. Explicit waits remain tool results.
+
 **Light Pi Context** is independent: the Light model, thinking level and
 optional preset are stored together in `light` as `model`, `thinking` and
 `contextPreset`. Light does not inherit Standard’s preset. Pi Child skips duplicate

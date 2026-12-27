@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerSources } from "./context.ts";
 import { monotonicMs, toolLabel } from "./stalls.ts";
 import { UsageCounter } from "./usage.ts";
 
@@ -27,6 +28,10 @@ const startupAckError = "Child startup acknowledgement missing. Run /reload in t
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
+  registerSources(pi.events, fileURLToPath(import.meta.url), {
+    "pi-child-wrap-up": "Wrap-up request",
+    "pi-child-deadline": "Deadline warning",
+  }, { child_execution: "Execution budget" });
   const wrapUp = { customType: "pi-child-wrap-up", display: false,
     content: "Wrap up now. Do not start any new work or call more tools. Report progress, results and blockers immediately." };
   let requested = false;
