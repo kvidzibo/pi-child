@@ -51,7 +51,7 @@ function assertStandardGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
   assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] TASK | wait | cancel ID")));
   assert.match(guide, /Standard only\. Delegate only when parallelism clearly saves time\./);
-  assert.doesNotMatch(guide, /Light default|Use Light|Use Standard only|--standard/);
+  assert.doesNotMatch(guide, /Light default|Default to Light|Use Standard only|--standard/);
 }
 
 function executionSeconds(request: { messages: any[] }) {
@@ -679,7 +679,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.ok(light.delivered.every(answer => /Light Child #\d+ completed:/.test(answer)));
   assert.deepEqual(requests.slice(lightCheck).filter(r => r.model === "worker").map(r => r.reasoning_effort), ["low", "low"]);
   assert.match(parentGuidance(requests.at(-1)), /Light default/);
-  assert.match(parentGuidance(requests.at(-1)), /Use Light to protect your context/);
+  assert.match(parentGuidance(requests.at(-1)), /Default to Light for discovery to save your context/);
   await command("/pi-child", ["Remove Light", "yes", null]);
   await command("after removing Light");
   assert.doesNotMatch(parentGuidance(requests.at(-1)), /Light default|--standard/);
@@ -936,7 +936,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assertLimits(parent[0], 1, 2, 7);
   assert.ok(guide.includes(childCommand(parent[0].messages, "run [--standard] [--cwd DIR] TASK | wait | cancel ID")));
   assert.match(guide, /Light default \(read\/bash\)\./);
-  assert.match(guide, /Use Light to protect your context by delegating broad searches, cross-repo lookups and summarization of large outputs\. Batch related checks\./);
+  assert.match(guide, /Default to Light for discovery to save your context\. Delegate broad searches, cross-repo lookups and summarization of large outputs, even without parallel work\. Batch related checks\./);
   assert.doesNotMatch(guide, /Delegate before loading|Run narrow lookups|concise findings|file:line/);
   assert.match(guide, /Use Standard only to split large hard tasks into independent parallel workstreams\./);
   assert.doesNotMatch(guide, /Report unusable Light|Failed checks count as results/);
