@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { addPrice, type Price } from "../src/usage.ts";
 import { cases, logAnswer, type Case } from "./cases.ts";
 import { measure, peeked, prices, summarize, type Row } from "./measure.ts";
 
@@ -56,7 +57,7 @@ function snapshot(work: string) {
       const path = join(dir, entry.name), file = join(work, path);
       if (path === ".git" || path === "node_modules") continue;
       if (entry.isDirectory()) visit(path);
-      else if (entry.isFile()) files[path] = createHash("sha256").update(readFileSync(file)).digest("hex") + (lstatSync(file).mode & 0o111 ? "x" : "");
+      else if (entry.isFile() && lstatSync(file).size <= maxBytes) files[path] = createHash("sha256").update(readFileSync(file)).digest("hex") + (lstatSync(file).mode & 0o111 ? "x" : "");
       else files[path] = entry.isSymbolicLink() ? "link " + readlinkSync(file) : "special";
     }
   };
@@ -132,13 +133,27 @@ function fixtures() {
 interface Plan { old: string; new: string; oldRule: string; newRule: string; pi: string; models: typeof models; childSettings: typeof childSettings }
 interface Run { model: string; variant: "old" | "new"; case: string; rep: number; status: number | null; seconds: number; initial: Record<string, string> }
 
+const maxBytes = 64 * 1024 * 1024;
+
+// Only for sessions that have ended. Sandboxes can write to these paths.
 function transcripts(root: string) {
   let torn = false;
-  const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).filter(file => lstatSync(file).isFile()).map(file =>
-    read(file).trim().split("\n").flatMap(line => {
+  const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).flatMap(file => {
+    const { size } = lstatSync(file);
+    if (realpathSync(file) !== file || !lstatSync(file).isFile() || size > maxBytes) {
+      torn = true;
+      return [];
+    }
+    return [read(file).trim().split("\n").flatMap(line => {
       // A killed session can end with half a line.
-      try { return [JSON.parse(line) as SessionEntry]; } catch { torn = true; return []; }
-    }));
+      try {
+        const entry = JSON.parse(line);
+        if (typeof entry?.type === "string" && typeof entry.timestamp === "string") return [entry as SessionEntry];
+      } catch { /* counted as torn */ }
+      torn = true;
+      return [];
+    })];
+  });
   const parent = load("sessions/*/*.jsonl").flat(), children = load("pi-child/sessions/*/*.jsonl");
   return { parent, children, torn };
 }
@@ -185,10 +200,13 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
 }
 
 function spent(roots: string[]) {
-  return roots.reduce((total, root) => {
-    const { parent, children } = transcripts(root);
-    return total + (prices(parent, children).total.cost ?? 0);
-  }, 0);
+  const total: Price = { cost: 0 };
+  for (const root of roots) {
+    const { parent, children, torn } = transcripts(root);
+    const price = prices(parent, children).total;
+    addPrice(total, { cost: price.cost ?? 0, partial: price.partial || torn });
+  }
+  return { cost: total.cost ?? 0, partial: !!total.partial };
 }
 const attempts = (out: string) => globSync(join(out, "{runs,interrupted}/*"));
 
@@ -213,9 +231,9 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   if (existsSync(file)) {
     if (!isDeepStrictEqual(JSON.parse(read(file)), plan)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
   } else {
+    if (existsSync(out) && readdirSync(out).length) throw new Error(out + " is not empty and has no plan.json. Choose another --out.");
     mkdirSync(join(out, "runs"), { recursive: true });
-    mkdirSync(join(out, "interrupted"), { recursive: true });
-    rmSync(join(out, "extensions"), { recursive: true, force: true });
+    mkdirSync(join(out, "interrupted"));
     for (const variant of ["old", "new"] as const) {
       // Only what the extension loads. The rest includes this eval's answers.
       unpack(plan[variant], join(out, "extensions", variant), ["index.ts", "src", "bin", "package.json"]);
@@ -224,17 +242,24 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
     save(file, plan);
   }
   const pairs = Array.from({ length: reps }, (_, i) => i + 1).flatMap(rep => selected.flatMap(name => names.map(model => ({ model, name, rep }))));
+  // Reading a running session would race with its sandbox, so its cost counts once it ends.
+  const active = new Set<string>();
   // Old and new run side by side, so provider load affects both.
   const lane = async () => {
     for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
-      const cost = spent(attempts(out));
+      const { cost } = spent(attempts(out).filter(root => !active.has(root)));
       if (cost >= cap) {
         console.log(`Stopped at $${cost.toFixed(2)}. Rerun with a higher --cap to continue.`);
         pairs.length = 0;
         return;
       }
       const { model, name, rep } = pair;
-      await Promise.all((["old", "new"] as const).map(variant => session(out, plan, model, name, rep, variant)));
+      await Promise.all((["old", "new"] as const).map(async variant => {
+        const root = join(out, "runs", [model, name, rep, variant].join("-"));
+        active.add(root);
+        await session(out, plan, model, name, rep, variant);
+        active.delete(root);
+      }));
     }
   };
   await Promise.all([lane(), lane()]);
@@ -253,7 +278,7 @@ function score(out: string) {
     ({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost: +cost.toFixed(3), contextGrowth, seconds: Math.round(seconds) })));
   if (rows.some(row => row.partialCost)) console.log("Some requests have no recorded cost, so totals are lower bounds.");
   const lost = spent(attempts(out).filter(root => !existsSync(join(root, "run.json"))));
-  if (lost) console.log(`Interrupted sessions cost at least another $${lost.toFixed(2)}, not shown in the tables.`);
+  if (lost.cost || lost.partial) console.log(`Interrupted sessions cost ${lost.partial ? "at least " : ""}another $${lost.cost.toFixed(2)}, not shown in the tables.`);
   for (const { model, stats, result } of summarize(rows)) {
     console.log(`\n${model}: ${result}`);
     console.table(stats);
@@ -270,7 +295,8 @@ const { positionals: [mode], values } = parseArgs({ allowPositionals: true, opti
 process.umask(0o077);
 if (mode === "fixtures") fixtures();
 else if ((mode === "live" || mode === "score") && values.out) {
-  const out = resolve(values.out);
+  mkdirSync(values.out, { recursive: true });
+  const out = realpathSync(values.out);
   if (mode === "live") await live(out, values);
   score(out);
 } else throw new Error("Usage: node eval/run.ts fixtures | live --out DIR [options] | score --out DIR");

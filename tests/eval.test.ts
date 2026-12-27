@@ -30,14 +30,16 @@ test("eval reads every stats entry and compares parent searches with its childre
   assert.deepEqual(result, { launches: 2, missed: false, needless: true, whileRunning: 2, repeated: 1, cutOff: 1,
     cost: 3.5, partialCost: true, childCost: 1.5, contextGrowth: 300 });
   assert.equal(measure("search", [bash(1, "ls", 1)], []).missed, true);
-  // A retry leaves two transcripts for one launch. A killed parent leaves no stats.
-  const retried = [children[0], children[0]];
-  assert.equal(measure("search", [parent[0], parent[4]], retried).launches, 1);
-  assert.equal(measure("search", [parent[0]], children).childCost, 1.5);
-  const prompt = { type: "message", id: "u", parentId: null, timestamp: at(11), message: { role: "user", content: "Find it", timestamp: 0 } } as SessionEntry;
-  assert.equal(measure("search", [parent[0]], [[prompt], [prompt]]).launches, 1);
+  // A retry leaves two transcripts for one launch.
+  assert.equal(measure("search", [parent[0], parent[4]], [children[0], children[0]]).launches, 1);
+  // A killed parent leaves no stats, only the CLI's reply and the transcripts.
+  const reply = { type: "message", id: "r", parentId: null, timestamp: at(11), message: { role: "toolResult", toolCallId: "c", toolName: "bash",
+    content: [{ type: "text", text: "Light Child #1 accepted.\nLight Child #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
+  const killed = measure("search", [parent[1], reply], children);
+  assert.deepEqual([killed.launches, killed.childCost], [2, 1.5]);
   assert.equal(peeked([parent, ...children]), false);
   assert.equal(peeked([[bash(1, "cat /extension/index.ts", 1)]]), true);
+  assert.equal(peeked([[bash(1, "cat ../extension/index.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "ls src/extension /work/extension", 1)]]), false);
 });
 

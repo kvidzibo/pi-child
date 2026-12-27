@@ -32,16 +32,17 @@ node eval/run.ts score --out /tmp/eval-NAME    # offline: score again
 | `--models` | `astra`. Use `astra,opus` for both |
 | `--old-rule`, `--new-rule` | None. Files added to the Opus prompt |
 | `--cases`, `--reps` | All six, 2 |
-| `--cap` | 10 (USD). No new pair starts once reached |
+| `--cap` | 10 (USD). No new pair starts once reached. Running sessions can exceed it |
 
-An interrupted run resumes with the same command. Pass the global Opus rule
+`--out` must be new or empty. An interrupted run resumes with the same command. Pass the global Opus rule
 file, if you use one, in both `--old-rule` and `--new-rule`. It can decide
 whether Opus delegates regardless of this extension's guidance.
 
 Sessions run in a sandbox with a copy of the project and temporary home, but
 they can use the network and read the mounted sign-in files. Keep `--out`
-private: it holds full transcripts. A session that reads the mounted extension is
-scored as incorrect, because its source includes later solutions. Models and child settings are at the top of `run.ts`.
+private: it holds full transcripts. The mounted extension includes
+later solutions, so a session with a command that names its path is scored as
+incorrect. Models and child settings are at the top of `run.ts`.
 
 ## Read the results
 

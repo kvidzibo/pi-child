@@ -24,9 +24,9 @@ function commands(entries: SessionEntry[]) {
   return entries.flatMap(entry => entry.type !== "message" || entry.message.role !== "assistant" ? [] :
     entry.message.content.flatMap(block => {
       if (block.type !== "toolCall") return [];
-      const { command, code } = block.arguments;
-      const text = command ?? code;
-      return typeof text === "string" ? [{ time: Date.parse(entry.timestamp), text }] : [];
+      const { command, code, path } = block.arguments;
+      const text = command ?? code ?? path;
+      return typeof text === "string" ? [{ id: block.id, time: Date.parse(entry.timestamp), text }] : [];
     }));
 }
 
@@ -42,30 +42,34 @@ function transcriptPrice(files: SessionEntry[][]) {
   return counter.price;
 }
 
-// Stats include retries and costs missing from transcripts. A killed parent
-// has no stats, but its children left transcripts.
+// Either source can miss spending: stats after a cut-short final scan or a
+// killed parent, transcripts after a failed start. Take the higher one.
 export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
-  const tasks = finished(parent);
-  const child: Price = tasks.length ? {} : transcriptPrice(children);
-  for (const task of tasks) addPrice(child, task);
+  const recorded: Price = {};
+  for (const task of finished(parent)) addPrice(recorded, task);
+  const scanned = transcriptPrice(children);
+  const child = (scanned.cost ?? 0) > (recorded.cost ?? 0) ? scanned : recorded;
+  if (recorded.partial || scanned.partial) child.partial = true;
   const total = transcriptPrice([parent]);
-  if (tasks.length || children.length) addPrice(total, child);
+  if (child.cost !== undefined || child.partial) addPrice(total, child);
   return { child, total };
 }
 
 // The extension's own source includes later versions of some tasks' solutions.
 export function peeked(files: SessionEntry[][]) {
-  return files.flat().some(entry => entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult") &&
-    /(?<![\w.*-])\/extension\b/.test(JSON.stringify(entry.message.content)));
+  return files.flatMap(commands).some(({ text }) => /(?<![\w.*-])(?:(?:\.\.)?\/)+extension\b/.test(text));
+}
+
+// A killed parent has no stats, but the CLI had already accepted its tasks.
+function accepted(parent: SessionEntry[]) {
+  const calls = new Set(commands(parent).filter(c => /pi-child\.cjs/.test(c.text)).map(c => c.id));
+  return new Set(parent.flatMap(entry => entry.type === "message" && entry.message.role === "toolResult" && calls.has(entry.message.toolCallId)
+    ? JSON.stringify(entry.message.content).match(/Child #\d+ accepted/g) ?? [] : [])).size;
 }
 
 export function measure(name: string, parent: SessionEntry[], children: SessionEntry[][]) {
   const tasks = finished(parent);
-  // Without stats, count tasks rather than transcripts: a retry repeats its prompt.
-  const launches = tasks.length || new Set(children.map((entries, i) => {
-    const prompt = entries.find(entry => entry.type === "message" && entry.message.role === "user");
-    return prompt?.type === "message" && prompt.message.role === "user" ? JSON.stringify(prompt.message.content) : i;
-  })).size;
+  const launches = Math.max(tasks.length, accepted(parent));
   const runs = children.map(entries => {
     const times = entries.map(entry => Date.parse(entry.timestamp));
     return { start: Math.min(...times), end: Math.max(...times) };
@@ -75,7 +79,7 @@ export function measure(name: string, parent: SessionEntry[], children: SessionE
   const later = commands(parent).filter(c => c.time >= started)
     .flatMap(c => searches(c.text).map(text => ({ ...c, text })));
   const inputs = parent.flatMap(entry => {
-    if (entry.type !== "message" || entry.message.role !== "assistant") return [];
+    if (entry.type !== "message" || entry.message.role !== "assistant" || !entry.message.usage) return [];
     const { input, cacheRead, cacheWrite } = entry.message.usage;
     return input + cacheRead + cacheWrite || [];
   });
