@@ -792,6 +792,15 @@ test("custom and previously forced prompts retain their text and one usable CLI 
   }
 });
 
+// Pi redirects console output, but not direct fd writes or inherited stdout.
+const noisyWorker = `
+  import { writeSync } from "node:fs";
+  import { execFileSync } from "node:child_process";
+  writeSync(1, "startup diagnostic\\n");
+  execFileSync(process.execPath, ["-e", "process.stdout.write('helper diagnostic')"],
+    { stdio: ["ignore", "inherit", "ignore"] });
+`;
+
 const bookkeeping = `
   pi.on("agent_settled", () => {
     pi.sendMessage({ customType: "pinote-context", display: false, content: "private bookkeeping" }, { triggerTurn: false });
@@ -1059,6 +1068,18 @@ test("a no-pipes spawn failure releases the slot and the same parent can launch 
   assert.deepEqual(requests.map(r => r.model), ["worker"]);
 });
 
+for (const [tail, context] of [["native", ""], ["custom", bookkeeping]]) {
+  test(`raw stdout cannot replace or prefix a ${tail} print answer`, { timeout: 15000 }, async t => {
+    const { agent, work, ctx, config } = await directWorker(t);
+    await writeFile(join(agent, "extensions", "noise.ts"), `${noisyWorker}
+      export default function(pi) { ${context} }`);
+    const result = await runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
+      { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+    assert.equal(result.text, "worker answer");
+    assert.ok(result.sessionFile.endsWith(`_${result.sessionId}.jsonl`));
+  });
+}
+
 test("only oversized answers include a transcript path; Light and Standard keep separate limits", { timeout: 30000 }, async t => {
   let answer = "";
   const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
@@ -1087,15 +1108,17 @@ test("only oversized answers include a transcript path; Light and Standard keep 
   assert.ok((await run("light")).text.isWellFormed());
 });
 
-test("bookkeeping never revives an earlier answer or an unsuccessful final turn", { timeout: 30000 }, async t => {
+test("raw stdout and bookkeeping never revive an earlier answer or an unsuccessful final turn", { timeout: 30000 }, async t => {
   const { agent, work, requests, ctx, config } = await directWorker(t);
-  for (const scenario of ["empty", "removed", "tool", "error", "aborted", "length", "abort at settlement", "nonzero", "rejected"]) {
+  await writeFile(join(agent, "extensions", "noise.ts"), `${noisyWorker} export default function() {}`);
+  for (const scenario of ["native empty", "empty", "removed", "tool", "error", "aborted", "length",
+    "abort at settlement", "nonzero", "rejected"]) {
     await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) {
       const scenario = ${JSON.stringify(scenario)};
       let turn = 0;
       pi.on("message_end", ({ message }) => {
         if (message.role !== "assistant" || ++turn === 1) return;
-        if (scenario === "empty") return { message: { ...message, content: [] } };
+        if (scenario.endsWith("empty")) return { message: { ...message, content: [] } };
         if (scenario === "tool") return { message: { ...message, stopReason: "toolUse", content: [
           { type: "toolCall", id: "read", name: "read", arguments: { path: "missing" } },
         ] } };
@@ -1113,7 +1136,7 @@ test("bookkeeping never revives an earlier answer or an unsuccessful final turn"
         ] };
         if (scenario === "abort at settlement") ctx.abort();
       });
-      ${bookkeeping}
+      ${scenario === "native empty" ? "" : bookkeeping}
       if (scenario === "nonzero") pi.on("session_shutdown", () => { process.exitCode = 19; });
     }`);
     const before = requests.length;

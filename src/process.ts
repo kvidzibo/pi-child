@@ -5,12 +5,15 @@ import { onExit as onParentExit } from "signal-exit";
 
 const windows = process.platform === "win32";
 const drainMs = 1000;
+export const answerFd = 4;
 
 export async function spawnTask(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   // Keep the group addressable even if the direct child exits before its descendants.
-  // Keep context updates out of both the answer and the diagnostic stream.
+  // The guard's answer pipe is independent of both inherited stdout and
+  // the control IPC channel, which can disconnect before the turn finishes.
   const child = spawn(file, args, {
-    ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc"],
+    ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc", "pipe"],
+    env: { ...options.env, PI_CHILD_ANSWER_FD: String(answerFd) },
   });
   // Node can return without pipes and emit an error on the next tick.
   // once rejects on that error; only a successful spawn has usable stdio.
@@ -46,6 +49,7 @@ export function waitForTask(child: ChildProcessWithoutNullStreams, signal: Abort
       child.stdin.destroy();
       child.stdout.destroy();
       child.stderr.destroy();
+      child.stdio[answerFd]?.destroy();
       child.unref();
       if (signal.aborted) reject(signal.reason);
       else if (error) reject(error);

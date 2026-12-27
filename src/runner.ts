@@ -3,6 +3,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -11,7 +12,7 @@ import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls, RecordUsage } from "./manager.ts";
 import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "./usage.ts";
-import { spawnTask, waitForTask } from "./process.ts";
+import { answerFd, spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
 const lightOutputLimit = 2_000;
@@ -162,7 +163,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     });
     const live: ChildUsage = {};
     let rejectedBeforeStart = false;
-    let settledAnswer = "";
     attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
@@ -180,9 +180,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         return;
       }
       if (!message || typeof message !== "object" || !("type" in message)) return;
-      if (message.type === "pi-child-answer" && "text" in message && typeof message.text === "string") {
-        settledAnswer = message.text.slice(0, captureLimit);
-      } else if (message.type === "pi-child-activity" && "event" in message) {
+      if (message.type === "pi-child-activity" && "event" in message) {
         const event = message.event;
         if (!event || typeof event !== "object" || !("type" in event)) return;
         if (event.type === "tool" && "id" in event && typeof event.id === "string") controls.toolStarted();
@@ -196,8 +194,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         if (started && monitor.settings.retry && child.connected) {
           startupSafe = false;
           child.send("pi-child-started", error => {
-            // A no-tool answer may already be on stdout when the send fails.
-            // Release a waiting gate as blocked without discarding that answer.
+            // Release a waiting gate as blocked without losing a no-tool answer.
             if (error && child.connected) child.disconnect();
           });
         }
@@ -220,7 +217,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       }
     });
     let output = "", diagnostics = "";
-    child.stdout.setEncoding("utf8").on("data", data => {
+    child.stdout.resume(); // Includes unframed output from extensions and helpers.
+    const answer = child.stdio[answerFd] as Readable;
+    answer.setEncoding("utf8").on("data", data => {
       if (output.length < captureLimit) output = (output + data).slice(0, captureLimit);
     });
     child.stderr.setEncoding("utf8").on("data", data => {
@@ -260,8 +259,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       } else live.partial = true;
     }).catch(() => { live.partial = true; }));
     if ("error" in outcome) throw outcome.error;
-    // Prefer native print output. Never concatenate it with a guard report.
-    if (outcome.code === 0 && !output.trim()) output = settledAnswer;
     if (outcome.code !== 0 || !output.trim()) {
       const { code, termination } = outcome;
       // A worker can hit its gate deadline before our startup watchdog if
