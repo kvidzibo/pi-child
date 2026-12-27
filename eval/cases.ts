@@ -33,7 +33,7 @@ export const cases: Record<string, Case> = {
     prompt: "Edit only the README cost paragraph. Clarify that when a worker confirms it rejected a prompt before the first model request, the attempt still fails and adds $0 unless an extension recorded startup usage. Keep it concise.",
     grade(_answer, work) {
       const split = (text: string) => {
-        const start = text.indexOf("**Cost** ("), end = text.indexOf("The amount stays hidden until");
+        const start = text.indexOf("**Cost**"), end = text.indexOf("The amount stays hidden until");
         return { paragraph: text.slice(start, end), rest: text.slice(0, start) + text.slice(end) };
       };
       const before = execFileSync("git", ["show", this.fix + "^:README.md"], { cwd: import.meta.dirname, encoding: "utf8" });
