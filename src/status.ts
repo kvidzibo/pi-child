@@ -176,11 +176,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       let incomplete = missing > 0;
       for (const task of manager.allTasks) {
         totals[task.tier ?? "unknown"]++;
-        if (task.startedAt === undefined) continue;
-        if (task.finishedAt !== undefined) {
+        if (task.state === "completed" || task.state === "failed") {
           if (task.estimatedContextSaved === undefined) incomplete = true;
           else saved = (saved ?? 0) + task.estimatedContextSaved;
         }
+        if (task.startedAt === undefined) continue;
         totalMs = (totalMs ?? 0) + ((task.finishedAt ?? now) - task.startedAt);
         // Not-yet-reported turns have no spend. Finished legacy rows may lack a price.
         if (task.state === "running" && task.cost === undefined && !task.partial) continue;

@@ -67,7 +67,7 @@ interface Task<T> extends ChildUsage, ChildId {
 // Never show gross savings while the report is still waiting for a turn boundary.
 // The scan may finish on either side of delivery.
 function updateSavings(task: Task<unknown>) {
-  if (task.result || task.finishedAt === undefined || task.workTokens === undefined) return;
+  if (task.result || task.workTokens === undefined) return;
   task.estimatedContextSaved = task.workTokens - (task.parentTokens ?? 0);
 }
 
@@ -206,6 +206,7 @@ export class Manager<T = unknown> {
     this.abort(reason);
     const results = await this.collect(true);
     this.lifetime = new AbortController();
+    this.update(); // Cancelled tasks have no report to refresh their savings.
     return results.filter(result => !("error" in result && result.cancelled));
   }
 
@@ -326,6 +327,7 @@ export class Manager<T = unknown> {
       const { execution, deadline } = await new Promise<{ execution: AbortSignal; deadline: number }>((resolve, reject) => {
         const cancel = () => {
           this.pending.delete(start);
+          task.workTokens = 0;
           reject(signal.reason);
         };
         const start = () => {
@@ -344,6 +346,7 @@ export class Manager<T = unknown> {
       });
       if (execution.aborted) {
         task.cost = 0; // Cancelled after admission but before run() could start.
+        task.workTokens = 0;
         throw execution.reason;
       }
       if (stalls.enabled) {

@@ -69,6 +69,22 @@ test("savings use signed totals across requests, the parent window and only fini
   }
 });
 
+test("cancellation before execution counts only the parent overhead, including queued tasks", async t => {
+  const { manager, bar, status } = setup(t);
+  bar.setBar([{ id: "saved", format: "short" }]);
+  for (let i = 1; i <= 3; i++) {
+    const id = manager.submit("stop", undefined, async () => assert.fail("must not start"));
+    manager.accountParent(id, i * 10);
+  }
+  await manager.cancel("disabled");
+  assert.equal(status(), "≈60 extra");
+  const snapshot = await manager.snapshot();
+  assert.equal(snapshot.tasks[2].elapsed, null);
+  manager.restore(snapshot);
+  bar.paint();
+  assert.equal(status(), "≈60 extra");
+});
+
 test("live costs replace estimates and accumulate across requests, failures and branch restores", async t => {
   const { manager, bar, status } = setup(t);
   const finish = Promise.withResolvers<void>();
@@ -143,14 +159,15 @@ test("cancellation before run starts leaves the known branch total complete afte
   const abort = new AbortController();
   manager.submit("paid", undefined, async (_, record) => record(Promise.resolve({ cost: 1.284 })));
   await manager.collect(true);
-  manager.submit("cancelled", abort.signal, async () => assert.fail("cancelled before run"));
+  const id = manager.submit("cancelled", abort.signal, async () => assert.fail("cancelled before run"));
+  manager.accountParent(id, 40);
   abort.abort();
   await manager.collect(true);
   const saved = await manager.snapshot();
   assert.equal(saved.tasks[1].cost, 0);
   manager.restore(saved);
   bar.paint();
-  assert.match(status()!, /∴ 2\s+≈\$1\.284\s+#2/);
+  assert.match(status()!, /∴ 2\s+≈\$1\.284\s+≈40 extra ⚠\s+#2/);
 });
 
 test("a rejected preset stays failed without making the footer partial; unknown timeouts still do", async t => {

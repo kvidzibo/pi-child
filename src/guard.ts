@@ -230,7 +230,8 @@ export default function guard(pi: ExtensionAPI) {
         try {
           countUsage(ctx);
           const price = counter.price.cost === undefined && !counter.price.partial ? { cost: 0 } : counter.price;
-          process.send?.({ type: "pi-child-rejected", tokens: counter.tokens, ...price }, () => {});
+          process.send?.({ type: "pi-child-rejected", tokens: counter.tokens,
+            workTokens: counter.workTokens ?? 0, ...price }, () => {});
         } catch {
           // Pi continues on input handler exceptions. Never let reporting unblock the prompt.
         }

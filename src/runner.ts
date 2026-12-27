@@ -69,7 +69,7 @@ export async function sessionUsage(path: string, signal?: AbortSignal): Promise<
 
 function combined(attempts: ChildUsage[]): ChildUsage {
   // Preflight failure or cancellation before spawn cannot incur model spend.
-  if (!attempts.length) return { cost: 0 };
+  if (!attempts.length) return { cost: 0, workTokens: 0 };
   const price: Price = {};
   let tokens = 0;
   let workTokens: number | undefined;
@@ -204,6 +204,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       } else if (message.type === "pi-child-context" || message.type === "pi-child-rejected") {
         if ("cost" in message && validCost(message.cost)) live.cost = Math.max(live.cost ?? 0, message.cost);
         if ("partial" in message && message.partial === true) live.partial = true;
+        if ("workTokens" in message && typeof message.workTokens === "number" &&
+            Number.isSafeInteger(message.workTokens) && message.workTokens >= 0) live.workTokens = message.workTokens;
         if (message.type === "pi-child-rejected") {
           rejectedBeforeStart = true;
           monitor?.stop(); // Don't replay a rejected prompt during slow worker shutdown.
@@ -211,8 +213,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
               message.tokens > 0) live.tokens = message.tokens;
           return;
         }
-        if ("workTokens" in message && typeof message.workTokens === "number" &&
-            Number.isSafeInteger(message.workTokens) && message.workTokens >= 0) live.workTokens = message.workTokens;
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });

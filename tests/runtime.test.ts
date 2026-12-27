@@ -575,6 +575,7 @@ test("automatic parent activation across sessions, background delegation, worker
     "keep the cancelled worker's completed turn without charging the queued child");
   assert.equal(cancelled.tasks[1].context?.contextWindow, 64000, "retain the last reading from the interrupted worker");
   assert.equal(cancelled.tasks[2].context, undefined, "a queued child has no context snapshot");
+  assert.ok(cancelled.tasks[2].estimatedContextSaved! < 0, "the queued launch still used parent context");
   assert.equal(cancelled.delivered.length, 1);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
@@ -620,6 +621,7 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal(blocked.launches.length, 2, mode);
     assert.equal(workerRequests(), after, mode);
     assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
+    assert.ok(blocked.tasks.every(task => task.estimatedContextSaved! < 0), mode);
     assert.deepEqual(blocked.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]], mode);
   }
   await writeFile(marker, JSON.stringify(["priced"]));
@@ -635,6 +637,7 @@ test("automatic parent activation across sessions, background delegation, worker
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
+  assert.ok(failed.tasks.every(task => task.estimatedContextSaved! < 0), "preflight failure includes parent overhead");
   assert.deepEqual(failed.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]],
     "a rejected launch plan never starts a worker and has known zero cost");
   const failures = failed.delivered.join("\n");
@@ -1235,7 +1238,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   }
   wrapUp.abort();
   await assert.rejects(run(true), /must keep the provider extension/);
-  assert.deepEqual(await finalUsage, { tokens: undefined, cost: 0 });
+  assert.deepEqual(await finalUsage, { tokens: undefined, cost: 0, workTokens: 0 });
   assert.equal(requests.length, 0);
   assert.equal((await run()).text, "worker answer");
   assert.equal(requests.length, 1);

@@ -237,6 +237,7 @@ child’s prompt, private reasoning, repeated inputs and final answer. Shell
 quoting, batching and separate wait commands aren’t tracked exactly. If the
 overhead outweighs the work, `≈400 extra` counts **against** the total. This
 is an estimate of doing the same work inline, not a reduction in billed tokens.
+Even a rejected launch or a cancellation in the queue uses parent context.
 
 The bar skips **Warnings** when deciding which row stays visible while idle.
 If **Indicator** comes first, individual running slots appear together there.
