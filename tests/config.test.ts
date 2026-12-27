@@ -67,7 +67,7 @@ test("stall settings default missing and invalid groups without undoing opt-outs
   assert.deepEqual(defaultStalls, {
     enabled: true, notifyParent: true, retry: true, startupWarn: 30, startupTimeout: 60,
     modelWarn: 60, modelRetry: 120, retryNotify: 60,
-    commandTimeout: 60, toolWarn: 60, toolNotify: 180, toolEscalate: 600,
+    commandTimeout: 60, toolWarn: 60, toolNotify: 180, toolEscalate: 300,
     runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
   });
   for (const invalid of [undefined, null, [], false, { enabled: 0 }, { retry: "false" },

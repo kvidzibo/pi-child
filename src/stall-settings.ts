@@ -23,7 +23,7 @@ export const defaultStalls: StallSettings = {
   startupWarn: 30, startupTimeout: 60,
   modelWarn: 60, modelRetry: 120, retryNotify: 60,
   commandTimeout: 60,
-  toolWarn: 60, toolNotify: 180, toolEscalate: 600,
+  toolWarn: 60, toolNotify: 180, toolEscalate: 300,
   runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
 };
 
