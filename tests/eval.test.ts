@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cases, logAnswer } from "../eval/cases.ts";
-import { measure, peeked, searches, summarize, type Row } from "../eval/measure.ts";
+import { intact, measure, peeked, searches, summarize, type Row } from "../eval/measure.ts";
 
 const at = (second: number) => new Date(second * 1000).toISOString();
 const bash = (second: number, command: string, input: number) => ({
@@ -15,6 +15,7 @@ const stats = (tasks: object[]) => ({ type: "custom", customType: "pi-child-stat
 test("eval counts searches, not filters or delegated text", () => {
   assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run 'Look; rg foo'; rg -n bar src | head"), ["rg -n bar src "]);
   assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run --cwd '/a b' --standard -- '- Check; rg foo src'"), []);
+  assert.deepEqual(searches(`node '/tmp/x/pi-child.cjs' run 'Check the caller'"'"'s code; rg foo src'`), []);
   assert.deepEqual(searches("rg 'foo|spawnTask' src | head"), ["rg 'foo|spawnTask' src "]);
   assert.deepEqual(searches("npm test | grep fail"), []);
 });
@@ -45,6 +46,17 @@ test("eval reads every stats entry and compares parent searches with its childre
   assert.equal(peeked([[bash(1, "cat ../extension/index.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "cd .. && cat extension/src/cli.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "ls src/extension /work/extension", 1)]]), false);
+});
+
+test("eval rejects cut-off transcripts and sessions without guidance", () => {
+  const system = { type: "message", id: "s", parentId: null, timestamp: at(0), message: { role: "system", content: "node '/tmp/x/pi-child.cjs' run TASK" } } as unknown as SessionEntry;
+  const end = bash(5, "ls", 1) as SessionEntry & { type: "message" };
+  Object.assign(end.message, { content: [], stopReason: "stop" });
+  assert.equal(intact([system, end], []), true);
+  assert.equal(intact([end], []), false);
+  assert.equal(intact([system, bash(5, "ls", 1)], []), false);
+  assert.equal(intact([system, end], [[end]]), false);
+  assert.equal(intact([system, end, stats([{}])], [[end]]), true);
 });
 
 test("eval grades the log answer exactly", () => {

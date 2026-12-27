@@ -9,7 +9,7 @@ import lockfile from "proper-lockfile";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { addPrice, type Price } from "../src/usage.ts";
 import { cases, logAnswer, type Case } from "./cases.ts";
-import { measure, peeked, summarize, type Row } from "./measure.ts";
+import { intact, measure, peeked, summarize, type Row } from "./measure.ts";
 
 const models: Record<string, { model: string; thinking: string }> = {
   astra: { model: "openai-codex/gpt-6.3-astra", thinking: "medium" },
@@ -158,14 +158,19 @@ function transcripts(root: string) {
       const content = realpathSync(dirname(file)) === dirname(file) ? readRegular(file) : undefined;
       if (!content) throw new Error("Not a regular file.");
       for (const line of content.data.toString().trim().split("\n")) {
-        // A killed session can end with half a line.
-        const entry = JSON.parse(line);
-        if (typeof entry.type !== "string" || typeof entry.timestamp !== "string" || (entry.type === "message" && !entry.message?.role) ||
-          (entry.customType === "pi-child-stats" && !Array.isArray(entry.data?.tasks))) throw new Error("Invalid entry.");
-        entries.push(entry);
+        try {
+          const entry = JSON.parse(line);
+          // Reject shapes that cannot be measured.
+          measure("log", [entry], [[entry]]);
+          peeked([[entry]]);
+          if (typeof entry.type !== "string" || typeof entry.timestamp !== "string") throw new Error("Invalid entry.");
+          entries.push(entry);
+        } catch {
+          // Keep the rest: its cost still counts.
+          torn = true;
+        }
       }
     } catch {
-      // Keep what was read: its cost still counts.
       torn = true;
     }
     return entries;
@@ -179,7 +184,7 @@ function inspect(root: string, name: string) {
   try {
     const { parent, children, torn } = transcripts(root);
     const measured = measure(name, parent, children);
-    const damaged = torn || !parent.some(entry => entry.type === "message" && entry.message.role === "assistant");
+    const damaged = torn || !intact(parent, children);
     return { ...measured, partialCost: measured.partialCost || damaged, peeked: peeked([parent, ...children]), damaged };
   } catch (error) {
     console.warn("Unreadable transcript in", root, (error as Error).message);
@@ -304,13 +309,15 @@ function score(out: string) {
   const rows = runs(out).map(({ root, run }): Row => {
     const { status, initial, ...rest } = run;
     const { peeked, ...measured } = inspect(root, run.case);
+    // A failed session is incorrect, not a gap in the data.
+    if (status !== 0) measured.damaged = false;
     return { ...rest, ...measured, correct: status === 0 && !peeked && !measured.damaged &&
         correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
   });
   save(join(out, "scores.json"), rows);
   console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
     ({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost: +cost.toFixed(3), contextGrowth, seconds: Math.round(seconds) })));
-  for (const row of rows.filter(row => row.damaged)) console.log("Damaged transcript:", row.model, row.case, row.rep, row.variant);
+  for (const row of rows.filter(row => row.damaged)) console.log("Damaged transcript or no delegation guidance:", row.model, row.case, row.rep, row.variant);
   if (rows.some(row => row.partialCost)) console.log("Some requests have no recorded cost, so totals are lower bounds.");
   const lost = spent(attempts(out).filter(root => !existsSync(join(root, "run.json"))));
   if (lost.cost || lost.partial) console.log(`Interrupted sessions cost ${lost.partial ? "at least " : ""}another $${lost.cost.toFixed(2)}, not shown in the tables.`);

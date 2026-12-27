@@ -10,7 +10,7 @@ export interface Row {
   cost: number; partialCost: boolean; damaged: boolean; childCost: number; contextGrowth: number;
 }
 
-const task = /pi-child\.cjs['"]?\s+run\s+(?:(?:--standard|--cwd\s+(?:'[^']*'|"[^"]*"|\S+)|--)\s+)*(?:'(?:[^']|'\\'')*'|"(?:\\.|[^"\\])*")/g;
+const task = /pi-child\.cjs['"]?\s+run\s+(?:(?:--standard|--cwd\s+(?:'[^']*'|"[^"]*"|\S+)|--)\s+)*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.)+/g;
 const search = /(?:^|\n|;|&&|\|\|)\s*(?:git grep|rg|grep|find)\b(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\n;&|'"\\])*/g;
 
 // Search commands only, not output filtered through grep or words in a task.
@@ -60,6 +60,14 @@ export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
 export function peeked(files: SessionEntry[][]) {
   return files.flatMap(commands).some(({ text }) =>
     /(?<![\w.*-])(?:(?:\.\.)?\/)+extension\b|(?<![\w./-])extension\/(?:src|bin|index)\b/.test(text));
+}
+
+// Whether a finished parent's transcript is whole, with the guidance under test.
+export function intact(parent: SessionEntry[], children: SessionEntry[][]) {
+  const messages = parent.flatMap(entry => entry.type === "message" ? [entry.message] : []);
+  const last = messages.findLast(message => message.role === "assistant");
+  return last?.role === "assistant" && last.stopReason === "stop" && (!children.length || finished(parent).length > 0) &&
+    messages.some(message => message.role === "system" && /pi-child\.cjs' run/.test(JSON.stringify(message)));
 }
 
 // A killed parent has no stats, but the CLI had already accepted its tasks.
