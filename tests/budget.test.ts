@@ -267,15 +267,16 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
   assert.deepEqual(deliveries, [["start", 1], ["original", 1]]);
 
   async function checkBudget(name: string, prepare: () => Promise<void>, expected: [string, number][],
-    afterSettlement?: () => Promise<void>) {
+    afterSettlement?: () => Promise<void>, probe: "user" | "assistant" = "user") {
     await t.test(name, async t => {
       const before = session.sessionManager.getBranch().length;
       const accepted: string[] = [];
+      const denied: string[] = [];
       const ids: number[] = [];
       const previous = resets.mock.calls.at(-1)?.this;
-      // Try to spend the one launch on every delivery, including automated X.
+      // Probe after delivery when testing what the responding assistant can spend.
       t.after(session.subscribe(event => {
-        if (event.type !== "message_start" || event.message.role !== "user") return;
+        if (event.type !== "message_start" || event.message.role !== probe) return;
         const manager = (resets.mock.calls[0]?.this ?? previous) as Manager<unknown>;
         const text = deliveries.at(-1)![0];
         try {
@@ -283,10 +284,12 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
           accepted.push(text);
         } catch (error) {
           assert.match((error as Error).message, /launch limit reached/);
+          denied.push(text);
         }
       }));
       await run(prepare, expected[0][0]);
       await afterSettlement?.();
+      if (probe === "assistant") assert.ok(denied.includes("X"), "the assistant responding to X must hit the launch limit");
       assert.deepEqual(accepted, expected.filter(([, count], i) => count > (expected[i - 1]?.[1] ?? 0)).map(([text]) => text));
       assert.deepEqual(deliveries, expected);
       const results = session.sessionManager.getBranch().slice(before).flatMap(entry =>
@@ -577,23 +580,24 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
     [["start", 1], ["D", 1], ["X", 1]]);
   releaseAfterD();
 
-  for (const boundary of ["settlement", "empty abort", "overtaking user"]) {
+  for (const boundary of ["settlement", "settlement and reload", "empty abort", "overtaking user"]) {
     delayed = Promise.withResolvers<void>();
     rewriting = Promise.withResolvers<void>();
     let held: Promise<unknown>;
     await run(async () => {
-      held = session.followUp("delayed alias", undefined, { source: "extension" });
+      held = retained("delayed alias", undefined, { source: "extension" });
       await rewriting.promise;
       if (boundary === "overtaking user") assert.equal(await session.followUp("D"), "queued");
       abortNext = boundary === "empty abort";
     });
     assert.equal(session.pendingMessageCount, 0);
     if (boundary === "overtaking user") sharesBudget("D");
+    if (boundary === "settlement and reload") await session.reload();
     await checkBudget(`a hook still rewriting after ${boundary} can queue in the next run`, async () => {
       assert.equal(await session.followUp("X"), "handled");
       delayed.resolve();
       assert.equal(await held, "queued");
-    }, [["start", 1], ["X", 1]]);
+    }, [["start", 1], ["X", 1]], undefined, "assistant");
   }
 
   delayed = Promise.withResolvers<void>();
@@ -1044,6 +1048,8 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       await rewriting.promise;
       t.mock.restoreAll();
       await session.reload();
+      resets.mock.resetCalls();
+      await session.prompt("X"); // Handled, not a credit for the delayed extension prompt.
       const seen: unknown[] = [];
       t.after(automation.on("before_agent_start", event => {
         if (event.messageType === "user") seen.push(event.images);
@@ -1052,6 +1058,7 @@ test("only genuine, identifiable Pi inputs refresh the launch budget", { timeout
       await held;
       assert.equal(seen.length, 1);
       assert.equal(seen[0], images);
+      assert.equal(resets.mock.callCount(), 0);
     });
   }
   await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });

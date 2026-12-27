@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { initTheme, ModelSelectorComponent, type ExtensionAPI, type ExtensionCommandContext,
-  type ExtensionContext } from "@earendil-works/pi-coding-agent";
+  type ExtensionContext, type SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
 import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
@@ -392,9 +392,9 @@ test("stalled Pi Context discovery allows shutdown, reopening, repair and unrela
     },
   } } as unknown as ExtensionCommandContext;
   let open!: () => Promise<void>;
-  let shutdown!: () => Promise<void>;
+  let shutdown!: (event: SessionShutdownEvent) => Promise<void>;
   registerParent({
-    on(name: string, handler: () => Promise<void>) {
+    on(name: string, handler: typeof shutdown) {
       if (name === "session_shutdown") shutdown = handler;
     },
     registerCommand(_name: string, command: { handler: Function }) {
@@ -408,7 +408,7 @@ test("stalled Pi Context discovery allows shutdown, reopening, repair and unrela
   } as unknown as ExtensionAPI);
   const pending = open();
   await requested.promise;
-  await shutdown();
+  await shutdown({ type: "session_shutdown", reason: "quit" });
   await Promise.race([pending, new Promise<void>((_, reject) => {
     setImmediate(() => reject(new Error("Shutdown must not wait for the discovery deadline.")));
   })]);

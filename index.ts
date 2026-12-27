@@ -10,7 +10,7 @@ import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
 import { renderReport } from "./src/report.ts";
 import { textTokens } from "./src/usage.ts";
-import { activeTools, observeSubmissions } from "./src/submissions.ts";
+import { activeTools, InputState, observeSubmissions, type QueuedInput } from "./src/submissions.ts";
 
 function shell(tools: readonly string[]) {
   return tools.find(name => name === "bash" || name === "powershell");
@@ -41,21 +41,12 @@ export default function piChild(pi: ExtensionAPI) {
   let unsubscribe: (() => void) | undefined;
   let status: ReturnType<typeof footer> | undefined;
   let initialTurn: "preparing" | "prompt" | "steering" | undefined;
-  type QueuedInput = {
-    text: string;
-    user: boolean;
-    lane: "steer" | "followUp" | "unknown";
-    head?: "alone" | "confirmed";
-    carried?: boolean;
-  };
   let submissions: ReturnType<typeof observeSubmissions>;
-  const inFlight = new Set<QueuedInput>();
-  const idleInputs: QueuedInput[] = [];
-  const queuedInputs: QueuedInput[] = [];
-  let uncertain: { remaining: number; members: WeakSet<QueuedInput> } | undefined;
+  let inputs = new InputState();
   let queuedAtAbort = false;
 
   function track(input: QueuedInput) {
+    const { uncertain, queuedInputs } = inputs;
     if (!uncertain) queuedInputs.push(input);
     else {
       uncertain.members.add(input);
@@ -64,21 +55,12 @@ export default function piChild(pi: ExtensionAPI) {
   }
 
   function forget(input: QueuedInput) {
-    const inputs = idleInputs.includes(input) ? idleInputs : queuedInputs;
-    const index = inputs.indexOf(input);
-    if (index >= 0) inputs.splice(index, 1);
+    const { idleInputs, queuedInputs, uncertain } = inputs;
+    const list = idleInputs.includes(input) ? idleInputs : queuedInputs;
+    const index = list.indexOf(input);
+    if (index >= 0) list.splice(index, 1);
     // Only retire a share of the group that actually counted this input.
-    else if (uncertain?.members.delete(input) && --uncertain.remaining === 0) uncertain = undefined;
-  }
-
-  function clearInputTracking(keepQueue = false) {
-    idleInputs.length = 0;
-    initialTurn = undefined;
-    queuedAtAbort = false;
-    if (!keepQueue) {
-      queuedInputs.length = 0;
-      uncertain = undefined;
-    }
+    else if (uncertain?.members.delete(input) && --uncertain.remaining === 0) inputs.uncertain = undefined;
   }
 
   let cli: Awaited<ReturnType<typeof openCli>> | undefined;
@@ -145,18 +127,16 @@ export default function piChild(pi: ExtensionAPI) {
     });
   });
 
-  async function stop() {
+  async function stop(reload = false) {
     turn = undefined;
     cli?.close();
     cli = undefined;
     unsubscribe?.();
     unsubscribe = undefined;
-    submissions?.stop();
+    submissions?.stop(reload);
     submissions = undefined;
     const stopped = manager?.cancel("Pi Child disabled.");
     manager = undefined;
-    inFlight.clear();
-    clearInputTracking();
     status?.clear();
     status = undefined;
     await stopped;
@@ -218,6 +198,7 @@ export default function piChild(pi: ExtensionAPI) {
     manager = new Manager<Answer>(settings, () => status?.paint());
     restoreStats(ctx);
     if (session) submissions = observeSubmissions(session, () => { void stop(); });
+    if (submissions) inputs = submissions.inputs;
     unsubscribe = pi.on("turn_end", async (event, ctx) => {
       turn = undefined;
       // The agent queue can still contain an input whose text Pi removed
@@ -267,12 +248,13 @@ export default function piChild(pi: ExtensionAPI) {
   });
 
   let editing: AbortController | undefined;
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", ({ reason }) => {
     editing?.abort();
-    return stop();
+    return stop(reason === "reload");
   });
   pi.on("input", (event, ctx) => {
     if (!manager) return;
+    const { idleInputs, queuedInputs, inFlight } = inputs;
     const input: QueuedInput = {
       text: event.text, user: event.source !== "extension", lane: event.streamingBehavior ?? "unknown",
     };
@@ -284,7 +266,7 @@ export default function piChild(pi: ExtensionAPI) {
           if (inFlight.delete(input) && !queued && (input.carried || idleInputs.includes(input))) forget(input);
         };
         submission.queued = () => {
-          if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
+          if (!queuedInputs.includes(input) && !inputs.uncertain?.members.has(input)) track(input);
         };
       }
     }
@@ -296,8 +278,10 @@ export default function piChild(pi: ExtensionAPI) {
     }
     const pending = ctx.hasPendingMessages();
     // An earlier run may have left an unknown number of messages queued.
-    if (pending && !queuedInputs.length && !uncertain) uncertain = { remaining: Infinity, members: new WeakSet() };
-    if (uncertain) return track(input);
+    if (pending && !queuedInputs.length && !inputs.uncertain) {
+      inputs.uncertain = { remaining: Infinity, members: new WeakSet() };
+    }
+    if (inputs.uncertain) return track(input);
     const first = queuedInputs[0];
     if (!pending && first?.head === "confirmed" && initialTurn === "preparing") {
       // Only before agent_start can we rule out a delivery already in
@@ -312,6 +296,7 @@ export default function piChild(pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event, ctx) => {
     // Only an accepted user run consumes an idle input. A custom trigger
     // consumes none. If sources overlap, any automation may still queue.
+    const { idleInputs, queuedInputs } = inputs;
     initialTurn = event.messageType === "user" ? "preparing" : undefined;
     if (initialTurn && idleInputs.length) {
       const possibleAutomation = submissions ? submissions.automatedStart() : queuedInputs.some(item => !item.user);
@@ -374,8 +359,9 @@ export default function piChild(pi: ExtensionAPI) {
       initialTurn = "steering";
       return;
     }
+    const { queuedInputs, uncertain } = inputs;
     if (uncertain) {
-      if (--uncertain.remaining === 0) uncertain = undefined;
+      if (--uncertain.remaining === 0) inputs.uncertain = undefined;
       return;
     }
     const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane !== "followUp") : queuedInputs;
@@ -393,7 +379,7 @@ export default function piChild(pi: ExtensionAPI) {
         // Never guess which source to retire. Each submission can deliver
         // at most once. Handled or withdrawn inputs can leave us uncertain
         // until settlement, even if the queue temporarily looks empty.
-        uncertain = { remaining: queuedInputs.length - 1, members: new WeakSet(queuedInputs) };
+        inputs.uncertain = { remaining: queuedInputs.length - 1, members: new WeakSet(queuedInputs) };
         queuedInputs.length = 0;
         return;
       }
@@ -417,13 +403,20 @@ export default function piChild(pi: ExtensionAPI) {
     // An empty queue says nothing about submissions still inside a hook,
     // even if other deliveries already consumed their ambiguous group.
     const pending = queuedAtAbort || ctx.hasPendingMessages();
-    const unresolved = !submissions && !pending ? queuedInputs.filter(item => !item.user && item.head !== "confirmed") : [];
-    clearInputTracking(pending);
-    queuedInputs.push(...unresolved);
+    const { queuedInputs, inFlight } = inputs;
+    inputs.idleInputs.length = 0;
+    initialTurn = undefined;
+    queuedAtAbort = false;
+    if (!pending) {
+      const unresolved = submissions ? [] : queuedInputs.filter(item => !item.user && item.head !== "confirmed");
+      queuedInputs.length = 0;
+      queuedInputs.push(...unresolved);
+      inputs.uncertain = undefined;
+    }
     for (const input of inFlight) {
       input.carried = true;
       // An overlapping idle submission may not yet belong to a surviving queue.
-      if (!queuedInputs.includes(input) && !uncertain?.members.has(input)) track(input);
+      if (!queuedInputs.includes(input) && !inputs.uncertain?.members.has(input)) track(input);
     }
     // Abort/error skips the last successful boundary. Preserve finished
     // siblings in history without restarting the aborted run.

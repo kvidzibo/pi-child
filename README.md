@@ -136,8 +136,9 @@ before sending the task. Configure the same route in both directories.
 These checks cover the routes Pi reports, not routing inside custom providers
 or virtual models.
 
-If an extension appends context after a completed answer, Pi Child delivers
-the final report once without asking the worker to repeat the task.
+Pi Child reports only the worker’s final, completed answer, not raw output
+from extensions or helper processes. If an extension appends context after
+the answer, Pi Child delivers it once without repeating the task.
 
 Each launch starts a new session. Pi saves child transcripts separately from
 the normal `/resume` list, even if the parent uses `--no-session`. The default path is
@@ -339,7 +340,8 @@ the entire ambiguous group shares the previous budget. This can include genuine
 steers or follow-ups. New inputs can reset the budget again once all outstanding
 submissions have been delivered. A handled or withdrawn input can leave the
 group ambiguous until the run settles. Messages still queued after an abort,
-or still being processed by an extension, can carry over to the next run.
+or still being processed by an extension, can carry over to the next run,
+even across a reload.
 A delayed automated prompt also shares the current budget if it starts while
 Pi is idle.
 

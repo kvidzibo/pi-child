@@ -1,4 +1,5 @@
 import { hash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -82,10 +83,8 @@ export default function guard(pi: ExtensionAPI) {
     removeGuard?.();
     removeGuard = undefined;
     process.off("message", control);
-    if (reason !== "quit" || !settled || !answerId || !process.connected ||
-        ctx.sessionManager.getLeafId() === answerId) return;
-    const { entries, messages } = ctx.sessionManager.buildSessionProjection();
-    if (messages.at(-1)?.role !== "custom") return;
+    if (reason !== "quit" || !settled || !answerId) return;
+    const { entries } = ctx.sessionManager.buildSessionProjection();
     // Never search for an earlier answer if this turn was removed or superseded.
     const last = entries.findLast(entry => entry.messages.some(m => m.role !== "custom"));
     const message = last?.messages[0];
@@ -98,7 +97,12 @@ export default function guard(pi: ExtensionAPI) {
       if (text.length >= limit) break;
     }
     if (!text.trim()) return;
-    await new Promise<void>(resolve => process.send!({ type: "pi-child-answer", text }, () => resolve()));
+    const fd = process.env.PI_CHILD_ANSWER_FD;
+    if (fd) writeFileSync(Number(fd), text);
+    else if (process.connected) {
+      // A parent loaded before an extension update still expects IPC.
+      await new Promise<void>(resolve => process.send!({ type: "pi-child-answer", text }, () => resolve()));
+    }
   });
 
   const deadline = Number(process.env.PI_CHILD_DEADLINE_MS);

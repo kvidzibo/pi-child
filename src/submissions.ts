@@ -20,7 +20,7 @@ export function activeTools(pi: ExtensionAPI, ctx: ExtensionContext) {
   }
 }
 
-export interface Submission {
+interface Submission {
   finished?: (queued: boolean) => void;
   queued?: () => void;
 }
@@ -28,9 +28,31 @@ export interface Submission {
 type Images = Parameters<AgentSession["followUp"]>[1];
 type Options = Parameters<AgentSession["prompt"]>[1];
 
+export interface QueuedInput {
+  text: string;
+  user: boolean;
+  lane: "steer" | "followUp" | "unknown";
+  head?: "alone" | "confirmed";
+  carried?: boolean;
+}
+
+export class InputState {
+  readonly inFlight = new Set<QueuedInput>();
+  readonly idleInputs: QueuedInput[] = [];
+  readonly queuedInputs: QueuedInput[] = [];
+  uncertain?: { remaining: number; members: WeakSet<QueuedInput> };
+  readonly prepared = new WeakMap<NonNullable<Images>, { images: Images; submission: Submission }>();
+  observing = false;
+}
+
+// Reload replaces the extension (and possibly this module), not the live
+// AgentSession or its pending SDK calls. Hand off data, never runner hooks.
+const handoff = Symbol.for("@kvidzibo/pi-child/submissions-v1");
+
 // Pi's public input event omits the requested lane while idle. These are
 // the Pi 1.10/1.11 boundaries used even by methods bound before startup.
 interface Preflight {
+  [handoff]?: InputState;
   _preparePrompt(text: string, options: Options): Promise<{ images: Images } | undefined>;
   _queuePrompt(text: string, images: Images, options: Options): Promise<void>;
   _startRun(trigger: { messageType: string; images?: Images }, onStarted?: () => void): Promise<void>;
@@ -44,14 +66,16 @@ export function observeSubmissions(session: AgentSession, onDispose: () => void)
   const current = new AsyncLocalStorage<Submission>();
   const runner = session.extensionRunner;
   const { invalidate } = runner;
-  let stopped = false;
+  const inputs = host[handoff] ?? new InputState();
+  delete host[handoff];
+  inputs.observing = true;
   let automatedStart = false;
 
   // Pi passes the prepared images reference to exactly one dispatch path
   // after auth. Use a private copy as an identity token, restoring the exact
   // original before any queue, hook or run sees it. Rejected preflights
   // reach neither path and cannot leave a pending start behind.
-  const prepared = new WeakMap<NonNullable<Images>, { images: Images; submission: Submission }>();
+  const { prepared } = inputs;
   const observePrompt: Preflight["_preparePrompt"] = (text, options) => {
     const send = () => prepare.call(host, text, options);
     if (options?.source !== "extension") return current.exit(send);
@@ -59,13 +83,13 @@ export function observeSubmissions(session: AgentSession, onDispose: () => void)
     const result = current.run(submission, send);
     // Return Pi's original promise: an extra await can reorder submissions.
     void result.then(prompt => {
-      if (prompt && !stopped) {
+      if (prompt) {
         const { images } = prompt;
         const token = images?.slice() ?? [];
         prepared.set(token, { images, submission });
-        // Reload can replace the dispatch methods during the auth await.
-        // In that case Pi must read the original reference directly.
-        Object.defineProperty(prompt, "images", { get: () => stopped ? images : token, configurable: true });
+        // Only expose the token when a dispatch observer can unwrap it,
+        // including a replacement installed during the auth await.
+        Object.defineProperty(prompt, "images", { get: () => inputs.observing ? token : images, configurable: true });
       }
       submission.finished?.(false);
     }, () => submission.finished?.(false));
@@ -90,8 +114,9 @@ export function observeSubmissions(session: AgentSession, onDispose: () => void)
     void result.then(value => submission.finished?.(value === "queued"), () => submission.finished?.(false));
     return result;
   };
-  function stop() {
-    stopped = true;
+  function stop(reload = false) {
+    inputs.observing = false;
+    if (reload) host[handoff] = inputs;
     if (host._preparePrompt === observePrompt) host._preparePrompt = prepare;
     if (host._queuePrompt === observeEnqueue) host._queuePrompt = enqueue;
     if (host._startRun === observeStart) host._startRun = start;
@@ -111,5 +136,5 @@ export function observeSubmissions(session: AgentSession, onDispose: () => void)
   host._startRun = observeStart;
   host._queueUserInput = observeQueue;
   runner.invalidate = onInvalidate;
-  return { current: () => current.getStore(), automatedStart: () => automatedStart, stop };
+  return { inputs, current: () => current.getStore(), automatedStart: () => automatedStart, stop };
 }
