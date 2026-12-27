@@ -752,6 +752,28 @@ test("scope switches persist only the preference and keep saved edits separate f
   assert.deepEqual(session.overrides, { view: custom });
 });
 
+test("explicit session values survive later saved changes even when the original values matched", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const initial = { settingsScope: "session", concurrency: 3, agentInterface: "cli" };
+  await writeFile(file, JSON.stringify(initial));
+  const session = new SessionSettings();
+  const choices = ["Agent interface", "CLI", "Max concurrent"];
+  const ctx = { ui: {
+    select(_title: string, rows: string[]) {
+      const choice = choices.shift();
+      return choice && rows.find(row => row.startsWith(choice));
+    },
+    async input() {
+      await writeFile(file, JSON.stringify({ ...initial, concurrency: 8, agentInterface: "tools" }));
+      return "3";
+    },
+  } } as unknown as ExtensionCommandContext;
+  await menu(noContext, ctx, () => {}, () => [], undefined, undefined, undefined, session);
+  assert.partialDeepStrictEqual(await loadSettings(session), { concurrency: 3, agentInterface: "cli" });
+  assert.partialDeepStrictEqual(await loadSettings(), { concurrency: 8, agentInterface: "tools" });
+});
+
 test("session-only resets can mask saved profiles and stall settings without writing them", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));

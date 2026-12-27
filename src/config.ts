@@ -102,16 +102,6 @@ export class SessionSettings {
   effective(saved: Settings): Settings {
     return { ...saved, ...this.overrides };
   }
-
-  update(saved: Settings, patch: Partial<Settings>) {
-    // Model and thinking, like a Light profile, are edited as a unit.
-    const fields = Object.keys(patch) as (keyof Settings)[];
-    if (this.sessionOnly && fields.some(key => !isDeepStrictEqual(saved[key], patch[key]))) {
-      Object.assign(this.overrides, patch);
-    } else {
-      for (const key of fields) delete this.overrides[key];
-    }
-  }
 }
 
 export async function loadSettings(session = new SessionSettings()): Promise<Settings> {
@@ -275,8 +265,13 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       settings = { ...settings, ...patch };
       return true;
     }
-    if (!session.sessionOnly && !await save(patch)) return false;
-    session.update(base.settings, patch);
+    if (session.sessionOnly) {
+      // An explicit choice stays local even if it matches today's saved value.
+      Object.assign(session.overrides, patch);
+    } else {
+      if (!await save(patch)) return false;
+      for (const key of Object.keys(patch) as (keyof Settings)[]) delete session.overrides[key];
+    }
     change(session.effective(base.settings));
     return true;
   }
@@ -345,8 +340,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
         const alternate = other.find(r => r.field === row.field);
         if (alternate && alternate.value !== row.value) {
           row.note = `(${session.sessionOnly ? "saved" : "session"}: ${alternate.value})`;
-        } else if ((row.field === "stalls" || row.field === "bottomBar" || row.field === "view") &&
-            !isDeepStrictEqual(live[row.field], base.settings[row.field])) {
+        } else if (Object.hasOwn(session.overrides, row.field)) {
           row.note = "(session override)";
         }
       }
@@ -396,7 +390,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       const selected = await ui.select(label, choices, { signal });
       if (!selected || !choices.includes(selected)) continue;
       patch.agentInterface = selected === interfaces.tools ? "tools" : "cli";
-      if (patch.agentInterface === settings.agentInterface && !session.overrides.agentInterface) continue;
+      if (!session.sessionOnly && !session.overrides.agentInterface && patch.agentInterface === settings.agentInterface) continue;
     } else if (field === "disableLight") {
       if (!await ui.confirm("Remove Light?", "Remove Light settings and use Standard by default.", { signal })) continue;
       patch.light = undefined;
