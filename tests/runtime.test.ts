@@ -930,42 +930,48 @@ test("direct waits deliver each report once, whatever a nested script does with 
         assert.equal(auto.length, 1, JSON.stringify(messages.slice(1)));
         assert.match(messageText(auto[0].content), expected);
         // A truncated script result may keep a fragment, never the whole report.
-        assert.equal(reports.length, prompt === "truncated" ? reports.length : 1);
+        const result = messageText(messages.find(m => m.tool_call_id === "script")?.content);
+        if (prompt === "truncated") assert.ok(result.includes("truncated") && !result.includes("x".repeat(400)));
+        else assert.equal(reports.length, 1);
       }
     });
   }
 });
 
-for (const phase of ["model", "tool"]) {
+for (const phase of ["model", "tool", "blocking tool"]) {
   test(`killing the parent during a worker ${phase} call stops the whole worker group`,
       { timeout: 20000, skip: process.platform === "win32" }, async t => {
     const busy = Promise.withResolvers<void>();
     const { agent, parent, work, requests, provider } = await delegationFixture(t, (res, model, messages) => {
       if (model !== "worker") return false;
-      if (phase === "tool" && messages.at(-1).role !== "tool") {
+      if (phase !== "model" && messages.at(-1).role !== "tool") {
         complete(res, model, "", [{ id: "slow", index: 0, type: "function", function: {
-          name: "bash", arguments: JSON.stringify({ command: "echo $$ > tool; while :; do sleep 0.1; date >> edits; done" }) } }]);
+          name: phase === "tool" ? "bash" : "block", arguments: JSON.stringify(phase !== "tool" ? {} : { command: "echo $$ > tool; while :; do sleep 0.1; date >> edits; done" }) } }]);
       } else busy.resolve(); // Never answer.
       return true;
     });
     await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
     await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
     await writeFile(join(agent, "extensions", "worker.ts"), `
-      import { spawn } from "node:child_process";
+      import { execFileSync, spawn } from "node:child_process";
       import { writeFileSync } from "node:fs";
       export default function(pi) {
         if (!process.env.PI_SUBAGENT_DEPTH) return;
+        // Blocks the worker's event loop on a helper that ignores TERM.
+        pi.registerTool({ name: "block", label: "Block", description: "Block", parameters: { type: "object", properties: {} },
+          execute() {
+            execFileSync(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); const fs = require("node:fs");
+              fs.writeFileSync("tool", String(process.pid)); setInterval(() => fs.appendFileSync("edits", "x"), 50)\`]);
+          } });
         const helper = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
         helper.unref();
         writeFileSync("pids", process.pid + " " + helper.pid);
         if (${phase === "model"}) {
+          process.env.PI_CHILD_DEADLINE_MS = "0";
           // A stuck shutdown gets no more time than the deadline allows.
           pi.on("session_shutdown", () => {
             writeFileSync("stopping", "");
             return new Promise(() => {});
-          });
-          pi.on("turn_start", () => {
-            process.env.PI_CHILD_DEADLINE_MS = String(Number(process.hrtime.bigint() / 1_000_000n));
           });
         }
       }
@@ -980,7 +986,7 @@ for (const phase of ["model", "tool"]) {
     if (phase === "model") await busy.promise;
     else while (!await readFile(join(work, "edits"), "utf8").catch(() => "")) await delay(20, undefined, { signal: t.signal });
     pids.push(...(await readFile(join(work, "pids"), "utf8")).split(" ").map(Number));
-    if (phase === "tool") pids.push(Number(await readFile(join(work, "tool"), "utf8")));
+    if (phase !== "model") pids.push(Number(await readFile(join(work, "tool"), "utf8")));
     const count = requests.length;
     host.kill("SIGKILL");
     const killed = performance.now();
