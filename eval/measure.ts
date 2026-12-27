@@ -7,10 +7,10 @@ export interface Row {
   correct: boolean; seconds: number;
   launches: number; missed: boolean; needless: boolean;
   whileRunning: number; repeated: number; cutOff: number;
-  cost: number; partialCost: boolean; childCost: number; contextGrowth: number;
+  cost: number; partialCost: boolean; damaged: boolean; childCost: number; contextGrowth: number;
 }
 
-const task = /pi-child\.cjs['"]?\s+run\s+(?:--standard\s+)?(?:--cwd\s+\S+\s+)?(?:'(?:[^']|'\\'')*'|"(?:\\.|[^"\\])*")/g;
+const task = /pi-child\.cjs['"]?\s+run\s+(?:(?:--standard|--cwd\s+(?:'[^']*'|"[^"]*"|\S+)|--)\s+)*(?:'(?:[^']|'\\'')*'|"(?:\\.|[^"\\])*")/g;
 const search = /(?:^|\n|;|&&|\|\|)\s*(?:git grep|rg|grep|find)\b(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\n;&|'"\\])*/g;
 
 // Search commands only, not output filtered through grep or words in a task.
@@ -64,7 +64,7 @@ export function peeked(files: SessionEntry[][]) {
 
 // A killed parent has no stats, but the CLI had already accepted its tasks.
 function accepted(parent: SessionEntry[]) {
-  const calls = new Set(commands(parent).filter(c => /pi-child\.cjs['"]?\s+run\s/.test(c.text)).map(c => c.id));
+  const calls = new Set(commands(parent).filter(c => /(?:^|\n|;|&&)\s*node\s+\S*pi-child\.cjs['"]?\s+run\s/.test(c.text)).map(c => c.id));
   return new Set(parent.flatMap(entry => entry.type === "message" && entry.message.role === "toolResult" && calls.has(entry.message.toolCallId)
     ? JSON.stringify(entry.message.content).match(/Child #\d+ accepted/g) ?? [] : [])).size;
 }
@@ -121,7 +121,7 @@ export function summarize(rows: Row[]) {
     });
     const [old, current] = stats;
     // The pass rule is defined for the full suite: six cases, twice each.
-    const complete = stats.every(s => s.sessions === 12) &&
+    const complete = !rows.some(row => row.model === model && row.damaged) && stats.every(s => s.sessions === 12) &&
       Object.keys(cases).every(name => group("old").filter(r => r.case === name).length === 2 && group("new").filter(r => r.case === name).length === 2);
     const failures = [
       current.correct < 11 && `only ${current.correct} of ${current.sessions} correct on the new guidance`,

@@ -152,22 +152,23 @@ interface Run { model: string; variant: "old" | "new"; case: string; rep: number
 // Only for sessions that have ended. Sandboxes can write to these paths.
 function transcripts(root: string) {
   let torn = false;
-  const load = (pattern: string) => globSync(pattern, { cwd: join(root, "home/.pi/agent") }).flatMap(name => {
-    const file = join(root, "home/.pi/agent", name);
-    const content = realpathSync(dirname(file)) === dirname(file) ? readRegular(file) : undefined;
-    if (!content) {
-      torn = true;
-      return [];
-    }
-    return [content.data.toString().trim().split("\n").flatMap(line => {
-      // A killed session can end with half a line.
-      try {
+  const load = (pattern: string) => globSync(pattern, { cwd: join(root, "home/.pi/agent") }).map(name => {
+    const file = join(root, "home/.pi/agent", name), entries: SessionEntry[] = [];
+    try {
+      const content = realpathSync(dirname(file)) === dirname(file) ? readRegular(file) : undefined;
+      if (!content) throw new Error("Not a regular file.");
+      for (const line of content.data.toString().trim().split("\n")) {
+        // A killed session can end with half a line.
         const entry = JSON.parse(line);
-        if (typeof entry?.type === "string" && typeof entry.timestamp === "string") return [entry as SessionEntry];
-      } catch { /* counted as torn */ }
+        if (typeof entry.type !== "string" || typeof entry.timestamp !== "string" || (entry.type === "message" && !entry.message?.role) ||
+          (entry.customType === "pi-child-stats" && !Array.isArray(entry.data?.tasks))) throw new Error("Invalid entry.");
+        entries.push(entry);
+      }
+    } catch {
+      // Keep what was read: its cost still counts.
       torn = true;
-      return [];
-    })];
+    }
+    return entries;
   });
   const parent = load("sessions/*/*.jsonl").flat(), children = load("pi-child/sessions/*/*.jsonl");
   return { parent, children, torn };
@@ -178,7 +179,8 @@ function inspect(root: string, name: string) {
   try {
     const { parent, children, torn } = transcripts(root);
     const measured = measure(name, parent, children);
-    return { ...measured, partialCost: measured.partialCost || torn || !parent.length, peeked: peeked([parent, ...children]), damaged: torn || !parent.length };
+    const damaged = torn || !parent.some(entry => entry.type === "message" && entry.message.role === "assistant");
+    return { ...measured, partialCost: measured.partialCost || damaged, peeked: peeked([parent, ...children]), damaged };
   } catch (error) {
     console.warn("Unreadable transcript in", root, (error as Error).message);
     return { ...measure(name, [], []), partialCost: true, peeked: false, damaged: true };
@@ -301,13 +303,14 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
 function score(out: string) {
   const rows = runs(out).map(({ root, run }): Row => {
     const { status, initial, ...rest } = run;
-    const { peeked, damaged, ...measured } = inspect(root, run.case);
-    return { ...rest, ...measured, correct: status === 0 && !peeked && !damaged &&
+    const { peeked, ...measured } = inspect(root, run.case);
+    return { ...rest, ...measured, correct: status === 0 && !peeked && !measured.damaged &&
         correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
   });
   save(join(out, "scores.json"), rows);
   console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
     ({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost: +cost.toFixed(3), contextGrowth, seconds: Math.round(seconds) })));
+  for (const row of rows.filter(row => row.damaged)) console.log("Damaged transcript:", row.model, row.case, row.rep, row.variant);
   if (rows.some(row => row.partialCost)) console.log("Some requests have no recorded cost, so totals are lower bounds.");
   const lost = spent(attempts(out).filter(root => !existsSync(join(root, "run.json"))));
   if (lost.cost || lost.partial) console.log(`Interrupted sessions cost ${lost.partial ? "at least " : ""}another $${lost.cost.toFixed(2)}, not shown in the tables.`);

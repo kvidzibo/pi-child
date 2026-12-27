@@ -14,6 +14,7 @@ const stats = (tasks: object[]) => ({ type: "custom", customType: "pi-child-stat
 
 test("eval counts searches, not filters or delegated text", () => {
   assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run 'Look; rg foo'; rg -n bar src | head"), ["rg -n bar src "]);
+  assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run --cwd '/a b' --standard -- '- Check; rg foo src'"), []);
   assert.deepEqual(searches("rg 'foo|spawnTask' src | head"), ["rg 'foo|spawnTask' src "]);
   assert.deepEqual(searches("npm test | grep fail"), []);
 });
@@ -38,7 +39,7 @@ test("eval reads every stats entry and compares parent searches with its childre
     content: [{ type: "text", text: "Light Child #1 accepted.\nLight Child #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
   const killed = measure("search", [parent[1], reply], children);
   assert.deepEqual([killed.launches, killed.childCost], [2, 1.5]);
-  assert.equal(measure("log", [bash(1, "grep -E 'pi-child.cjs|accepted' sessions/*", 1), reply], []).launches, 0);
+  assert.equal(measure("log", [bash(1, "grep -hE \"pi-child.cjs' run |accepted\" sessions/*", 1), reply], []).launches, 0);
   assert.equal(peeked([parent, ...children]), false);
   assert.equal(peeked([[bash(1, "cat /extension/index.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "cat ../extension/index.ts", 1)]]), true);
@@ -58,12 +59,13 @@ test("eval grades the log answer exactly", () => {
 test("eval applies the pass rule to complete suites only", () => {
   const rows = (["old", "new"] as const).flatMap(variant => Object.keys(cases).flatMap(name => [1, 2].map(rep => ({
     model: "astra", variant, case: name, rep, correct: true, seconds: 1, launches: 0, missed: false, needless: false,
-    whileRunning: 0, repeated: 0, cutOff: 0, cost: 0, partialCost: false, childCost: 0, contextGrowth: 0,
+    whileRunning: 0, repeated: 0, cutOff: 0, cost: 0, partialCost: false, damaged: false, childCost: 0, contextGrowth: 0,
   } satisfies Row))));
   const result = (changed: Row[]) => summarize(changed)[0].result;
   const edit = (from: number, patch: Partial<Row>) => rows.map((row, i) => i === from ? { ...row, ...patch } : row);
   assert.equal(result(rows), "PASS");
   assert.equal(result(rows.slice(1)), "INCOMPLETE");
+  assert.equal(result(edit(14, { damaged: true })), "INCOMPLETE");
   assert.match(result(edit(12, { correct: false })), /fell from 12 to 11/);
   assert.equal(result(edit(12, { correct: false }).map((row, i) => i === 0 ? { ...row, correct: false } : row)), "PASS");
   assert.match(result(edit(14, { needless: true })), /used a child/);
