@@ -39,8 +39,8 @@ file, if you use one, in both `--old-rule` and `--new-rule`. It can decide
 whether Opus delegates regardless of this extension's guidance.
 
 Sessions run in a sandbox with a copy of the project and temporary home, but
-they can use the network and read the mounted sign-in files. Keep `--out` private: it holds full
-transcripts. Models and child settings are at the top of `run.ts`.
+they can use the network and read the mounted sign-in files. Keep `--out`
+private: it holds full transcripts. Models and child settings are at the top of `run.ts`.
 
 ## Read the results
 
@@ -51,7 +51,7 @@ Anything smaller is `INCOMPLETE`. Two runs per case only show large effects.
 - **missed / needless**: no child where expected, or one where unwanted.
 - **whileRunning**: parent searches while any child was running.
 - **repeated**: parent searches after a launch where at least half of the terms
-  were in a child's searches. An estimate: some are legitimate checks.
+  were already in a child's searches. An estimate: some are legitimate checks.
 - **cutOff**: child reports that were truncated.
 - **cost**: parent and children, from Pi's estimates.
 - **contextGrowth**: last minus first parent request input, in tokens.

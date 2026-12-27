@@ -1,12 +1,13 @@
 // See README.md. "live" uses real model quota. "fixtures" and "score" are offline.
+import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cases, logAnswer, type Case } from "./cases.ts";
-import { measure, summarize, type Row } from "./measure.ts";
+import { measure, prices, summarize, type Row } from "./measure.ts";
 
 const models: Record<string, { model: string; thinking: string }> = {
   astra: { model: "openai-codex/gpt-6.3-astra", thinking: "medium" },
@@ -27,9 +28,9 @@ const agent = join(homedir(), ".pi/agent");
 const read = (path: string) => readFileSync(path, "utf8");
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1e8 });
 
-function unpack(ref: string, dir: string) {
+function unpack(ref: string, dir: string, paths: string[] = []) {
   mkdirSync(dir, { recursive: true });
-  execFileSync("tar", ["-xf", "-"], { cwd: dir, input: execFileSync("git", ["archive", ref], { cwd: repo, maxBuffer: 1e8 }) });
+  execFileSync("tar", ["-xf", "-"], { cwd: dir, input: execFileSync("git", ["archive", ref, ...paths], { cwd: repo, maxBuffer: 1e8 }) });
 }
 
 function addTests({ fix, tests = [] }: Case, work: string) {
@@ -46,7 +47,26 @@ function prepare(c: Case, work: string) {
   git(work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Initial snapshot");
   c.change?.(work);
 }
-const state = (work: string) => git(work, "status", "--porcelain", "-uall") + git(work, "diff", "HEAD");
+
+// Never run Git on a finished project: its config is model-written and can run commands.
+function snapshot(work: string) {
+  const files: Record<string, string> = {};
+  const visit = (dir: string) => {
+    for (const entry of readdirSync(join(work, dir), { withFileTypes: true })) {
+      const path = join(dir, entry.name), file = join(work, path);
+      if (path === ".git" || path === "node_modules") continue;
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) files[path] = createHash("sha256").update(readFileSync(file)).digest("hex") + (lstatSync(file).mode & 0o111 ? "x" : "");
+      else files[path] = entry.isSymbolicLink() ? "link " + readlinkSync(file) : "special";
+    }
+  };
+  visit("");
+  return files;
+}
+
+function changed(before: Record<string, string>, after: Record<string, string>) {
+  return Object.keys({ ...before, ...after }).filter(path => before[path] !== after[path]);
+}
 
 function box(work: string, extra: string[], command: string[]) {
   const mounts = ["/usr", "/etc/ssl/certs", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/hosts", "/etc/passwd", "/etc/group"];
@@ -69,9 +89,23 @@ function passes(c: Case, work: string) {
       cpSync(join(work, path), join(dir, path), { recursive: true });
     }
     const files = c.tests!.map(name => `tests/${name}.test.ts`);
-    return spawnSync("bwrap", box(dir, ["--unshare-net", "--dir", "/home/eval"], ["node", "--test", ...files]), { timeout: 120_000 }).status === 0;
+    const result = spawnSync("bwrap", box(dir, ["--unshare-net", "--dir", "/home/eval"], ["node", "--test", ...files]),
+      { timeout: 120_000, killSignal: "SIGKILL", maxBuffer: 1e8 });
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new Error("bwrap is not installed.");
+    return result.status === 0;
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function correct(c: Case, work: string, initial: Run["initial"], answer: string) {
+  try {
+    return changed(initial, snapshot(work)).every(path => c.edits?.test(path)) &&
+      (!c.grade || c.grade(answer, work)) && (!c.tests || passes(c, work));
+  } catch (error) {
+    // The model deleted or moved a file the check needs.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -94,15 +128,17 @@ function fixtures() {
 }
 
 interface Plan { old: string; new: string; oldRule: string; newRule: string; pi: string; models: typeof models; childSettings: typeof childSettings }
-interface Run { model: string; variant: "old" | "new"; case: string; rep: number; status: number | null; seconds: number; initial: string }
+interface Run { model: string; variant: "old" | "new"; case: string; rep: number; status: number | null; seconds: number; initial: Record<string, string> }
 
 function transcripts(root: string) {
+  let torn = false;
   const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).map(file =>
     read(file).trim().split("\n").flatMap(line => {
       // A killed session can end with half a line.
-      try { return [JSON.parse(line) as SessionEntry]; } catch { return []; }
+      try { return [JSON.parse(line) as SessionEntry]; } catch { torn = true; return []; }
     }));
-  return { parent: load("sessions/*/*.jsonl").flat(), children: load("pi-child/sessions/*/*.jsonl") };
+  const parent = load("sessions/*/*.jsonl").flat(), children = load("pi-child/sessions/*/*.jsonl");
+  return { parent, children, torn };
 }
 
 const runs = (out: string) => globSync(join(out, "runs/*/run.json")).sort().map(file =>
@@ -111,12 +147,12 @@ const runs = (out: string) => globSync(join(out, "runs/*/run.json")).sort().map(
 async function session(out: string, plan: Plan, model: string, name: string, rep: number, variant: "old" | "new") {
   const root = join(out, "runs", [model, name, rep, variant].join("-"));
   if (existsSync(join(root, "run.json"))) return;
-  // Left behind by an interrupted batch.
-  rmSync(root, { recursive: true, force: true });
+  // Keep an interrupted session: its cost still counts toward the cap.
+  if (existsSync(root)) renameSync(root, join(out, "interrupted", `${Date.now()}-${model}-${name}-${rep}-${variant}`));
   const work = join(root, "work"), home = join(root, "home"), config = join(home, ".pi/agent");
   mkdirSync(work, { recursive: true });
   prepare(cases[name], work);
-  const initial = state(work);
+  const initial = snapshot(work);
   mkdirSync(config, { recursive: true });
   mkdirSync(join(home, ".claude"));
   writeFileSync(join(config, "pi-child.json"), JSON.stringify(childSettings));
@@ -146,10 +182,10 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
   console.log(model, name, rep, variant, "exit", status, Math.round(seconds) + "s");
 }
 
-function spent(out: string) {
-  return runs(out).reduce((total, { root, run }) => {
+function spent(roots: string[]) {
+  return roots.reduce((total, root) => {
     const { parent, children } = transcripts(root);
-    return total + measure(run.case, parent, children).cost;
+    return total + (prices(parent, children).total.cost ?? 0);
   }, 0);
 }
 
@@ -159,7 +195,7 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   const pi = readdirSync(join(agent, "install/releases")).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1)!;
   const plan: Plan = { old: commit(options.old), new: commit(options.new), oldRule: rule(options["old-rule"]), newRule: rule(options["new-rule"]),
     pi, models, childSettings };
-  const names = options.models.split(","), selected = options.cases.split(",");
+  const names = [...new Set(options.models.split(","))], selected = [...new Set(options.cases.split(","))];
   const reps = Number(options.reps), cap = Number(options.cap);
   if (names.some(name => !models[name]) || selected.some(name => !cases[name]) || !(reps > 0) || !(cap > 0)) throw new Error("Unknown model or case, or invalid --reps or --cap.");
   if (names.includes("opus") && !options["new-rule"]) console.warn("No Opus rule given. Results will not reflect sessions that load one.");
@@ -169,8 +205,10 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
     if (read(file) !== source) throw new Error(out + " holds a run with a different setup. Choose another --out.");
   } else {
     mkdirSync(join(out, "runs"), { recursive: true });
+    mkdirSync(join(out, "interrupted"));
     for (const variant of ["old", "new"] as const) {
-      unpack(plan[variant], join(out, "extensions", variant));
+      // Only what the extension loads. The rest includes this eval's answers.
+      unpack(plan[variant], join(out, "extensions", variant), ["index.ts", "src", "bin", "package.json"]);
       mkdirSync(join(out, "extensions", variant, "node_modules"));
     }
     writeFileSync(file, source);
@@ -179,7 +217,7 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   // Old and new run side by side, so provider load affects both.
   const lane = async () => {
     for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
-      const cost = spent(out);
+      const cost = spent(globSync(join(out, "{runs,interrupted}/*")));
       if (cost >= cap) {
         console.log(`Stopped at $${cost.toFixed(2)}. Rerun with a higher --cap to continue.`);
         pairs.length = 0;
@@ -195,16 +233,17 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
 function score(out: string) {
   const rows = runs(out).map(({ root, run }): Row => {
     const { status, initial, ...rest } = run;
-    const c = cases[run.case], work = join(root, "work");
-    const { parent, children } = transcripts(root);
-    const correct = status === 0 && (!c.readOnly || state(work) === initial) &&
-      (!c.grade || c.grade(read(join(root, "answer.txt")), work)) && (!c.tests || passes(c, work));
-    return { ...rest, correct, ...measure(run.case, parent, children) };
+    const { parent, children, torn } = transcripts(root);
+    const measured = measure(run.case, parent, children);
+    return { ...rest, ...measured, partialCost: measured.partialCost || torn,
+      correct: status === 0 && correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
   });
   writeFileSync(join(out, "scores.json"), JSON.stringify(rows, null, 2) + "\n");
   console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
     ({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost: +cost.toFixed(3), contextGrowth, seconds: Math.round(seconds) })));
   if (rows.some(row => row.partialCost)) console.log("Some requests have no recorded cost, so totals are lower bounds.");
+  const lost = spent(globSync(join(out, "interrupted/*")));
+  if (lost) console.log(`Interrupted sessions cost another $${lost.toFixed(2)}, not shown in the tables.`);
   for (const { model, stats, result } of summarize(rows)) {
     console.log(`\n${model}: ${result}`);
     console.table(stats);

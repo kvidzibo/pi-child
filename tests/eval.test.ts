@@ -23,19 +23,25 @@ test("eval reads every stats entry and compares parent searches with its childre
     bash(10, "node '/tmp/x/pi-child.cjs' run 'Find it'", 200),
     bash(15, "rg unrelated src", 300),
     bash(30, "rg spawnTask src", 400),
-    stats([{ output: "ok" }]), stats([{ output: "long\n[Child output truncated] Transcript: x" }]),
+    stats([{ output: "ok", cost: 0.75 }]), stats([{ output: "long\n[Child output truncated] Transcript: x", cost: 0.75, partial: true }]),
   ];
-  const children = [[bash(11, "rg spawnTask .", 10), bash(20, "ls", 20)]];
+  const children = [[bash(11, "rg spawnTask .", 10), bash(20, "ls", 20), bash(40, "rg unrelated src", 20)]];
   const result = measure("known", parent, children);
-  assert.deepEqual(result, { launches: 2, missed: false, needless: true, whileRunning: 1, repeated: 1, cutOff: 1,
-    cost: 3, partialCost: false, childCost: 1, contextGrowth: 300 });
+  assert.deepEqual(result, { launches: 2, missed: false, needless: true, whileRunning: 2, repeated: 1, cutOff: 1,
+    cost: 3.5, partialCost: true, childCost: 1.5, contextGrowth: 300 });
   assert.equal(measure("search", [bash(1, "ls", 1)], []).missed, true);
+  // A retry leaves two transcripts for one launch. A killed parent leaves no stats.
+  const retried = [children[0], children[0]];
+  assert.equal(measure("search", [parent[0], parent[4]], retried).launches, 1);
+  assert.equal(measure("search", [parent[0]], children).childCost, 1.5);
 });
 
 test("eval grades the log answer exactly", () => {
   const want = logAnswer();
   assert.equal(cases.log.grade!("Done {x}\n" + JSON.stringify(want), ""), true);
   assert.equal(cases.log.grade!(JSON.stringify({ ...want, children: want.children - 1 }), ""), false);
+  assert.equal(cases.log.grade!(JSON.stringify({ ...want, cost: want.cost + 0.001 }), ""), false);
+  assert.equal(cases.log.grade!(JSON.stringify({ ...want, overlap: want.overlap.toReversed() }), ""), false);
   assert.equal(cases.log.grade!("no answer", ""), false);
 });
 

@@ -1,5 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { UsageCounter } from "../src/usage.ts";
+import { addPrice, UsageCounter, type Price } from "../src/usage.ts";
 import { cases } from "./cases.ts";
 
 export interface Row {
@@ -30,24 +30,38 @@ function commands(entries: SessionEntry[]) {
     }));
 }
 
-function usage(files: SessionEntry[][]) {
+// Each entry holds only the children finished since the previous one.
+function finished(parent: SessionEntry[]) {
+  return parent.flatMap(entry => entry.type === "custom" && entry.customType === "pi-child-stats"
+    ? (entry.data as { tasks: (Price & { output?: string })[] }).tasks : []);
+}
+
+function transcriptPrice(files: SessionEntry[][]) {
   const counter = new UsageCounter();
   files.flat().forEach(entry => counter.add(entry));
   return counter.price;
 }
 
+// Stats include retries and costs missing from transcripts. A killed parent
+// has no stats, but its children left transcripts.
+export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
+  const tasks = finished(parent);
+  const child: Price = tasks.length ? {} : transcriptPrice(children);
+  for (const task of tasks) addPrice(child, task);
+  const total = transcriptPrice([parent]);
+  if (tasks.length || children.length) addPrice(total, child);
+  return { child, total };
+}
+
 export function measure(name: string, parent: SessionEntry[], children: SessionEntry[][]) {
-  // Each entry holds only the children finished since the previous one.
-  const tasks = parent.flatMap(entry => entry.type === "custom" && entry.customType === "pi-child-stats"
-    ? (entry.data as { tasks: { output?: string }[] }).tasks : []);
-  // A killed parent has no final entry, but its children left transcripts.
-  const launches = Math.max(tasks.length, children.length);
+  const tasks = finished(parent);
+  const launches = tasks.length || children.length;
   const runs = children.map(entries => {
     const times = entries.map(entry => Date.parse(entry.timestamp));
     return { start: Math.min(...times), end: Math.max(...times) };
   });
   const started = Math.min(...runs.map(run => run.start));
-  const seen = words(children.flatMap(commands).flatMap(c => searches(c.text)).join("\n"));
+  const childCommands = children.flatMap(commands);
   const later = commands(parent).filter(c => c.time >= started)
     .flatMap(c => searches(c.text).map(text => ({ ...c, text })));
   const inputs = parent.flatMap(entry => {
@@ -55,21 +69,22 @@ export function measure(name: string, parent: SessionEntry[], children: SessionE
     const { input, cacheRead, cacheWrite } = entry.message.usage;
     return input + cacheRead + cacheWrite || [];
   });
-  const total = usage([parent, ...children]);
+  const { child, total } = prices(parent, children);
   return {
     launches,
     missed: cases[name].launch === "expected" && !launches,
     needless: cases[name].launch === "unwanted" && launches > 0,
     whileRunning: later.filter(c => runs.some(run => c.time >= run.start && c.time <= run.end)).length,
     // At least half of its terms were already in a child's searches.
-    repeated: later.filter(({ text }) => {
+    repeated: later.filter(({ time, text }) => {
+      const seen = words(childCommands.filter(c => c.time < time).flatMap(c => searches(c.text)).join("\n"));
       const terms = [...words(text)];
       return terms.length && terms.filter(term => seen.has(term)).length * 2 >= terms.length;
     }).length,
     cutOff: tasks.filter(t => t.output?.includes("[Child output truncated]")).length,
     cost: total.cost ?? 0,
     partialCost: !!total.partial,
-    childCost: usage(children).cost ?? 0,
+    childCost: child.cost ?? 0,
     contextGrowth: inputs.length ? inputs.at(-1)! - inputs[0] : 0,
   };
 }

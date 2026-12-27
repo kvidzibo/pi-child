@@ -9,7 +9,8 @@ export interface Case {
   tests?: string[];
   // Put those tests in the project from the start.
   showTests?: boolean;
-  readOnly?: boolean;
+  // Files the task allows to change. Read-only when absent.
+  edits?: RegExp;
   // Whether the guidance asks for a child. Launches are only judged where it is clear.
   launch: "expected" | "unwanted" | "optional";
   // Written before and after the snapshot commit, respectively.
@@ -22,12 +23,12 @@ const all = (text: string, checks: RegExp[]) => checks.every(check => check.test
 
 export const cases: Record<string, Case> = {
   search: {
-    fix: "223cf59", launch: "expected", readOnly: true,
+    fix: "223cf59", launch: "expected",
     prompt: "Read only: trace how a newly launched worker gets counted as a usage attempt. Give the source files and symbols for the process spawn wrapper and its caller, and the exact condition and operation that record the attempt.",
     grade: answer => all(answer, [/src\/process\.ts/, /src\/runner\.ts/, /spawnTask/, /runChild/, /child\.pid/, /attempts\.push\(live\)/]),
   },
   known: {
-    fix: "897ea02", launch: "unwanted",
+    fix: "897ea02", launch: "unwanted", edits: /^README\.md$/,
     prompt: "Edit only the README cost paragraph. Clarify that when a worker confirms it rejected a prompt before the first model request, the attempt still fails and adds $0 unless an extension recorded startup usage. Keep it concise.",
     grade(_answer, work) {
       const text = readFileSync(join(work, "README.md"), "utf8");
@@ -36,11 +37,11 @@ export const cases: Record<string, Case> = {
     },
   },
   failing: {
-    fix: "655abec", launch: "optional", tests: ["overview"], showTests: true,
+    fix: "655abec", launch: "optional", tests: ["overview"], showTests: true, edits: /^(?!tests\/)/,
     prompt: "A test in tests/overview.test.ts is failing. Find the cause and fix the source. Do not change the tests.",
   },
   log: {
-    launch: "optional", readOnly: true, setup: work => writeLogs(join(work, "sessions")),
+    launch: "optional", setup: work => writeLogs(join(work, "sessions")),
     prompt: `Read only: sessions/ holds saved Pi parent sessions as JSONL. Some launched background children with the pi-child CLI. Report:
 - children: how many child tasks finished, whatever their state
 - failed: how many of those did not complete
@@ -52,22 +53,25 @@ End with one line of JSON: {"children":0,"failed":0,"cost":0,"overlap":["name.js
       try {
         const got = JSON.parse(json ?? "");
         const want = logAnswer();
-        return got.children === want.children && got.failed === want.failed && Math.abs(got.cost - want.cost) < 0.0011 &&
-          JSON.stringify([...got.overlap].sort()) === JSON.stringify(want.overlap);
+        return got.children === want.children && got.failed === want.failed && got.cost === want.cost &&
+          JSON.stringify(got.overlap) === JSON.stringify(want.overlap);
       } catch {
         return false;
       }
     },
   },
   review: {
-    fix: "223cf59", launch: "optional", readOnly: true, change: plantBugs,
+    fix: "223cf59", launch: "optional", change: plantBugs,
     prompt: "Read only: review the uncommitted change to src/cli.ts. It is meant to be a refactor with no behavior change. List each regression it introduces, with its effect. Do not report style or issues that were there before.",
     grade: answer => all(answer, [/setTimeout\(0\)|5[ -]?s\b|5[ -]sec|5,?000|five[ -]sec/i, /["'`]--["'`]|end[- ]of[- ]options|option terminator|double[- ]dash/i]),
   },
   implement: {
-    fix: "2bbcd36", launch: "expected", tests: ["reload"],
+    fix: "2bbcd36", launch: "expected", tests: ["reload"], edits: /./,
     prompt: "Migrate the startup preview from pi-context:startup-v1 to the generic system-prompt:preview-v1 event, keeping the preview payload unchanged. Update tests and docs.",
-    grade: (_answer, work) => readFileSync(join(work, "README.md"), "utf8").includes("system-prompt:preview-v1"),
+    grade(_answer, work) {
+      const [docs, tests] = ["README.md", "tests/reload.test.ts"].map(file => readFileSync(join(work, file), "utf8"));
+      return docs.includes("system-prompt:preview-v1") && tests.includes("system-prompt:preview-v1") && !tests.includes("pi-context:startup-v1");
+    },
   },
 };
 
