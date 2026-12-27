@@ -15,7 +15,9 @@ import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "
 import { answerFd, spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
-export const lightOutputLimit = 3_000;
+// Light often slightly overshoots the length parents request, so cut later than that.
+export const lightRequestLimit = 3_000;
+const lightOutputLimit = 4_000;
 
 function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
