@@ -84,6 +84,11 @@ test("stall settings default missing and invalid groups without undoing opt-outs
   assert.deepEqual(await load({ ...valid, startupWarn: 15, startupTimeout: 10 }), { ...defaultStalls, ...valid });
   assert.deepEqual(await load({ commandTimeout: 0, toolNotify: 1 }), { ...defaultStalls, commandTimeout: 0 });
   assert.deepEqual(await load({ commandTimeout: -1, toolWarn: 10 }), { ...defaultStalls, toolWarn: 10 });
+  for (const tool of [{ toolWarn: 0, toolNotify: 300 }, { toolNotify: 599 }, { toolWarn: 400, toolNotify: 0 }]) {
+    assert.deepEqual(await load(tool), { ...defaultStalls, ...tool, toolEscalate: 600 });
+  }
+  assert.equal(await load({ toolNotify: 600 }), undefined);
+  assert.deepEqual(await load({ toolNotify: 299 }), { ...defaultStalls, toolNotify: 299 });
   const startup = { retry: false, startupWarn: 0, startupTimeout: 1 };
   assert.deepEqual(await load({ ...startup, modelRetry: 0 }), { ...defaultStalls, ...startup });
 });
