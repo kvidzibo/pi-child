@@ -23,7 +23,7 @@ export const defaultStalls: StallSettings = {
   startupWarn: 30, startupTimeout: 60,
   modelWarn: 60, modelRetry: 120, retryNotify: 60,
   commandTimeout: 60,
-  toolWarn: 60, toolNotify: 180, toolEscalate: 600,
+  toolWarn: 60, toolNotify: 180, toolEscalate: 300,
   runtimeWarn: 50, runtimeNotify: 80, runtimeFinal: 90,
 };
 
@@ -88,7 +88,11 @@ export function readStalls(raw: unknown): StallSettings | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   // Validate dependent thresholds together. A bad threshold must not re-enable
   // detection, notifications or retries that the user explicitly disabled.
-  const input = raw as Record<string, unknown>;
+  const input = { ...raw } as Record<string, unknown>;
+  // Partial configs saved before the escalation default dropped from 600s may
+  // set later thresholds. Keep their old escalation instead of rejecting them.
+  if (!Object.hasOwn(input, "toolEscalate") &&
+      [input.toolWarn, input.toolNotify].some(n => Number(n) >= defaultStalls.toolEscalate)) input.toolEscalate = 600;
   let settings: StallSettings | undefined;
   for (const group of groups) {
     const fields = group.filter(key => Object.hasOwn(input, key));

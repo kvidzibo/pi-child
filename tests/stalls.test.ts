@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { defaults } from "../src/config.ts";
 import { Manager } from "../src/manager.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
 import { StallMonitor, toolLabel } from "../src/stalls.ts";
@@ -74,7 +75,7 @@ test("a wait returns notices and finished siblings exactly once, never claims an
   assert.match(JSON.stringify(batch[1]), /bash \(find …\).*180s/);
   assert.equal(manager.outstanding, true);
   assert.deepEqual(await manager.collect(false), []);
-  tick(420);
+  tick(120);
   assert.match(JSON.stringify(await manager.collect(false)), /still slow/);
   monitor.event({ type: "tool-end", id: "one" });
   assert.match(JSON.stringify(await manager.collect(false)), /activity resumed/);
@@ -83,6 +84,42 @@ test("a wait returns notices and finished siblings exactly once, never claims an
   tick(900);
   assert.equal(monitor.hasNotice, false);
   assert.equal(task.activity, undefined);
+});
+
+test("a slow tool escalates before the default deadline", async t => {
+  const tick = clock(t);
+  const manager = new Manager(defaults, () => {});
+  const gate = Promise.withResolvers<void>();
+  manager.submit("slow", undefined, () => gate.promise);
+  await setImmediate();
+  tick(5);
+  manager.tasks[0].monitor!.event({ type: "tool", id: "a", label: "bash" });
+  tick(180);
+  assert.match(JSON.stringify(await manager.collect(false)), /"slow: Tool: bash \(180s\)/);
+  tick(119);
+  assert.deepEqual(await manager.collect(false), []);
+  tick(1);
+  assert.match(JSON.stringify(await manager.collect(false)), /still slow: Tool: bash \(300s\).*295s left/);
+  gate.resolve();
+  await manager.collect(true);
+});
+
+test("runtime notices still report a slow tool when the deadline precedes escalation", async t => {
+  const tick = clock(t);
+  const manager = new Manager({ ...defaults, timeoutMinutes: 5 }, () => {});
+  const gate = Promise.withResolvers<void>();
+  manager.submit("slow", undefined, () => gate.promise);
+  await setImmediate();
+  tick(5);
+  manager.tasks[0].monitor!.event({ type: "tool", id: "a", label: "bash" });
+  tick(180);
+  await manager.collect(false);
+  tick(55);
+  assert.match(JSON.stringify(await manager.collect(false)), /80% of timeout reached: Tool: bash \(235s\)/);
+  tick(30);
+  assert.match(JSON.stringify(await manager.collect(false)), /90% of timeout reached: Tool: bash \(265s\)/);
+  gate.resolve();
+  await manager.collect(true);
 });
 
 test("deferred delivery drops stale warnings, coalesces runtime and phase, preserves overlapping calls", async t => {

@@ -417,7 +417,7 @@ warnings in the Children list or parent notices.
 | Startup / restart | 30s | At 60s, stop and retry once if safe; otherwise fail |
 | Model turn | 60s | At 120s, retry once if safe; otherwise notify the parent |
 | Retried model turn | 60s | Notify after 60s; fail at 120s if still awaiting the response |
-| Tool call | 60s | Notify at 180s and escalate at 600s. Notices do not stop tools |
+| Tool call | 60s | Notify at 180s and escalate at 300s. Notices do not stop tools |
 | Total execution time | 50% of timeout | Notify at 80% and 90%. The hard timeout still applies |
 
 **Starting** means Pi Child hasn't observed the first model turn or tool yet.
@@ -447,7 +447,9 @@ After any tool starts, a slow model turn can only warn, never replay the task.
 
 Tool timing starts at Pi's execution preflight. Concurrent calls are tracked
 separately; the oldest active call is shown. A warning means a threshold was
-crossed, **not** that a worker has hung. Activity reports include tool names
+crossed, **not** that a worker has hung. If the child timeout comes before a
+tool threshold, that notice can't fire, but the 80% and 90% runtime notices
+still name the active tool. Activity reports include tool names
 and, for common shell commands, a program name, not arguments or output.
 
 Notices reach the parent at turn boundaries or during a wait. They don't
