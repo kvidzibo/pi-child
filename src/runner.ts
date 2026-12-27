@@ -23,9 +23,9 @@ function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[]
     const rules = [
       ["worker/implementation-only", "Never delegate."],
       ["worker/report-results/light", "Only run assigned checks or gather facts. Don't edit source or fix failures. " +
-        "Briefly report commands and exit status or file:line evidence, plus blockers."],
+        "Report blockers and, for checks, commands and exit status."],
     ];
-    const budget = "Lead with results, blockers and key evidence. " +
+    const budget = "Give concise findings with file:line references or exact errors. " +
       `Aim for ≤1600 characters; answers are truncated after ${lightOutputLimit}.`;
     const prompt = [timeout, budget], fallback: string[] = [];
     for (const [id, text] of rules) (ruleIds.includes(id) ? fallback : prompt).push(text);
