@@ -23,6 +23,7 @@ interface Profile {
 }
 
 export interface Settings extends Partial<Profile> {
+  agentInterface: "cli" | "tools";
   light?: Profile;
   bottomBar?: BarItem[];
   view?: View;
@@ -32,7 +33,8 @@ export interface Settings extends Partial<Profile> {
   timeoutMinutes: number;
 }
 
-export const defaults: Settings = { concurrency: 3, launches: 8, timeoutMinutes: 10 };
+const interfaces = { cli: "CLI", tools: "Direct tools" };
+export const defaults: Settings = { agentInterface: "cli", concurrency: 3, launches: 8, timeoutMinutes: 10 };
 
 // Node replaces delays above the signed 32-bit timer limit with a 1 ms delay.
 const maxTimeoutMinutes = Math.floor(0x7fffffff / 60_000);
@@ -76,6 +78,7 @@ function parseSettings(source: string | undefined) {
   const view = readView(raw?.view);
   const stalls = readStalls(raw?.stalls);
   const settings: Settings = {
+    agentInterface: raw?.agentInterface === "tools" ? "tools" : defaults.agentInterface,
     ...(bottomBar && { bottomBar }),
     ...(view && { view }),
     ...(stalls && { stalls }),
@@ -118,7 +121,7 @@ async function saveSettings(file: string, base: ReturnType<typeof parseSettings>
       const fields = Object.keys(patch) as (keyof Settings)[];
       if (fields.some(key => !isDeepStrictEqual(base.settings[key], current.settings[key]))) return;
     }
-    const raw = { ...current.settings, ...current.raw, ...patch, launchArgsCommand: undefined };
+    const raw = { ...current.settings, ...current.raw, agentInterface: current.settings.agentInterface, ...patch, launchArgsCommand: undefined };
     const source = JSON.stringify(raw, null, 2) + "\n";
     await writeFile(temp, source, { mode: 0o600 });
     // An external editor need not honor our lock.
@@ -274,8 +277,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
         "Choose a saved copy of Bundled · Light Worker for Light tasks.");
       add("disableLight", "Remove Light", "", "Remove Light settings and use Standard by default.", "open");
     }
+    add("agentInterface", "Agent interface", interfaces[settings.agentInterface],
+      "Choose CLI or direct tools. Use /reload or a new session to switch a running parent.", "open", true);
     add("concurrency", "Max concurrent children", settings.concurrency,
-      "Extra children wait in the queue until a slot opens.", "edit", true);
+      "Extra children wait in the queue until a slot opens.", "edit");
     add("launches", "Max launches per request", settings.launches,
       "Queued, failed and cancelled children count toward this limit.", "edit");
     add("timeoutMinutes", "Child timeout (minutes)", settings.timeoutMinutes,
@@ -319,7 +324,14 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       continue;
     }
     const patch: Partial<Settings> = {};
-    if (field === "disableLight") {
+    if (field === "agentInterface") {
+      const choices = Object.values(interfaces);
+      if (settings.agentInterface === "tools") choices.reverse();
+      const selected = await ui.select(label, choices, { signal });
+      if (!selected || !choices.includes(selected)) continue;
+      patch.agentInterface = selected === interfaces.tools ? "tools" : "cli";
+      if (patch.agentInterface === settings.agentInterface) continue;
+    } else if (field === "disableLight") {
       if (!await ui.confirm("Remove Light?", "Remove Light settings and use Standard by default.", { signal })) continue;
       patch.light = undefined;
     } else if (field === "contextPreset" || field === "lightPreset") {

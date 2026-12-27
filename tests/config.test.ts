@@ -26,6 +26,16 @@ after(async () => {
   await rm(agent, { recursive: true, force: true });
 });
 
+test("only an explicit tools interface opts out of the CLI", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  assert.equal((await loadSettings()).agentInterface, "cli");
+  for (const agentInterface of [undefined, null, true, "direct", "CLI", "cli", "tools"]) {
+    await writeFile(file, JSON.stringify({ agentInterface }));
+    assert.equal((await loadSettings()).agentInterface, agentInterface === "tools" ? "tools" : "cli");
+  }
+});
+
 test("missing, invalid and overflowing timeouts retain the ten-minute default", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
@@ -694,7 +704,8 @@ test("guided Children list previews branch history and shares saved views with F
     assert.match(screen(), /Tasks this request +1/);
     assert.doesNotMatch(screen(), /Pi Context/);
     assert.match(screen(), /Light model +Off/);
-    for (let i = 0; i < 8; i++) key("j");
+    assert.match(screen(), /Agent interface +CLI/);
+    for (let i = 0; i < 9; i++) key("j");
     assert.match(screen(), /→ Children list/);
     key("\r");
   };
@@ -733,7 +744,7 @@ test("Children list works without tasks and repair stays staged until explicitly
       (screen, key) => {
         assert.match(screen(), /Repair mode/);
         assert.doesNotMatch(screen(), /Tasks this request/);
-        for (let i = 0; i < 9; i++) key("j");
+        for (let i = 0; i < 10; i++) key("j");
         key("\r");
       },
       (screen, key) => {

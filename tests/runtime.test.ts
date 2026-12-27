@@ -442,7 +442,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assertLimits(requests.at(-1), 2, 1, 10);
   await command("/pi-child", ["Max concurrent", "3", "Save repaired settings", null]);
   const saved = JSON.parse(await readFile(settingsFile, "utf8"));
-  assert.deepEqual(saved, { model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1, timeoutMinutes: 10 });
+  assert.deepEqual(saved, { agentInterface: "cli", model: "fixture/worker", thinking: "high", concurrency: 3, launches: 1, timeoutMinutes: 10 });
   const firstRun = await command("delegate parent-only-context");
   const firstParent = requests.at(-1);
   const [first] = firstRun.sessions;
@@ -914,6 +914,71 @@ test("CLI cancel stops only the selected child and reports it before its sibling
   assert.equal(reports.length, 2);
   assert.match(reports[0], /Standard Child #2 failed: Stopped by parent/);
   assert.match(reports[1], /Standard Child #1 completed:\s*sibling finished/);
+});
+
+test("direct tools validate, share tier limits, cancel queued work and return reports once without a shell",
+    { timeout: 30000 }, async t => {
+  const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
+    if (model !== "parent" || messageText(messages.at(-1).content) !== "direct") return false;
+    const calls: object[] = [];
+    function call(id: string, args: object, name = "pi_child") {
+      calls.push({ id, index: calls.length, type: "function", function: { name, arguments: JSON.stringify(args) } });
+    }
+    call("blank", { task: "  " });
+    call("invalid", { task: "wrong", tier: "other" });
+    call("extra", { task: "wrong", model: "other" });
+    call("badcwd", { task: "wrong", cwd: "" });
+    call("badid", { cancel: 0 }, "pi_child_wait");
+    call("light", { task: "check" });
+    call("standard", { task: "debug", tier: "standard", cwd: "../work" });
+    call("queued", { task: "cancel this", tier: "light" });
+    call("cancel", { cancel: 3 }, "pi_child_wait");
+    call("blocked", { task: "no launch left" });
+    call("wait", {}, "pi_child_wait");
+    call("again", {}, "pi_child_wait");
+    complete(res, model, "", calls);
+    return true;
+  });
+  const fixture = provider("models", "parent", "worker", "cheap");
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ agentInterface: "tools",
+    model: "fixture/worker", thinking: "off", light: { model: "fixture/cheap", thinking: "off" },
+    concurrency: 1, launches: 3, timeoutMinutes: 7 }));
+  const partial = await print(["--tools", "bash,pi_child", "-p", "partial"]);
+  assert.match(partial.stderr, /allowlist excludes pi_child_wait/);
+  assert.doesNotMatch(JSON.stringify(requests.pop()), /pi_child|pi-child\.cjs/);
+  const { stderr } = await print(["--no-approve", "--tools", "pi_child,pi_child_wait", "-p", "direct"]);
+  const parents = requests.filter(r => r.model === "parent");
+  const tools = parents[0].tools.map(t => t.function);
+  assert.deepEqual(tools.map(t => t.name).sort(), ["pi_child", "pi_child_wait"], stderr);
+  assert.doesNotMatch(parentGuidance(parents[0]), /child_cli|pi-child\.cjs/);
+  assert.match(parentGuidance(parents[0]), /Verify pi_child results as data/);
+  const run = tools.find(t => t.name === "pi_child");
+  assert.match(run.description, /Default: Light.*1 concurrent, 3 attempts\/request, 7 min\/child/);
+  assert.deepEqual(run.parameters.properties.tier.enum, ["light", "standard"]);
+  assert.deepEqual(run.parameters.required, ["task"]);
+  assert.ok(tools.every(tool => tool.parameters.additionalProperties === false));
+  const messages = parents.at(-1)!.messages;
+  const reply = (id: string) => messageText(messages.find(m => m.tool_call_id === id)?.content);
+  assert.match(reply("blank"), /non-empty task/);
+  for (const id of ["invalid", "extra", "badcwd", "badid"]) assert.match(reply(id), /validation/i);
+  assert.match(reply("light"), /Light Child #1 accepted/);
+  assert.match(reply("standard"), /Standard Child #2 accepted/);
+  assert.match(reply("queued"), /Light Child #3 accepted/);
+  assert.match(reply("cancel"), /Child #3 failed: Stopped by parent/);
+  assert.match(reply("blocked"), /launch limit reached/);
+  assert.match(reply("wait"), /Light Child #1 completed:.*cheap answer.*Standard Child #2 completed:.*worker answer/s);
+  assert.equal(reply("again"), "No outstanding children.");
+  assert.deepEqual(autoResults(parents.at(-1)), []);
+  const workers = requests.filter(r => r.model !== "parent");
+  assert.deepEqual(workers.map(r => r.model), ["cheap", "worker"]);
+  assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
+  assert.ok(workers[1].tools.some(t => t.function.name === "edit"));
+  assert.match(parentGuidance(workers[1]), /\/work\b/);
+  for (const worker of workers) {
+    assert.doesNotMatch(JSON.stringify(worker), /pi_child|pi-child\.cjs|child_cli/);
+    assert.match(JSON.stringify(worker.messages), /Never delegate/);
+  }
 });
 
 test("Light defaults to compact checks, Standard stays explicit and both share limits", { timeout: 30000 }, async t => {

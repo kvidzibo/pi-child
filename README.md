@@ -71,18 +71,32 @@ the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.
 Once you save a valid model and thinking level, Pi Child starts immediately
 and automatically in every parent session, including after `/new`, `/resume`,
-forks and reloads. Child sessions get neither the delegation CLI nor the menu.
+forks and reloads. Child sessions get neither delegation interface nor the menu.
+
+Choose **/pi-child → Agent interface** to change how the parent delegates.
+The choice is saved immediately as `agentInterface` in `pi-child.json`. If
+Pi Child is already running, use `/reload` or start a new session to switch.
+Until then the parent and Pi Context preview keep the current interface.
+
+- **CLI** (`"cli"`, default) uses `bash` or `powershell`. Allow at least one.
+- **Direct tools** (`"tools"`) exposes `pi_child` and `pi_child_wait` instead.
+  Allow both tools. The parent doesn't need a shell.
 
 For print mode, use `pi -p "Use a child to review the tests"`.
-If using a tool allowlist, include `bash` or `powershell`. As of 0.40, the parent
-uses its shell instead of the `pi_child` and `pi_child_wait` tools.
 If the saved settings are missing or unusable, Pi warns and continues without
 Pi Child. Open `/pi-child` to repair malformed JSON. Choose **Save repaired
 settings** to replace the file or Esc to leave it untouched.
 
 ## Background work
 
-Pi Child gives the parent a session-specific CLI command in its instructions.
+With **Direct tools**, the parent calls `pi_child({ task, cwd?, tier? })`.
+Supply the context the child needs. Omit `tier` for the default or choose
+`"standard"` or, when configured, `"light"`. The tool returns the task ID
+and tier immediately. `pi_child_wait({})` waits for results or a notice;
+repeat after a notice. `pi_child_wait({ cancel: 4 })` stops child #4 without
+waiting for siblings or rolling back edits.
+
+With **CLI**, Pi Child gives the parent a session-specific command in its instructions.
 It uses a private local socket (a named pipe on Windows), not a global install
 or a change to `PATH`. The shell needs Node.js and access to Pi's local temp
 directory. In Codemode, call the shell tool with the same command.
@@ -124,8 +138,8 @@ covering scope, reporting, delegation and shell timeouts. Pi Context can trim
 the prompt and tool descriptions independently. The default directory is the parent's
 working directory. Use separate worktrees for concurrent edits to the same files.
 The parent model sees the current concurrency, launch limit and child timeout
-in its instructions, refreshed on the next request after changes in `/pi-child`.
-The CLI does not accept model, thinking or limit overrides.
+in the CLI instructions or tool description, refreshed on the next request
+after changes in `/pi-child`. Neither interface accepts model, thinking or limit overrides.
 
 Pi Child pins the configured **child** model’s API and exact base URL when
 the parent accepts a task. At launch, it also checks the base URL resolved
@@ -235,7 +249,7 @@ space, so it can exceed 100%. A ⚠ marks missing estimates. Existing custom
 bar layouts keep this field **Off** until you enable it.
 
 Pi Child uses Pi’s token estimator on tool calls, tool results and intermediate
-assistant text once each. It subtracts a representative shell launch, the
+assistant text once each. It subtracts the direct tool call or a representative shell launch, the
 acknowledgement, notices and the report sent to the parent. It excludes the
 child’s prompt, private reasoning, repeated inputs and final answer. Shell
 quoting, batching and separate wait commands aren’t tracked exactly. If the
@@ -438,10 +452,11 @@ local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact n
 `contextPreset` in `pi-child.json`. Choose **Default** to follow the child
 model's assignment, or use normal discovery if there is none.
 
-Pi Child shares the parent’s delegation instructions through the
+In CLI mode Pi Child shares the parent’s delegation instructions through the
 `system-prompt:preview-v1` event. Pi Context 0.48.0+ uses it at startup.
 The preview shows `<session-dir>/pi-child.cjs` until the first run creates the
-session CLI, then shows its actual path.
+session CLI, then shows its actual path. In Direct tools mode Pi Context uses
+the active tool definitions instead.
 
 `context:sources-v1` supplies UI labels for the parent’s CLI instructions and
 automatic child reports, and for the worker’s execution budget and notices.
