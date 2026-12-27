@@ -6,7 +6,7 @@ the guidance changes, not in CI: `live` uses real model quota.
 | Case | Task | Child | Check |
 |---|---|---|---|
 | `search` | Trace unfamiliar code | expected | Files, symbols and condition named |
-| `known` | Edit one README paragraph | unwanted | Required facts in the paragraph |
+| `known` | Edit one README paragraph | unwanted | Required facts, rest unchanged |
 | `failing` | Fix a failing test | optional | Historical tests |
 | `log` | Analyze 14 session logs | optional | Exact numbers and files |
 | `review` | Review one changed file | optional | Both planted regressions named |
@@ -40,7 +40,8 @@ whether Opus delegates regardless of this extension's guidance.
 
 Sessions run in a sandbox with a copy of the project and temporary home, but
 they can use the network and read the mounted sign-in files. Keep `--out`
-private: it holds full transcripts. Models and child settings are at the top of `run.ts`.
+private: it holds full transcripts. A session that reads the mounted extension is
+scored as incorrect, because its source includes later solutions. Models and child settings are at the top of `run.ts`.
 
 ## Read the results
 

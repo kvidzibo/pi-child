@@ -53,9 +53,19 @@ export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
   return { child, total };
 }
 
+// The extension's own source includes later versions of some tasks' solutions.
+export function peeked(files: SessionEntry[][]) {
+  return files.flat().some(entry => entry.type === "message" && (entry.message.role === "assistant" || entry.message.role === "toolResult") &&
+    /(?<![\w.*-])\/extension\b/.test(JSON.stringify(entry.message.content)));
+}
+
 export function measure(name: string, parent: SessionEntry[], children: SessionEntry[][]) {
   const tasks = finished(parent);
-  const launches = tasks.length || children.length;
+  // Without stats, count tasks rather than transcripts: a retry repeats its prompt.
+  const launches = tasks.length || new Set(children.map((entries, i) => {
+    const prompt = entries.find(entry => entry.type === "message" && entry.message.role === "user");
+    return prompt?.type === "message" && prompt.message.role === "user" ? JSON.stringify(prompt.message.content) : i;
+  })).size;
   const runs = children.map(entries => {
     const times = entries.map(entry => Date.parse(entry.timestamp));
     return { start: Math.min(...times), end: Math.max(...times) };

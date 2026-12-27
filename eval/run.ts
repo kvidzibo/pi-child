@@ -4,10 +4,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, globSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cases, logAnswer, type Case } from "./cases.ts";
-import { measure, prices, summarize, type Row } from "./measure.ts";
+import { measure, peeked, prices, summarize, type Row } from "./measure.ts";
 
 const models: Record<string, { model: string; thinking: string }> = {
   astra: { model: "openai-codex/gpt-6.3-astra", thinking: "medium" },
@@ -100,11 +100,13 @@ function passes(c: Case, work: string) {
 
 function correct(c: Case, work: string, initial: Run["initial"], answer: string) {
   try {
-    return changed(initial, snapshot(work)).every(path => c.edits?.test(path)) &&
+    const after = snapshot(work);
+    // Reject links and pipes before a check follows them out of the project.
+    return changed(initial, after).every(path => c.edits?.test(path) && !/^(link|special)/.test(after[path] ?? "")) &&
       (!c.grade || c.grade(answer, work)) && (!c.tests || passes(c, work));
   } catch (error) {
-    // The model deleted or moved a file the check needs.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    // The model removed, replaced or locked a file the check needs.
+    if (["ENOENT", "ENOTDIR", "EISDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
     throw error;
   }
 }
@@ -132,7 +134,7 @@ interface Run { model: string; variant: "old" | "new"; case: string; rep: number
 
 function transcripts(root: string) {
   let torn = false;
-  const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).map(file =>
+  const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).filter(file => lstatSync(file).isFile()).map(file =>
     read(file).trim().split("\n").flatMap(line => {
       // A killed session can end with half a line.
       try { return [JSON.parse(line) as SessionEntry]; } catch { torn = true; return []; }
@@ -178,7 +180,7 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
   const seconds = (Date.now() - start) / 1000;
   writeFileSync(join(root, "answer.txt"), answer);
   writeFileSync(join(root, "errors.log"), errors);
-  writeFileSync(join(root, "run.json"), JSON.stringify({ model, variant, case: name, rep, status, seconds, initial } satisfies Run));
+  save(join(root, "run.json"), { model, variant, case: name, rep, status, seconds, initial } satisfies Run);
   console.log(model, name, rep, variant, "exit", status, Math.round(seconds) + "s");
 }
 
@@ -187,6 +189,13 @@ function spent(roots: string[]) {
     const { parent, children } = transcripts(root);
     return total + (prices(parent, children).total.cost ?? 0);
   }, 0);
+}
+const attempts = (out: string) => globSync(join(out, "{runs,interrupted}/*"));
+
+// An interrupted write must not look finished when resuming.
+function save(file: string, data: unknown) {
+  writeFileSync(file + ".tmp", JSON.stringify(data, null, 2) + "\n");
+  renameSync(file + ".tmp", file);
 }
 
 async function live(out: string, options: { old: string; new: string; "old-rule"?: string; "new-rule"?: string; models: string; cases: string; reps: string; cap: string }) {
@@ -200,24 +209,25 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   if (names.some(name => !models[name]) || selected.some(name => !cases[name]) || !(reps > 0) || !(cap > 0)) throw new Error("Unknown model or case, or invalid --reps or --cap.");
   if (names.includes("opus") && !options["new-rule"]) console.warn("No Opus rule given. Results will not reflect sessions that load one.");
   // Resuming with other guidance would mix two experiments.
-  const file = join(out, "plan.json"), source = JSON.stringify(plan, null, 2);
+  const file = join(out, "plan.json");
   if (existsSync(file)) {
-    if (read(file) !== source) throw new Error(out + " holds a run with a different setup. Choose another --out.");
+    if (!isDeepStrictEqual(JSON.parse(read(file)), plan)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
   } else {
     mkdirSync(join(out, "runs"), { recursive: true });
-    mkdirSync(join(out, "interrupted"));
+    mkdirSync(join(out, "interrupted"), { recursive: true });
+    rmSync(join(out, "extensions"), { recursive: true, force: true });
     for (const variant of ["old", "new"] as const) {
       // Only what the extension loads. The rest includes this eval's answers.
       unpack(plan[variant], join(out, "extensions", variant), ["index.ts", "src", "bin", "package.json"]);
       mkdirSync(join(out, "extensions", variant, "node_modules"));
     }
-    writeFileSync(file, source);
+    save(file, plan);
   }
   const pairs = Array.from({ length: reps }, (_, i) => i + 1).flatMap(rep => selected.flatMap(name => names.map(model => ({ model, name, rep }))));
   // Old and new run side by side, so provider load affects both.
   const lane = async () => {
     for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
-      const cost = spent(globSync(join(out, "{runs,interrupted}/*")));
+      const cost = spent(attempts(out));
       if (cost >= cap) {
         console.log(`Stopped at $${cost.toFixed(2)}. Rerun with a higher --cap to continue.`);
         pairs.length = 0;
@@ -236,14 +246,14 @@ function score(out: string) {
     const { parent, children, torn } = transcripts(root);
     const measured = measure(run.case, parent, children);
     return { ...rest, ...measured, partialCost: measured.partialCost || torn,
-      correct: status === 0 && correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
+      correct: status === 0 && !peeked([parent, ...children]) && correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
   });
-  writeFileSync(join(out, "scores.json"), JSON.stringify(rows, null, 2) + "\n");
+  save(join(out, "scores.json"), rows);
   console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
     ({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost: +cost.toFixed(3), contextGrowth, seconds: Math.round(seconds) })));
   if (rows.some(row => row.partialCost)) console.log("Some requests have no recorded cost, so totals are lower bounds.");
-  const lost = spent(globSync(join(out, "interrupted/*")));
-  if (lost) console.log(`Interrupted sessions cost another $${lost.toFixed(2)}, not shown in the tables.`);
+  const lost = spent(attempts(out).filter(root => !existsSync(join(root, "run.json"))));
+  if (lost) console.log(`Interrupted sessions cost at least another $${lost.toFixed(2)}, not shown in the tables.`);
   for (const { model, stats, result } of summarize(rows)) {
     console.log(`\n${model}: ${result}`);
     console.table(stats);

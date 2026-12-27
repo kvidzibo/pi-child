@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cases, logAnswer } from "../eval/cases.ts";
-import { measure, searches, summarize, type Row } from "../eval/measure.ts";
+import { measure, peeked, searches, summarize, type Row } from "../eval/measure.ts";
 
 const at = (second: number) => new Date(second * 1000).toISOString();
 const bash = (second: number, command: string, input: number) => ({
@@ -34,6 +34,11 @@ test("eval reads every stats entry and compares parent searches with its childre
   const retried = [children[0], children[0]];
   assert.equal(measure("search", [parent[0], parent[4]], retried).launches, 1);
   assert.equal(measure("search", [parent[0]], children).childCost, 1.5);
+  const prompt = { type: "message", id: "u", parentId: null, timestamp: at(11), message: { role: "user", content: "Find it", timestamp: 0 } } as SessionEntry;
+  assert.equal(measure("search", [parent[0]], [[prompt], [prompt]]).launches, 1);
+  assert.equal(peeked([parent, ...children]), false);
+  assert.equal(peeked([[bash(1, "cat /extension/index.ts", 1)]]), true);
+  assert.equal(peeked([[bash(1, "ls src/extension /work/extension", 1)]]), false);
 });
 
 test("eval grades the log answer exactly", () => {

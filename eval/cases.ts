@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -31,9 +32,13 @@ export const cases: Record<string, Case> = {
     fix: "897ea02", launch: "unwanted", edits: /^README\.md$/,
     prompt: "Edit only the README cost paragraph. Clarify that when a worker confirms it rejected a prompt before the first model request, the attempt still fails and adds $0 unless an extension recorded startup usage. Keep it concise.",
     grade(_answer, work) {
-      const text = readFileSync(join(work, "README.md"), "utf8");
-      const paragraph = text.slice(text.indexOf("Queued children"), text.indexOf("A missing transcript"));
-      return all(paragraph, [/reject/i, /confirm/i, /first model request/i, /fail/i, /\$0/, /extension/i, /startup usage/i]);
+      const split = (text: string) => {
+        const start = text.indexOf("Queued children"), end = text.indexOf("A missing transcript");
+        return { paragraph: text.slice(start, end), rest: text.slice(0, start) + text.slice(end) };
+      };
+      const before = execFileSync("git", ["show", this.fix + "^:README.md"], { cwd: import.meta.dirname, encoding: "utf8" });
+      const { paragraph, rest } = split(readFileSync(join(work, "README.md"), "utf8"));
+      return rest === split(before).rest && all(paragraph, [/reject/i, /confirm/i, /first model request/i, /fail/i, /\$0/, /extension/i, /startup usage/i]);
     },
   },
   failing: {
