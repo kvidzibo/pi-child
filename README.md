@@ -155,8 +155,10 @@ finished before an abort stay in the session without restarting the parent.
 
 If a worker is killed or too blocked to stop its own shell commands, Pi Child
 kills them before reporting the failure or cancellation. On Linux this includes
-background processes the worker started. Elsewhere it needs a live worker, so
-commands can outlive one that was killed outright.
+background processes the worker started. A command that clears its environment
+(`env -i`) can still outlive a worker that was killed outright. On macOS only
+the live worker's process tree is found, so any command can outlive a killed
+worker, and detached background processes can outlive a blocked one.
 
 Each child starts fresh with its own project instructions, tools and extensions,
 not the parent's conversation. Pi Child sends the task and a short addendum

@@ -942,6 +942,8 @@ test("direct waits deliver each report once, whatever a nested script does with 
 const writer = "while :; do echo x >> edits; sleep 0.02; done";
 const shellCall = { id: "shell", index: 0, type: "function", function: { name: "bash", arguments: JSON.stringify({
   command: `echo $$ > tool; setsid sh -c 'echo $$ > leaf; ${writer}' & ${writer}` }) } };
+const clearedCall = { ...shellCall, function: { name: "bash", arguments: JSON.stringify({
+  command: `exec env -i PATH="$PATH" sh -c 'echo $$ > tool; echo $$ > leaf; ${writer}'` }) } };
 const freezeCall = { id: "freeze", index: 1, type: "function", function: { name: "freeze", arguments: "{}" } };
 const freezeTool = `
   import { existsSync, writeFileSync } from "node:fs";
@@ -952,7 +954,7 @@ const freezeTool = `
     pi.registerTool({ name: "freeze", label: "Freeze", description: "Freeze", parameters: { type: "object", properties: {} },
       async execute() {
         while (!existsSync("leaf")) await new Promise(resolve => setTimeout(resolve, 10));
-        writeFileSync("frozen", "");
+        writeFileSync("frozen", "yes");
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
       } });
   }
@@ -960,17 +962,18 @@ const freezeTool = `
 
 async function waitForFile(path: string, signal: AbortSignal) {
   while (true) {
-    const text = await readFile(path, "utf8").catch(() => undefined);
-    if (text !== undefined) return text;
+    const text = await readFile(path, "utf8").catch(() => "");
+    if (text) return text; // The shell creates its files before writing them.
     await delay(10, undefined, { signal });
   }
 }
 
-for (const action of ["killed worker", "cancelled blocked worker"]) {
+for (const action of ["killed worker", "cancelled blocked worker", "cancelled blocked worker with a cleared environment"]) {
   test(`a ${action} stops its shell before reporting and frees the slot`,
       { timeout: 20000, skip: process.platform !== "linux" }, async t => {
     const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
-      complete(res, model, "", action === "killed worker" ? [shellCall] : [shellCall, freezeCall]);
+      complete(res, model, "", action === "killed worker" ? [shellCall] :
+        [action.endsWith("environment") ? clearedCall : shellCall, freezeCall]);
       return true;
     });
     await writeFile(join(agent, "extensions", "freeze.ts"), freezeTool);
@@ -987,11 +990,7 @@ for (const action of ["killed worker", "cancelled blocked worker"]) {
     const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx, config, "do work", work, ...args)
       .finally(async () => { reported = await edits(); }));
     manager.submit("queued", t.signal, async () => "slot reused");
-    for (const file of ["pids", "tool", "leaf"]) {
-      let pid = 0;
-      while (!pid) pid = Number(await waitForFile(join(work, file), t.signal));
-      pids.push(pid);
-    }
+    for (const file of ["pids", "tool", "leaf"]) pids.push(Number(await waitForFile(join(work, file), t.signal)));
     if (action === "killed worker") process.kill(pids[0], "SIGKILL");
     else {
       await waitForFile(join(work, "frozen"), t.signal);
@@ -1062,7 +1061,7 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
     if (phase !== "model") pids.push(Number(await readFile(join(work, "tool"), "utf8")));
     if (phase === "shell and blocking tool") {
       await waitForFile(join(work, "frozen"), t.signal);
-      pids.push(Number(await readFile(join(work, "leaf"), "utf8")));
+      pids.push(Number(await waitForFile(join(work, "leaf"), t.signal)));
     }
     const count = requests.length;
     host.kill("SIGKILL");
