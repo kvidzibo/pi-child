@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerSources } from "./context.ts";
 import { monotonicMs, toolLabel } from "./stalls.ts";
+import { activeTools } from "./submissions.ts";
 import { UsageCounter } from "./usage.ts";
 
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
@@ -49,7 +50,9 @@ export default function guard(pi: ExtensionAPI) {
     }
     if (message === "pi-child-run" || requested) ready.resolve();
   }
-  pi.on("session_start", async () => {
+  let removeGuard: (() => void) | undefined;
+  pi.on("session_start", async (_, ctx) => {
+    removeGuard ??= guardRequests(ctx);
     if (!process.connected) return;
     process.on("message", control);
     process.once("disconnect", ready.resolve);
@@ -76,6 +79,8 @@ export default function guard(pi: ExtensionAPI) {
   });
   pi.on("agent_settled", ({ aborted }) => { settled = !aborted; });
   pi.on("session_shutdown", async ({ reason }, ctx) => {
+    removeGuard?.();
+    removeGuard = undefined;
     process.off("message", control);
     if (reason !== "quit" || !settled || !answerId || !process.connected ||
         ctx.sessionManager.getLeafId() === answerId) return;
@@ -225,22 +230,67 @@ export default function guard(pi: ExtensionAPI) {
   pi.on("session_compact", reportContext);
   pi.on("agent_settled", reportContext);
 
+  function reportRejection(ctx: ExtensionContext) {
+    if (!process.connected) return;
+    // Startup extensions can append usage before Pi creates a transcript.
+    try {
+      countUsage(ctx);
+      const price = counter.price.cost === undefined && !counter.price.partial ? { cost: 0 } : counter.price;
+      process.send?.({ type: "pi-child-rejected", tokens: counter.tokens,
+        workTokens: counter.workTokens ?? 0, ...price }, () => {});
+    } catch {
+      // Never let reporting unblock the prompt.
+    }
+  }
+
+  async function routeError(ctx: ExtensionContext, model: ExtensionContext["model"], thinking: ExtensionContext["thinkingLevel"]) {
+    const provider = process.env.PI_CHILD_PROVIDER;
+    if (provider && !ctx.modelRegistry.getRegisteredProviderIds().includes(provider)) {
+      return "The child must keep the provider extension for " + provider + " enabled.";
+    }
+    if (!model || model.provider + "/" + model.id !== process.env.PI_CHILD_MODEL ||
+        thinking !== process.env.PI_CHILD_THINKING) {
+      return "Child could not select the exact configured model and thinking level.";
+    }
+    const endpoint = await endpointFingerprint(ctx, model);
+    if (!endpoint || endpoint !== process.env.PI_CHILD_ENDPOINT) {
+      return "Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.";
+    }
+  }
+
+  function guardRequests(ctx: ExtensionContext) {
+    const { session } = activeTools(pi, ctx);
+    if (!session) return;
+    const { agent } = session;
+    const prepare = agent.prepareRequest;
+    let dispatched = false;
+    // Pi continues after extension handler errors. prepareRequest instead
+    // runs on every turn and rejects the request before streamFunction.
+    const checked: typeof prepare = async (request, signal) => {
+      const update = await prepare?.(request, signal);
+      // Virtual models own their internal routing. Pin the selected virtual
+      // profile, not the physical model returned by its router.
+      const reason = ctx.model?.api === "pi-virtual"
+        ? await routeError(ctx, ctx.model, ctx.thinkingLevel)
+        : await routeError(ctx, update?.model ?? request.model, update?.thinkingLevel ?? request.thinkingLevel);
+      if (reason) {
+        if (verifiedPrompt && !dispatched) reportRejection(ctx);
+        throw new Error(reason);
+      }
+      dispatched = true;
+      return update ?? undefined;
+    };
+    agent.prepareRequest = checked;
+    return () => {
+      if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
+    };
+  }
+
   pi.on("input", async ({ source }, ctx) => {
     function reject(reason: string) {
       console.error(reason);
-      // Only the initial print prompt is proof of a pre-request rejection.
       // A later extension input can be handled after a paid turn.
-      if (!run && source === "interactive" && process.connected) {
-        // Startup extensions can append usage before Pi creates a transcript.
-        try {
-          countUsage(ctx);
-          const price = counter.price.cost === undefined && !counter.price.partial ? { cost: 0 } : counter.price;
-          process.send?.({ type: "pi-child-rejected", tokens: counter.tokens,
-            workTokens: counter.workTokens ?? 0, ...price }, () => {});
-        } catch {
-          // Pi continues on input handler exceptions. Never let reporting unblock the prompt.
-        }
-      }
+      if (!run && source === "interactive") reportRejection(ctx);
       return { action: "handled" } as const;
     }
     const expected = process.env.PI_CONTEXT_FINGERPRINT;
@@ -251,19 +301,9 @@ export default function guard(pi: ExtensionAPI) {
         return reject("Child preset changed or Pi Context did not load. Check /pi-child and retry.");
       }
     }
-    const provider = process.env.PI_CHILD_PROVIDER;
-    if (provider && !ctx.modelRegistry.getRegisteredProviderIds().includes(provider)) {
-      return reject("The child must keep the provider extension for " + provider + " enabled.");
-    }
-    // A different cwd may have a different catalogue. Reject fuzzy matches and clamping.
-    if (!ctx.model || ctx.model.provider + "/" + ctx.model.id !== process.env.PI_CHILD_MODEL ||
-        ctx.thinkingLevel !== process.env.PI_CHILD_THINKING) {
-      return reject("Child could not select the exact configured model and thinking level.");
-    }
-    const endpoint = await endpointFingerprint(ctx, ctx.model);
-    if (!endpoint || endpoint !== process.env.PI_CHILD_ENDPOINT) {
-      return reject("Child provider endpoint changed or could not be verified. Check the provider configuration in both directories.");
-    }
+    const reason = await routeError(ctx, ctx.model, ctx.thinkingLevel);
+    if (reason) return reject(reason);
+    if (!removeGuard) return reject("Child could not verify the model route at dispatch.");
     // Startup extensions can run the model before the print prompt arrives.
     if (source === "interactive") verifiedPrompt = true;
   });

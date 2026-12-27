@@ -170,6 +170,12 @@ export default function piChild(pi: ExtensionAPI) {
 
   const statsKey = "pi-child-stats";
   let savedCount = 0;
+  let savedLaunches = 0;
+  // User-role history doesn't distinguish automation from a real request.
+  // Save a genuine reset even when that request launches no children.
+  function statsChanged(current: Manager<Answer>) {
+    return current.completed + current.failed !== savedCount || current.launches !== savedLaunches;
+  }
   let settling: Promise<void> | undefined;
   function restoreStats(ctx: ExtensionContext) {
     if (!manager || manager.outstanding) return;
@@ -191,22 +197,18 @@ export default function piChild(pi: ExtensionAPI) {
       }
     }
     const branch = ctx.sessionManager.getBranch();
-    const index = branch.findLastIndex(e => snapshots.has(e.id));
     // Several entries can point at the same snapshot. Replay only this branch.
     const history = [...new Set(branch.filter(e => snapshots.has(e.id)).map(e => snapshots.get(e.id)))];
     manager.restore(history.pop(), history);
-    // Requests without children don't write another snapshot.
-    if (index >= 0 && branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "user")) {
-      manager.newRequest();
-    }
     savedCount = manager.completed + manager.failed;
+    savedLaunches = manager.launches;
     status?.paint();
   }
 
   // /tree may start while an earlier extension is still handling agent_settled.
   pi.on("session_before_tree", async (_, ctx) => {
     if (settling) await settling;
-    else if (manager && (manager.outstanding || manager.completed + manager.failed !== savedCount)) await finish(false, ctx);
+    else if (manager && (manager.outstanding || statsChanged(manager))) await finish(false, ctx);
   });
   pi.on("session_tree", (_event, ctx) => restoreStats(ctx));
 
@@ -432,8 +434,7 @@ export default function piChild(pi: ExtensionAPI) {
     for (const result of finished) {
       pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(current, result, "auto") }, { triggerTurn: false });
     }
-    const count = current.completed + current.failed;
-    if (count !== savedCount) {
+    if (statsChanged(current)) {
       const leaf = ctx.sessionManager.getLeafId();
       const snapshot = await current.snapshot(savedCount);
       if (manager !== current) return;
@@ -445,7 +446,8 @@ export default function piChild(pi: ExtensionAPI) {
         id = entry.parentId;
       }
       pi.appendEntry(statsKey, snapshot);
-      savedCount = count;
+      savedCount = snapshot.completed + snapshot.failed;
+      savedLaunches = snapshot.launches;
     }
   }
   function finish(aborted: boolean, ctx: ExtensionContext) {

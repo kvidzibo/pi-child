@@ -90,9 +90,9 @@ export class Manager<T = unknown> {
   allTasks: Task<T>[] = [];
   completed = 0;
   failed = 0;
+  launches = 0;
   lastFinished?: Task<T>;
   private nextId = 1;
-  private launches = 0;
   private running = 0;
   private pending = new Set<() => void>();
   private lifetime = new AbortController();
@@ -110,11 +110,11 @@ export class Manager<T = unknown> {
     // Persist each prompt once, including work collected before a steer.
     const tasks = this.allTasks.filter(t => t.taskId > savedCount && (t.state === "completed" || t.state === "failed"));
     const currentIds = new Set(this.tasks.map(t => t.taskId));
-    const { completed, failed, lastFinished } = this;
+    const { completed, failed, launches, lastFinished } = this;
     // Wait for usage only at persistence time, never on the result-delivery path.
     await Promise.all(tasks.map(task => task.accounting));
     return {
-      completed, failed, lastId: lastFinished?.taskId,
+      completed, failed, launches, lastId: lastFinished?.taskId,
       tasks: tasks.map(({ taskId, tier, profile, name, state, output, startedAt, finishedAt, tokens, estimatedContextSaved,
         cost, partial, context, toolCalls, wrapRequested, killed }) => ({
         taskId, ...(tier && { tier }), name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
@@ -155,6 +155,10 @@ export class Manager<T = unknown> {
     }
     this.allTasks = [...tasks.values()];
     this.tasks = saved?.tasks.filter(t => !t.priorRequest).map(t => tasks.get(t.taskId)!) ?? [];
+    // The budget can span multiple deltas, and a steer can retain running
+    // children from an earlier budget. Only legacy snapshots rely on rows.
+    this.launches = saved && Number.isSafeInteger(saved.launches) && saved.launches >= 0 && saved.launches < this.nextId
+      ? saved.launches : this.tasks.length;
     this.lastFinished = saved?.lastId === undefined ? undefined : tasks.get(saved.lastId);
   }
 

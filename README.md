@@ -129,9 +129,10 @@ The CLI does not accept model, thinking or limit overrides.
 
 Pi Child pins the configured **child** model’s API and exact base URL when
 the parent accepts a task. At launch, it also checks the base URL resolved
-by provider authentication. If the worker’s directory selects a different
-endpoint, or a required provider extension is missing, the child fails before
-sending the task to the model. Configure the same route in both directories.
+by provider authentication. Before each model request it rechecks the route
+and thinking level, so a later input handler cannot redirect the task. If the
+endpoint differs or a required provider extension is missing, the child fails
+before sending the task. Configure the same route in both directories.
 These checks cover the routes Pi reports, not routing inside custom providers
 or virtual models.
 
@@ -330,7 +331,8 @@ theme’s colours. Other terminals, tmux and screen use text and emoji instead.
 Open `/pi-child` to see task summaries.
 Each accepted call reserves one launch, including queued, cancelled and failed
 calls. New user requests reset the launch budget, not individual model turns.
-Children still running when you steer remain tracked. For queued
+Reloading or navigating the session tree restores the selected branch’s
+consumed launches. Children still running when you steer remain tracked. For queued
 input Pi omits the source on delivery, so only a matching user submission resets
 the budget. If Pi Child cannot distinguish queued user input from automation,
 the entire ambiguous group shares the previous budget. This can include genuine
