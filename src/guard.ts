@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerSources } from "./context.ts";
+import { stopShells } from "./shells.cjs";
 import { monotonicMs, toolLabel } from "./stalls.ts";
 import { activeTools } from "./submissions.ts";
 import { UsageCounter } from "./usage.ts";
@@ -39,8 +40,13 @@ function watchParent(pi: ExtensionAPI) {
   }).unref();
   // Pi installs its signal handlers before starting the session.
   pi.on("session_start", () => { state[1] = 1; });
-  // Pi may finish its cleanup before helpers that ignore TERM.
-  process.once("exit", () => { if (state[0]) process.kill(0, "SIGKILL"); });
+  // Pi may finish its cleanup before helpers that ignore TERM. Another extension
+  // may exit without any, and this ends the lifeline before it can clean up.
+  process.once("exit", code => {
+    if (!state[0]) return;
+    if (code !== 0 && code !== 143) stopShells(process.env.PI_CHILD_RUN_ID, process.pid, process.pid);
+    process.kill(0, "SIGKILL");
+  });
 }
 
 // Explicitly loaded only in the worker, even when the parent used -e.

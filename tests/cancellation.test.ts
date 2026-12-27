@@ -108,10 +108,39 @@ for (const signal of ["SIGTERM", "SIGKILL"] as const) {
   });
 }
 
+for (const [code, survives] of [[0, true], [143, true], [7, false]] as const) {
+  test(`a detached background job ${survives ? "survives" : "stops on"} exit ${code}`, posix, async t => {
+    if (!survives && process.platform !== "linux") return t.skip("Only Linux can find it after the worker exits.");
+    const f = await fixture(t, "ignore");
+    const controller = new AbortController();
+    const result = startTask(f.script.replace("{ stdio:", "{ detached: true, stdio:") + (code === 143
+      ? "process.on('SIGTERM', () => process.exit(143)); setInterval(() => {}, 1000);"
+      : `const ready = setInterval(() => { if (require("node:fs").existsSync("ready")) process.exit(${code}); }, 10);`),
+      f.dir, controller.signal);
+    const settled = code === 143 ? assert.rejects(result, /cancelled/) : result;
+    const [, job] = await f.ready();
+    if (code === 143) controller.abort(new Error("cancelled"));
+    await settled;
+    assert.equal(running(job), survives);
+  });
+}
+
+test("cleanup after exit never signals a process that reused the worker's PID", posix, async t => {
+  const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  t.after(() => { other.kill("SIGKILL"); });
+  const child = await spawnTask(process.execPath, ["-e", "process.exit(7)"], { cwd: tmpdir(), env: process.env });
+  Object.defineProperty(child, "pid", { value: other.pid });
+  assert.deepEqual(await waitForTask(child, t.signal), { code: 7, termination: null });
+  await delay(100);
+  assert.ok(running(other.pid!));
+});
+
 test("interrupting a print-mode parent does not orphan its detached task group", posix, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, "ignore");
   const processModule = new URL("../src/process.ts", import.meta.url).href;
-  const code = `const { spawn } = require("node:child_process"); ${f.script} setInterval(() => {}, 1000);`;
+  // Pi's shells are in their own process group.
+  const script = f.script.replace("{ stdio:", "{ detached: true, stdio:");
+  const code = `const { spawn } = require("node:child_process"); ${script} setInterval(() => {}, 1000);`;
   const parent = spawn(process.execPath, ["--input-type=module", "-e", `
     import { spawnTask, waitForTask } from ${JSON.stringify(processModule)};
     const child = await spawnTask(process.execPath, ["-e", ${JSON.stringify(code)}], { cwd: process.cwd(), env: process.env });

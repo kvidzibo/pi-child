@@ -1,8 +1,10 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { onExit as onParentExit } from "signal-exit";
+import { stopShells } from "./shells.cjs";
 
 const windows = process.platform === "win32";
 const drainMs = 1000;
@@ -16,10 +18,11 @@ export async function spawnTask(file: string, args: string[], options: { cwd: st
   // Nothing uses the lifeline: it closes only when this process is done with
   // the worker or dies, even from SIGKILL. Windows already ends the worker
   // through libuv's job object.
+  const runId = randomUUID();
   const child = spawn(file, args, {
     ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc", "pipe", "pipe"],
     env: { ...options.env, PI_CHILD_ANSWER_FD: String(answerFd),
-      PI_CHILD_LIFELINE_FD: windows ? undefined : String(lifelineFd) },
+      PI_CHILD_LIFELINE_FD: windows ? undefined : String(lifelineFd), PI_CHILD_RUN_ID: runId },
   });
   // Node can return without pipes and emit an error on the next tick.
   // once rejects on that error; only a successful spawn has usable stdio.
@@ -33,14 +36,14 @@ export async function spawnTask(file: string, args: string[], options: { cwd: st
     }
     throw error;
   }
-  return child as ChildProcessWithoutNullStreams;
+  return Object.assign(child as ChildProcessWithoutNullStreams, { runId });
 }
 
-export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal) {
+export function waitForTask(child: Awaited<ReturnType<typeof spawnTask>>, signal: AbortSignal) {
   return new Promise<{ code: number | null; termination: NodeJS.Signals | null }>((resolve, reject) => {
     let exited = false, stopping = false, settled = false;
     // Detached groups no longer receive terminal Ctrl+C along with the parent.
-    const untrack = windows ? undefined : onParentExit(() => killGroup("SIGKILL"));
+    const untrack = windows ? undefined : onParentExit(killAll);
     let drain: NodeJS.Timeout | undefined, force: NodeJS.Timeout | undefined;
 
     function finish(error?: Error) {
@@ -65,13 +68,24 @@ export function waitForTask(child: ChildProcessWithoutNullStreams, signal: Abort
 
     function killGroup(termination: NodeJS.Signals) {
       if (!child.pid) return;
+      if (exited) {
+        // The PID stays reserved while its group has members. If a process has it now, it was reused.
+        try { process.kill(child.pid, 0); return; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return; }
+      }
       try { process.kill(-child.pid, termination); }
       catch { if (!exited) child.kill(termination); }
     }
 
+    function killAll() {
+      // Pi stops its shells before it exits on TERM (143). Leave a successful worker's background jobs alone.
+      if (child.exitCode !== 0 && child.exitCode !== 143) stopShells(child.runId, exited ? undefined : child.pid);
+      killGroup("SIGKILL");
+    }
+
     function forceStop() {
       if (settled) return;
-      if (!windows) killGroup("SIGKILL");
+      if (!windows) killAll();
       else if (!exited) child.kill("SIGKILL");
       finish();
     }
@@ -101,7 +115,7 @@ export function waitForTask(child: ChildProcessWithoutNullStreams, signal: Abort
       } else {
         // A nonzero or signaled exit can leave helpers with independent stdio.
         // Kill them now, but still drain the worker's buffered diagnostics.
-        if (!windows && child.exitCode !== 0) killGroup("SIGKILL");
+        if (!windows && child.exitCode !== 0) killAll();
         // Use a hard deadline, not an idle timer: a descendant may keep writing.
         drain = setTimeout(forceStop, drainMs);
       }
