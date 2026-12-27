@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { openCli, usage, type Command } from "./src/cli.ts";
-import { configured, defaults, loadSettings, menu, type Settings } from "./src/config.ts";
+import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "./src/config.ts";
 import { registerSources } from "./src/context.ts";
 import { Manager, tierLabel, type Outcome, type Tier } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
@@ -37,6 +37,7 @@ export default function piChild(pi: ExtensionAPI) {
   if (Number(process.env.PI_SUBAGENT_DEPTH) >= 1) return;
 
   pi.registerMessageRenderer("pi-child", renderReport);
+  const scope = new SessionSettings();
   let settings: Settings = defaults;
   // Pi can hide tools but cannot unregister them. Keep one interface for the
   // lifetime of the manager, even when another session edits the config.
@@ -311,8 +312,12 @@ export default function piChild(pi: ExtensionAPI) {
 
   function bindStatus(ctx: ExtensionContext) {
     status?.clear();
-    status = manager && ctx.mode === "tui" ? footer(ctx.ui, manager, settings.bottomBar, settings.view, undefined,
-      ctx.getContextUsage()?.contextWindow) : undefined;
+    status = manager && ctx.mode === "tui" ? footer(ctx.ui, manager, settings.bottomBar, settings.view,
+      async (base, view, signal) => {
+        if (!await saveView(base, view, signal, scope)) return false;
+        settings = { ...settings, view };
+        return true;
+      }, ctx.getContextUsage()?.contextWindow) : undefined;
   }
 
   pi.on("model_select", (_, ctx) => status?.setWindow(ctx.getContextUsage()?.contextWindow));
@@ -321,9 +326,18 @@ export default function piChild(pi: ExtensionAPI) {
     return configured(ctx, settings) || (settings.light && configured(ctx, settings.light));
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  // A reload replaces the extension, not the live session manager. Hand off
+  // only in memory: neither transcripts nor forks should inherit overrides.
+  const handoff = Symbol.for("@kvidzibo/pi-child/settings-v1");
+  type Host = { [handoff]?: Partial<Settings> };
+  pi.on("session_start", async ({ reason }, ctx) => {
     try {
-      const loaded = manager ? settings : await loadSettings();
+      if (reason === "reload") {
+        const host = ctx.sessionManager as Host;
+        if (host[handoff]) scope.overrides = host[handoff];
+        delete host[handoff];
+      }
+      const loaded = manager ? settings : await loadSettings(scope);
       // Concurrent binds can both reach the await. Only the first installs
       // observers, but every bind can replace the UI.
       if (!manager) {
@@ -338,8 +352,10 @@ export default function piChild(pi: ExtensionAPI) {
   });
 
   let editing: AbortController | undefined;
-  pi.on("session_shutdown", ({ reason }) => {
+  pi.on("session_shutdown", ({ reason }, ctx) => {
     editing?.abort();
+    if (reason === "reload") (ctx.sessionManager as Host)[handoff] = scope.overrides;
+    scope.overrides = {};
     return stop(reason === "reload");
   });
   pi.on("input", (event, ctx) => {
@@ -554,7 +570,8 @@ export default function piChild(pi: ExtensionAPI) {
           settings = next;
           if (activeInterface && next.agentInterface !== previous.agentInterface) {
             ctx.ui.notify(next.agentInterface === activeInterface ? "Agent interface unchanged in this session." :
-              "Agent interface saved. Use /reload or start a new session to switch.", "info");
+              scope.overrides.agentInterface ? "Use /reload to switch the agent interface in this session." :
+                "Agent interface saved. Use /reload or start a new session to switch.", "info");
           }
           if (!manager) {
             if (ready(ctx)) {
@@ -570,7 +587,7 @@ export default function piChild(pi: ExtensionAPI) {
                 previous.timeoutMinutes !== settings.timeoutMinutes)) pi.registerTool(runTool());
           }
         }, () => manager?.tasks ?? [], editing.signal,
-          items => status?.setBar(items ?? settings.bottomBar), () => manager?.allTasks ?? []);
+          items => status?.setBar(items ?? settings.bottomBar), () => manager?.allTasks ?? [], scope);
       } finally {
         editing = undefined;
       }

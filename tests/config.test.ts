@@ -10,7 +10,7 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
-import { configured, defaults, loadSettings, menu, saveView } from "../src/config.ts";
+import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -631,7 +631,7 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
         options: Parameters<ExtensionContext["ui"]["custom"]>[1]) {
         if (options?.blocked?.message === "Pi Child settings") {
           assert.equal(hint, undefined);
-          return ++menuVisits <= 2 ? 0 : undefined; // Model
+          return ++menuVisits <= 2 ? 1 : undefined; // Model
         }
         let selected: unknown;
         const tui = { requestRender() {} } as Parameters<typeof factory>[0];
@@ -690,6 +690,112 @@ function tuiMenu(steps: ((screen: () => string, key: (...data: string[]) => void
   return { mode: "tui", ui } as unknown as ExtensionCommandContext;
 }
 
+test("scope switches persist only the preference and keep saved edits separate from live overrides", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const original = { concurrency: 3, unrelated: true };
+  await writeFile(file, JSON.stringify(original));
+  const session = new SessionSettings();
+  const changes: Settings[] = [];
+  const open = (steps: Parameters<typeof tuiMenu>[0], input = "") => {
+    const ctx = tuiMenu(steps);
+    ctx.ui.input = async () => input;
+    return menu(noContext, ctx, next => changes.push(next), () => [], undefined, undefined, undefined, session);
+  };
+  await open([
+    (screen, key) => {
+      assert.match(screen(), /→ Apply changes to +Saved settings/);
+      assert.match(screen(), /Enter switch/);
+      key("\r");
+    },
+    (screen, key) => {
+      assert.match(screen(), /→ Apply changes to +This session only/);
+      key("j", "j", "j", "j", "j");
+      assert.match(screen(), /→ Max concurrent children/);
+      key("\r");
+    },
+    (screen, key) => {
+      assert.match(screen(), /Max concurrent children +2 +\(saved: 3\)/);
+      key("\x1b");
+    },
+  ], "2");
+  assert.deepEqual(changes.map(s => s.concurrency), [2]);
+  const stored = await readFile(file, "utf8");
+  assert.deepEqual(JSON.parse(stored), { ...original, settingsScope: "session" });
+  const other = new SessionSettings();
+  assert.equal((await loadSettings(other)).concurrency, 3);
+  assert.ok(other.sessionOnly);
+  const custom = { ...defaultView, completed: false };
+  assert.ok(await saveView(defaultView, custom, new AbortController().signal, session));
+  assert.equal(await readFile(file, "utf8"), stored);
+
+  await open([
+    (screen, key) => {
+      assert.match(screen(), /Children list +Custom +\(saved: Default\)/);
+      key("\r");
+    },
+    (screen, key) => {
+      assert.match(screen(), /Max concurrent children +3 +\(session: 2\)/);
+      key("j", "j", "j", "j", "j", "j", "\r");
+    },
+    (_, key) => key("\x1b"),
+  ], "12");
+  assert.partialDeepStrictEqual(changes.at(-1), { concurrency: 2, launches: 12, view: custom });
+  const saved = await loadSettings(other);
+  assert.equal(other.sessionOnly, false);
+  assert.equal(saved.concurrency, 3);
+  assert.equal(saved.launches, 12);
+  assert.equal(saved.view, undefined);
+
+  await open([(_, key) => key("j", "j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
+  assert.equal(changes.at(-1)?.concurrency, 4);
+  assert.deepEqual(session.overrides, { view: custom });
+});
+
+test("explicit session values survive later saved changes even when the original values matched", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const initial = { settingsScope: "session", concurrency: 3, agentInterface: "cli" };
+  await writeFile(file, JSON.stringify(initial));
+  const session = new SessionSettings();
+  const choices = ["Agent interface", "CLI", "Max concurrent"];
+  const ctx = { ui: {
+    select(_title: string, rows: string[]) {
+      const choice = choices.shift();
+      return choice && rows.find(row => row.startsWith(choice));
+    },
+    async input() {
+      await writeFile(file, JSON.stringify({ ...initial, concurrency: 8, agentInterface: "tools" }));
+      return "3";
+    },
+  } } as unknown as ExtensionCommandContext;
+  await menu(noContext, ctx, () => {}, () => [], undefined, undefined, undefined, session);
+  assert.partialDeepStrictEqual(await loadSettings(session), { concurrency: 3, agentInterface: "cli" });
+  assert.partialDeepStrictEqual(await loadSettings(), { concurrency: 8, agentInterface: "tools" });
+});
+
+test("session-only resets can mask saved profiles and stall settings without writing them", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const source = JSON.stringify({ settingsScope: "session", light: { model: "fixture/light", thinking: "off" },
+    stalls: { enabled: false } });
+  await writeFile(file, source);
+  const choices = ["Remove Light", "Stall detection", "Restore defaults"];
+  const ctx = { ui: {
+    select(_title: string, rows: string[]) {
+      const choice = choices.shift();
+      return choice && rows.find(row => row.startsWith(choice));
+    },
+    confirm: async () => true,
+  } } as unknown as ExtensionCommandContext;
+  const session = new SessionSettings();
+  await menu(noContext, ctx, () => {}, () => [], undefined, undefined, undefined, session);
+  const live = await loadSettings(session);
+  assert.equal(live.light, undefined);
+  assert.equal(live.stalls, undefined);
+  assert.equal(await readFile(file, "utf8"), source);
+});
+
 test("guided Children list previews branch history and shares saved views with F3", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
@@ -705,7 +811,7 @@ test("guided Children list previews branch history and shares saved views with F
     assert.doesNotMatch(screen(), /Pi Context/);
     assert.match(screen(), /Light model +Off/);
     assert.match(screen(), /Agent interface +CLI/);
-    for (let i = 0; i < 9; i++) key("j");
+    for (let i = 0; i < 10; i++) key("j");
     assert.match(screen(), /→ Children list/);
     key("\r");
   };

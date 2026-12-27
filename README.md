@@ -62,10 +62,23 @@ work. Child transcripts are saved separately, even when using `--no-session`.
 
 In the terminal, both model settings use Pi's `/model` picker. Type to search and press
 Tab to switch between scoped and all models when a scope is configured.
-Enter or Ctrl+S opens **Thinking**. Confirm a level to save the child model
+Enter or Ctrl+S opens **Thinking**. Confirm a level to set the child model
 without changing the parent or Pi's default. RPC uses a plain selection list.
 
-Pi Child settings are saved immediately to `pi-child.json` in Pi's agent directory.
+In `/pi-child`, press Enter on **Apply changes to** to switch between:
+
+- **Saved settings** (initial default): edits are saved immediately to
+  `pi-child.json` in Pi's agent directory.
+- **This session only**: edits take effect in this parent without changing
+  saved values. They survive `/reload`, but not quitting, starting a new
+  session, resuming a session or forking.
+
+Pi Child remembers the last scope globally as `settingsScope`. Switching
+scopes doesn't copy or discard overrides. For example, you can lower
+**Max concurrent children** to 2 for this session and still see the saved
+limit of 3. Editing the saved limit replaces its override without affecting
+other temporary settings.
+
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.
@@ -74,8 +87,8 @@ and automatically in every parent session, including after `/new`, `/resume`,
 forks and reloads. Child sessions get neither delegation interface nor the menu.
 
 Choose **/pi-child → Agent interface** to change how the parent delegates.
-The choice is saved immediately as `agentInterface` in `pi-child.json`. If
-Pi Child is already running, use `/reload` or start a new session to switch.
+If Pi Child is already running, use `/reload` to switch. A saved
+`agentInterface` also applies to new sessions.
 Until then the parent and Pi Context preview keep the current interface.
 
 - **CLI** (`"cli"`, default) uses `bash` or `powershell`. Allow at least one.
@@ -269,7 +282,7 @@ and seven for cost, even before the first price arrives. In narrow panes it
 hides the price before sacrificing elapsed time; activity uses spare room
 after warnings. A subtotal and its ⚠ are shown together or not at all.
 The examples show sample values while the footer previews live data.
-Press Enter to save in `pi-child.json` or Esc to discard changes.
+Press Enter to apply in the selected scope or Esc to discard changes.
 
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
@@ -308,7 +321,8 @@ as you edit.
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.
 Scroll the preview with PgUp/PgDn or the wheel. On short terminals, use the
 wheel over the settings to reach hidden rows. Press R to preview defaults,
-Enter to save in `pi-child.json`, or Esc to discard changes. In the list,
+Enter to apply in the selected scope, or Esc to discard changes. F3 edits
+the current view, so an existing session-only view stays temporary. In the list,
 use **[ more ]** or **[ less ]** for one shortened prompt, **F4** for all,
 and **F6** to restore the default list. These display settings never change
 which tasks run or which results reach the parent.
@@ -448,9 +462,9 @@ and never change the independent child timeout.
 
 [Pi Context](https://github.com/kvidzibo/pi-context) is optional. With version
 0.36.0+ loaded in the parent, open **/pi-child → Pi Context** to choose a saved
-local copy of a preset such as **Bundled · Worker**. Pi Child saves its exact name as
-`contextPreset` in `pi-child.json`. Choose **Default** to follow the child
-model's assignment, or use normal discovery if there is none.
+local copy of a preset such as **Bundled · Worker**. In the saved scope, Pi Child
+stores its exact name as `contextPreset` in `pi-child.json`. Choose **Default**
+to follow the child model's assignment, or use normal discovery if there is none.
 
 In CLI mode Pi Child shares the parent’s delegation instructions through the
 `system-prompt:preview-v1` event. Pi Context 0.48.0+ uses it at startup.
