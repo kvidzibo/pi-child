@@ -20,7 +20,7 @@ export const lightRequestLimit = 3_000;
 const lightOutputLimit = 5_000;
 
 function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
-  const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
+  const timeout = `Shell timeouts are in seconds (${commandTimeout ? `default ${commandTimeout}` : "no default"}).`;
   if (tier === "light") {
     // Match enabled, visible rule IDs, never a preset name (local copies can be edited).
     const rules = [
