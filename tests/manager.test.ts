@@ -153,6 +153,34 @@ test("cancelled queue entries never start, disabling stops running and pending t
   assert.equal(manager.lastFinished?.taskId, 1);
 });
 
+test("restoring incremental snapshots charges every reservation, not just the last delta", async () => {
+  const limits = { concurrency: 1, launches: 3, timeoutMinutes: 1 };
+  const original = new Manager(limits, () => {});
+  original.submit("failed", undefined, async () => { throw new Error("failure"); });
+  await original.collect(true);
+  const first = await original.snapshot();
+  const cancel = new AbortController();
+  original.submit("running", undefined, async () => "done");
+  original.submit("queued", cancel.signal, async () => assert.fail("cancelled before start"));
+  cancel.abort();
+  await original.collect(true);
+  const last = await original.snapshot(1);
+  assert.equal(last.tasks[1].elapsed, null);
+  const restored = new Manager(limits, () => {});
+  restored.restore(last, [first]);
+  const submit = () => restored.submit("next", undefined, async () => "done");
+  assert.throws(submit, /limit reached/);
+
+  // Legacy snapshots have only the current request's task rows to go on.
+  restored.restore({ completed: 1, failed: 2, tasks: [...first.tasks, ...last.tasks] });
+  assert.throws(submit, /limit reached/);
+  restored.restore(first);
+  assert.equal(submit(), 2);
+  assert.equal(submit(), 3);
+  assert.throws(submit, /limit reached/);
+  await restored.collect(true);
+});
+
 test("wrap-up is one-shot, preserves live calls and can finish normally across a steer", async t => {
   const update = t.mock.fn();
   const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, update);
@@ -181,6 +209,8 @@ test("wrap-up is one-shot, preserves live calls and can finish normally across a
   assert.equal(manager.tasks[0].wrapRequested, true);
   manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], toolCalls: -1 }] });
   assert.equal(manager.tasks[0].toolCalls, undefined);
+  assert.equal(manager.submit("after steer", undefined, async () => "done"), 2);
+  await manager.collect(true);
 });
 
 test("killing a requested child delivers one failure, preserves siblings and admits the queued task", async t => {

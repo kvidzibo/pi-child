@@ -266,4 +266,56 @@ test("child session stats persist at settlement and survive reload, but not a fr
   fresh.dispose();
   assert.equal(existsSync(afterStall.cli), false);
   assert.ok(existsSync(resumed.cli), "disposing a second session must not close the first CLI");
+
+  await writeFile(join(dir, "pi-child.json"), JSON.stringify({ model: "fixture/model", thinking: "off", launches: 1 }));
+  for (const path of ["idle reload", "tree after childless automation"]) {
+    await t.test(`an exhausted request stays exhausted on ${path}`, async t => {
+      const restore = t.mock.method(Manager.prototype, "restore");
+      const sdk = await createSession();
+      const first = await prompt(sdk, [path === "idle reload" ? "completed" : "failed"]);
+      const answer = () => sdk.sessionManager.getBranch().findLast(e =>
+        e.type === "message" && e.message.role === "assistant")!.id;
+      const spent = answer();
+      if (path === "idle reload") {
+        await sdk.reload();
+      } else {
+        await sdk.prompt("automated housekeeping", { source: "extension" });
+        const automated = answer();
+        sdk.setSessionName("Move past the reply");
+        await sdk.navigateTree(automated);
+      }
+      const manager = restore.mock.calls.at(-1)!.this as ChildManager;
+      assert.equal(manager === first.manager, path !== "idle reload");
+      const attempts: string[] = [];
+      async function attempt(text: string) {
+        const unsubscribe = sdk.subscribe(event => {
+          if (event.type !== "message_start" || event.message.role !== "user") return;
+          try {
+            manager.submit(text, undefined, async () => { throw new Error("fixture failure"); });
+            attempts.push("accepted");
+          } catch (error) {
+            attempts.push((error as Error).message);
+          }
+        });
+        try { await sdk.prompt(text, { source: "extension" }); }
+        finally { unsubscribe(); }
+      }
+      await attempt("automated additional launch");
+      assert.match(attempts[0], /launch limit reached/);
+      assert.equal(requests.mock.callCount(), 1);
+
+      // A childless real prompt resets once. Its reply and the older spent
+      // reply must keep distinct budgets even when branching from either.
+      await prompt(sdk, []);
+      const unspent = answer();
+      await sdk.navigateTree(spent);
+      await attempt("still exhausted");
+      assert.match(attempts[1], /launch limit reached/);
+      await sdk.navigateTree(unspent);
+      await attempt("spend fresh allowance");
+      assert.equal(attempts[2], "accepted");
+      assert.equal(requests.mock.callCount(), 1);
+      assert.deepEqual(errors, []);
+    });
+  }
 });

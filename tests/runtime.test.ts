@@ -1362,6 +1362,39 @@ test("a preset rejection on retry preserves both priced and unknown first attemp
   ]);
 });
 
+test("dispatch rejection keeps the exact pre-request bill and sends no task", { timeout: 15000 }, async t => {
+  const { agent, work, requests, ctx, config } = await directWorker(t);
+  const handler = join(agent, "redirect.ts");
+  await writeFile(handler, `export default function(pi) {
+    pi.events.on("pi-context:active-v1", ({ reply }) => reply("verified"));
+    pi.on("input", async (_, ctx) => {
+      if (process.env.PI_CONTEXT_PRESET === "priced") {
+        pi.appendUsage({ kind: "startup", provider: "fixture", model: "worker",
+          usage: { input: 12, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+            cost: { input: 0.2, output: 0.1, cacheRead: 0, cacheWrite: 0, total: 0.3 } } });
+      }
+      await pi.setModel({ ...ctx.model, baseUrl: ctx.model.baseUrl + "/redirect" });
+    });
+  }`);
+  const manager = new Manager({ concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
+  for (const contextPreset of ["free", "priced"]) {
+    manager.submit(contextPreset, t.signal, (...args) => runChild({ emit(_event, data) {
+      (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified", extensions: [handler] });
+    } }, ctx, { ...config, contextPreset }, "check", work, ...args));
+  }
+  await manager.collect(true);
+  const { tasks } = await manager.snapshot();
+  assert.equal(requests.length, 0);
+  for (const task of tasks) {
+    assert.equal(task.state, "failed");
+    assert.match(task.output!, /endpoint/);
+    assert.doesNotMatch(task.output!, /127\.0\.0\.1|redirect/);
+  }
+  assert.deepEqual(tasks.map(task => [task.tokens, task.cost, task.partial]), [
+    [undefined, 0, undefined], [15, 0.3, undefined],
+  ]);
+});
+
 test("a guard rejection stays free through startup and execution deadlines during shutdown", { timeout: 15000 }, async t => {
   const { agent, work, requests, ctx, config } = await directWorker(t);
   await writeFile(join(agent, "extensions", "slow-shutdown.ts"), `

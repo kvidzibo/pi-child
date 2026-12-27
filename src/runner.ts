@@ -202,6 +202,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
           });
         }
       } else if (message.type === "pi-child-context" || message.type === "pi-child-rejected") {
+        // A dispatch rejection ends the turn with a synthetic empty usage
+        // entry. It must not downgrade the guard's definitive startup bill.
+        if (rejectedBeforeStart) return;
         if ("cost" in message && validCost(message.cost)) live.cost = Math.max(live.cost ?? 0, message.cost);
         if ("partial" in message && message.partial === true) live.partial = true;
         if ("workTokens" in message && typeof message.workTokens === "number" &&
