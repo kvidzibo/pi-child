@@ -1,0 +1,227 @@
+// See README.md. "live" uses real model quota. "fixtures" and "score" are offline.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { cases, logAnswer, type Case } from "./cases.ts";
+import { measure, summarize, type Row } from "./measure.ts";
+
+const models: Record<string, { model: string; thinking: string }> = {
+  astra: { model: "openai-codex/gpt-6.3-astra", thinking: "medium" },
+  opus: { model: "claude-bridge/claude-opus-5-6", thinking: "low" },
+};
+const childSettings = {
+  model: "openai-codex/gpt-6.3-astra", thinking: "medium",
+  light: { model: "openai-codex/gpt-6.1-terra", thinking: "low" },
+  concurrency: 5, launches: 90, timeoutMinutes: 10,
+};
+const system = "Work only in the current project. Do not commit, install, access the network or change settings. " +
+  "Dependencies are installed. Use targeted tests, not the full suite. Keep the final answer concise.";
+
+const repo = resolve(import.meta.dirname, "..");
+const deps = realpathSync(join(repo, "node_modules"));
+const node = realpathSync(process.execPath);
+const agent = join(homedir(), ".pi/agent");
+const read = (path: string) => readFileSync(path, "utf8");
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1e8 });
+
+function unpack(ref: string, dir: string) {
+  mkdirSync(dir, { recursive: true });
+  execFileSync("tar", ["-xf", "-"], { cwd: dir, input: execFileSync("git", ["archive", ref], { cwd: repo, maxBuffer: 1e8 }) });
+}
+
+function addTests({ fix, tests = [] }: Case, work: string) {
+  for (const name of tests) writeFileSync(join(work, `tests/${name}.test.ts`), git(repo, "show", `${fix}:tests/${name}.test.ts`));
+}
+
+// What the model sees: one commit, plus an uncommitted change when reviewing.
+function prepare(c: Case, work: string) {
+  if (c.fix) unpack(c.fix + "^", work);
+  if (c.showTests) addTests(c, work);
+  c.setup?.(work);
+  git(work, "init", "-q", "-b", "trial");
+  git(work, "add", ".");
+  git(work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Initial snapshot");
+  c.change?.(work);
+}
+const state = (work: string) => git(work, "status", "--porcelain", "-uall") + git(work, "diff", "HEAD");
+
+function box(work: string, extra: string[], command: string[]) {
+  const mounts = ["/usr", "/etc/ssl/certs", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/hosts", "/etc/passwd", "/etc/group"];
+  return ["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--new-session", "--clearenv",
+    ...mounts.flatMap(path => ["--ro-bind", path, path]),
+    ...["bin", "lib", "lib64"].flatMap(path => ["--symlink", "usr/" + path, "/" + path]),
+    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/run",
+    "--ro-bind", node, "/local/node", "--bind", work, "/work", "--ro-bind", deps, "/work/node_modules",
+    "--setenv", "PATH", "/local:/usr/bin:/bin", "--setenv", "HOME", "/home/eval", "--setenv", "LANG", "C.UTF-8",
+    "--chdir", "/work", ...extra, ...command];
+}
+
+// Model-written code runs here, so keep it offline and away from the real home.
+function passes(c: Case, work: string) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-child-grade-"));
+  try {
+    unpack(c.fix!, dir);
+    for (const path of ["index.ts", "src", "bin"]) {
+      rmSync(join(dir, path), { recursive: true });
+      cpSync(join(work, path), join(dir, path), { recursive: true });
+    }
+    const files = c.tests!.map(name => `tests/${name}.test.ts`);
+    return spawnSync("bwrap", box(dir, ["--unshare-net", "--dir", "/home/eval"], ["node", "--test", ...files]), { timeout: 120_000 }).status === 0;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function fixtures() {
+  const dir = mkdtempSync(join(tmpdir(), "pi-child-fixtures-"));
+  try {
+    for (const [name, c] of Object.entries(cases)) {
+      const work = join(dir, name);
+      prepare(c, work);
+      const solved = join(dir, name + "-solved");
+      if (c.tests) unpack(c.fix!, solved);
+      const ok = c.tests ? !passes(c, work) && passes(c, solved)
+        : name === "log" ? c.grade!(JSON.stringify(logAnswer()), work) : !c.grade!("", work);
+      console.log(name, ok ? "ok" : "BROKEN");
+      if (!ok) process.exitCode = 1;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+interface Plan { old: string; new: string; oldRule: string; newRule: string; pi: string; models: typeof models; childSettings: typeof childSettings }
+interface Run { model: string; variant: "old" | "new"; case: string; rep: number; status: number | null; seconds: number; initial: string }
+
+function transcripts(root: string) {
+  const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).map(file =>
+    read(file).trim().split("\n").flatMap(line => {
+      // A killed session can end with half a line.
+      try { return [JSON.parse(line) as SessionEntry]; } catch { return []; }
+    }));
+  return { parent: load("sessions/*/*.jsonl").flat(), children: load("pi-child/sessions/*/*.jsonl") };
+}
+
+const runs = (out: string) => globSync(join(out, "runs/*/run.json")).sort().map(file =>
+  ({ root: dirname(file), run: JSON.parse(read(file)) as Run }));
+
+async function session(out: string, plan: Plan, model: string, name: string, rep: number, variant: "old" | "new") {
+  const root = join(out, "runs", [model, name, rep, variant].join("-"));
+  if (existsSync(join(root, "run.json"))) return;
+  // Left behind by an interrupted batch.
+  rmSync(root, { recursive: true, force: true });
+  const work = join(root, "work"), home = join(root, "home"), config = join(home, ".pi/agent");
+  mkdirSync(work, { recursive: true });
+  prepare(cases[name], work);
+  const initial = state(work);
+  mkdirSync(config, { recursive: true });
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(config, "pi-child.json"), JSON.stringify(childSettings));
+  writeFileSync(join(config, "claude-bridge.json"), JSON.stringify({ provider: { systemPromptPreset: false, userSettings: false } }));
+  const bridge = model === "opus";
+  const rule = bridge ? plan[`${variant}Rule`] + "\n" : "";
+  const args = box(work, [
+    "--setenv", "PI_SKIP_VERSION_CHECK", "1", "--bind", home, "/home/eval",
+    "--ro-bind", join(agent, "auth.json"), "/home/eval/.pi/agent/auth.json", "--ro-bind", join(agent, "bin/rg"), "/local/rg",
+    "--ro-bind", join(agent, "install/releases", plan.pi), "/pi",
+    ...bridge ? ["--ro-bind", join(agent, "npm/node_modules"), "/bridge/node_modules",
+      "--ro-bind", join(homedir(), ".claude/.credentials.json"), "/home/eval/.claude/.credentials.json"] : [],
+    "--ro-bind", join(out, "extensions", variant), "/extension", "--ro-bind", deps, "/extension/node_modules",
+  ], ["node", "/pi/node_modules/.bin/pi", "--print", "--no-approve", "--no-context-files", "--no-extensions", "-e", "/extension/index.ts",
+    ...bridge ? ["-e", "/bridge/node_modules/pi-claude-bridge"] : [],
+    "--model", models[model].model, "--thinking", models[model].thinking, "--append-system-prompt", rule + system, cases[name].prompt]);
+  const start = Date.now();
+  const child = spawn("bwrap", args, { stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000, killSignal: "SIGKILL" });
+  let answer = "", errors = "";
+  child.stdout.on("data", chunk => { answer += chunk; });
+  child.stderr.on("data", chunk => { errors += chunk; });
+  const status = await new Promise<number | null>((done, fail) => child.on("error", fail).on("close", done));
+  const seconds = (Date.now() - start) / 1000;
+  writeFileSync(join(root, "answer.txt"), answer);
+  writeFileSync(join(root, "errors.log"), errors);
+  writeFileSync(join(root, "run.json"), JSON.stringify({ model, variant, case: name, rep, status, seconds, initial } satisfies Run));
+  console.log(model, name, rep, variant, "exit", status, Math.round(seconds) + "s");
+}
+
+function spent(out: string) {
+  return runs(out).reduce((total, { root, run }) => {
+    const { parent, children } = transcripts(root);
+    return total + measure(run.case, parent, children).cost;
+  }, 0);
+}
+
+async function live(out: string, options: { old: string; new: string; "old-rule"?: string; "new-rule"?: string; models: string; cases: string; reps: string; cap: string }) {
+  const rule = (file?: string) => file ? read(file).trim() : "";
+  const commit = (ref: string) => git(repo, "rev-parse", ref + "^{commit}").trim();
+  const pi = readdirSync(join(agent, "install/releases")).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1)!;
+  const plan: Plan = { old: commit(options.old), new: commit(options.new), oldRule: rule(options["old-rule"]), newRule: rule(options["new-rule"]),
+    pi, models, childSettings };
+  const names = options.models.split(","), selected = options.cases.split(",");
+  const reps = Number(options.reps), cap = Number(options.cap);
+  if (names.some(name => !models[name]) || selected.some(name => !cases[name]) || !(reps > 0) || !(cap > 0)) throw new Error("Unknown model or case, or invalid --reps or --cap.");
+  if (names.includes("opus") && !options["new-rule"]) console.warn("No Opus rule given. Results will not reflect sessions that load one.");
+  // Resuming with other guidance would mix two experiments.
+  const file = join(out, "plan.json"), source = JSON.stringify(plan, null, 2);
+  if (existsSync(file)) {
+    if (read(file) !== source) throw new Error(out + " holds a run with a different setup. Choose another --out.");
+  } else {
+    mkdirSync(join(out, "runs"), { recursive: true });
+    for (const variant of ["old", "new"] as const) {
+      unpack(plan[variant], join(out, "extensions", variant));
+      mkdirSync(join(out, "extensions", variant, "node_modules"));
+    }
+    writeFileSync(file, source);
+  }
+  const pairs = Array.from({ length: reps }, (_, i) => i + 1).flatMap(rep => selected.flatMap(name => names.map(model => ({ model, name, rep }))));
+  // Old and new run side by side, so provider load affects both.
+  const lane = async () => {
+    for (let pair = pairs.shift(); pair; pair = pairs.shift()) {
+      const cost = spent(out);
+      if (cost >= cap) {
+        console.log(`Stopped at $${cost.toFixed(2)}. Rerun with a higher --cap to continue.`);
+        pairs.length = 0;
+        return;
+      }
+      const { model, name, rep } = pair;
+      await Promise.all((["old", "new"] as const).map(variant => session(out, plan, model, name, rep, variant)));
+    }
+  };
+  await Promise.all([lane(), lane()]);
+}
+
+function score(out: string) {
+  const rows = runs(out).map(({ root, run }): Row => {
+    const { status, initial, ...rest } = run;
+    const c = cases[run.case], work = join(root, "work");
+    const { parent, children } = transcripts(root);
+    const correct = status === 0 && (!c.readOnly || state(work) === initial) &&
+      (!c.grade || c.grade(read(join(root, "answer.txt")), work)) && (!c.tests || passes(c, work));
+    return { ...rest, correct, ...measure(run.case, parent, children) };
+  });
+  writeFileSync(join(out, "scores.json"), JSON.stringify(rows, null, 2) + "\n");
+  console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
+    ({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost: +cost.toFixed(3), contextGrowth, seconds: Math.round(seconds) })));
+  if (rows.some(row => row.partialCost)) console.log("Some requests have no recorded cost, so totals are lower bounds.");
+  for (const { model, stats, result } of summarize(rows)) {
+    console.log(`\n${model}: ${result}`);
+    console.table(stats);
+  }
+}
+
+const { positionals: [mode], values } = parseArgs({ allowPositionals: true, options: {
+  out: { type: "string" }, old: { type: "string", default: "origin/main" }, new: { type: "string", default: "HEAD" },
+  "old-rule": { type: "string" }, "new-rule": { type: "string" },
+  models: { type: "string", default: "astra" }, cases: { type: "string", default: Object.keys(cases).join() },
+  reps: { type: "string", default: "2" }, cap: { type: "string", default: "10" },
+} });
+// Transcripts and copied work are private.
+process.umask(0o077);
+if (mode === "fixtures") fixtures();
+else if ((mode === "live" || mode === "score") && values.out) {
+  const out = resolve(values.out);
+  if (mode === "live") await live(out, values);
+  score(out);
+} else throw new Error("Usage: node eval/run.ts fixtures | live --out DIR [options] | score --out DIR");
