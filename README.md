@@ -42,9 +42,9 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 Once the launch budget runs out, finish the work directly.
 
-- **Light** is the default once configured. Use Light to protect your context
-  by delegating broad searches, cross-repo lookups and summarization of large
-  outputs. Batch related checks.
+- **Light** is the default once configured. Use it for discovery to save
+  your context. Delegate broad searches, cross-repo lookups and summarization
+  of large outputs, even without parallel work. Batch related checks.
   Light starts with `--tools read,bash` and reports evidence and blockers
   rather than editing source or fixing failures.
 - **Standard** keeps the usual tools, including Codemode or MCP when available.
