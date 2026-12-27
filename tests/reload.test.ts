@@ -304,7 +304,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
       if (direct) {
         assert.doesNotMatch(prompt, /pi-child\.cjs|child_cli/);
         assert.match(prompt, /pi_child_wait/);
-        assert.equal(prompt.includes("default to one Light child"), light);
+        assert.equal(prompt.includes("launch one Light child"), light);
         const run = tools.find(t => t.name === "pi_child")!;
         assert.partialDeepStrictEqual(run.parameters, { properties: { tier: { enum: light ? ["light", "standard"] : ["standard"] } } });
         assert.match(run.description, /5 attempts\/request/);

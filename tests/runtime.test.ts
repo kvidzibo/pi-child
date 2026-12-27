@@ -51,7 +51,7 @@ function assertStandardGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
   assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] TASK | wait | cancel ID")));
   assert.match(guide, /Standard only\. Delegate only when parallelism clearly saves time\./);
-  assert.doesNotMatch(guide, /Light default|default to one Light child|Use Standard only|--standard/);
+  assert.doesNotMatch(guide, /Light default|launch one Light child|Use Standard only|--standard/);
 }
 
 function executionSeconds(request: { messages: any[] }) {
@@ -679,7 +679,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.ok(light.delivered.every(answer => /Light Child #\d+ completed:/.test(answer)));
   assert.deepEqual(requests.slice(lightCheck).filter(r => r.model === "worker").map(r => r.reasoning_effort), ["low", "low"]);
   assert.match(parentGuidance(requests.at(-1)), /Light default/);
-  assert.match(parentGuidance(requests.at(-1)), /When discovery is needed, default to one Light child/);
+  assert.match(parentGuidance(requests.at(-1)), /when a task needs searching, do not search first yourself: launch one Light child/);
   await command("/pi-child", ["Remove Light", "yes", null]);
   await command("after removing Light");
   assert.doesNotMatch(parentGuidance(requests.at(-1)), /Light default|--standard/);
@@ -1010,9 +1010,9 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assertLimits(parent[0], 1, 2, 7);
   assert.ok(guide.includes(childCommand(parent[0].messages, "run [--standard] [--cwd DIR] TASK | wait | cancel ID")));
   assert.match(guide, /Light default \(read\/bash\)\./);
-  assert.match(guide, /When discovery is needed, default to one Light child\. Launch additional children for independent searches\./);
+  assert.match(guide, /do not search first yourself: launch one Light child to locate the relevant code, tests and docs\. Launch additional children for independent searches\./);
   assert.match(guide, /Use their findings to make targeted reads rather than repeating broad searches\./);
-  assert.match(guide, /Skip discovery for trivial tasks with known locations\./);
+  assert.match(guide, /Skip this only when the request already names the exact place to change\./);
   assert.match(guide, /Delegate broad searches, cross-repo lookups and summarization of large outputs, even without parallel work\. Batch related checks\./);
   assert.doesNotMatch(guide, /Delegate before loading|Run narrow lookups|concise findings|file:line/);
   assert.match(guide, /Use Standard only to split large hard tasks into independent parallel workstreams\./);
