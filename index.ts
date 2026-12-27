@@ -6,6 +6,8 @@ import { configured, defaults, loadSettings, menu, type Settings } from "./src/c
 import { Manager, tierLabel, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
+import { renderReport } from "./src/report.ts";
+import { textTokens } from "./src/usage.ts";
 import { activeTools, observeSubmissions } from "./src/submissions.ts";
 
 function shell(tools: readonly string[]) {
@@ -14,21 +16,21 @@ function shell(tools: readonly string[]) {
 
 type Answer = Awaited<ReturnType<typeof runChild>>;
 
-function report(result: Outcome<Answer>) {
+function report(manager: Manager<Answer>, result: Outcome<Answer>) {
   const { taskId, tier } = result;
   const label = `${tier ? tierLabel[tier] + " " : ""}Child #${taskId}`;
-  if ("notice" in result) return { content: `${label} ${result.notice}`, details: result };
-  if ("error" in result) return { content: `${label} failed: ${result.error}`, details: result };
-  const { text, sessionId, sessionFile } = result.value;
-  return {
-    content: `${label} completed:\n${text}`,
-    details: { taskId, tier, sessionId, sessionFile },
-  };
+  const content = "notice" in result ? `${label} ${result.notice}` :
+    "error" in result ? `${label} failed: ${result.error}` : `${label} completed:\n${result.value.text}`;
+  const estimatedContextSaved = manager.accountParent(taskId, textTokens(content));
+  const details = "value" in result
+    ? { taskId, tier, sessionId: result.value.sessionId, sessionFile: result.value.sessionFile } : result;
+  return { content, details: estimatedContextSaved === undefined ? details : { ...details, estimatedContextSaved } };
 }
 
 export default function piChild(pi: ExtensionAPI) {
   if (Number(process.env.PI_SUBAGENT_DEPTH) >= 1) return;
 
+  pi.registerMessageRenderer("pi-child", renderReport);
   let settings: Settings = defaults;
   let manager: Manager<Answer> | undefined;
   let unsubscribe: (() => void) | undefined;
@@ -79,7 +81,8 @@ export default function piChild(pi: ExtensionAPI) {
 
   async function execute(command: Command, client: AbortSignal) {
     const ctx = turn;
-    if (!manager || !ctx || !shell(pi.getActiveTools())) throw new Error("No active Pi Child turn.");
+    const tool = shell(pi.getActiveTools());
+    if (!manager || !ctx || !tool) throw new Error("No active Pi Child turn.");
     const signal = ctx.signal ? AbortSignal.any([client, ctx.signal]) : client;
     signal.throwIfAborted();
     if (command.op === "wait") {
@@ -99,7 +102,12 @@ export default function piChild(pi: ExtensionAPI) {
     const directory = resolve(ctx.cwd, cwd ?? ".");
     const taskId = manager.submit(task, ctx.signal, (...args) =>
       runChild(pi.events, ctx, config, task, directory, ...args), tier, config);
-    return `${tierLabel[tier]} Child #${taskId} accepted.`;
+    const accepted = `${tierLabel[tier]} Child #${taskId} accepted.`;
+    // The CLI receives parsed argv, not the original shell quoting or batching.
+    const launch = `node '${cli?.file}' run${standard ? " --standard" : ""}` +
+      (cwd ? ` --cwd '${cwd}'` : "") + ` '${task}'`;
+    manager.accountParent(taskId, textTokens(tool + JSON.stringify({ command: launch })) + textTokens(accepted));
+    return accepted;
   }
 
   function guidance(file: string, tool: string) {
@@ -216,7 +224,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (manager !== current || (ctx.signal?.aborted && !results.length)) return;
       return {
         entries: [...event.entries, ...results.map(result => ({
-          type: "custom_message" as const, customType: "pi-child", display: true, ...report(result),
+          type: "custom_message" as const, customType: "pi-child", display: true, ...report(current, result),
         }))],
         continue: !ctx.signal?.aborted,
       };
@@ -225,8 +233,11 @@ export default function piChild(pi: ExtensionAPI) {
 
   function bindStatus(ctx: ExtensionContext) {
     status?.clear();
-    status = manager && ctx.mode === "tui" ? footer(ctx.ui, manager, settings.bottomBar, settings.view) : undefined;
+    status = manager && ctx.mode === "tui" ? footer(ctx.ui, manager, settings.bottomBar, settings.view, undefined,
+      ctx.getContextUsage()?.contextWindow) : undefined;
   }
+
+  pi.on("model_select", (_, ctx) => status?.setWindow(ctx.getContextUsage()?.contextWindow));
 
   function ready(ctx: ExtensionContext) {
     return configured(ctx, settings) || (settings.light && configured(ctx, settings.light));
@@ -393,7 +404,7 @@ export default function piChild(pi: ExtensionAPI) {
     const finished = aborted || current.outstanding ? await current.cancel("Parent run ended.") : [];
     if (manager !== current) return;
     for (const result of finished) {
-      pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(result) }, { triggerTurn: false });
+      pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(current, result) }, { triggerTurn: false });
     }
     const count = current.completed + current.failed;
     if (count !== savedCount) {

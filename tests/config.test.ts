@@ -126,7 +126,7 @@ function registerParent(pi: ExtensionAPI) {
   const depth = process.env.PI_SUBAGENT_DEPTH;
   try {
     delete process.env.PI_SUBAGENT_DEPTH;
-    piChild(pi);
+    piChild(Object.assign({ registerMessageRenderer() {} }, pi));
   } finally {
     if (depth === undefined) delete process.env.PI_SUBAGENT_DEPTH;
     else process.env.PI_SUBAGENT_DEPTH = depth;
@@ -758,14 +758,14 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
   t.after(() => rm(file, { force: true }));
   const controller = new AbortController();
   const next = { ...defaultView, prompt: "twoLines" as const, completed: false };
-  const { model, thinking, cost, ...legacy } = next;
+  const { model, thinking, cost, saved: _saved, ...legacy } = next;
   await writeFile(file, JSON.stringify({ view: legacy }));
   assert.deepEqual((await loadSettings()).view, next);
-  const hidden = { ...next, model: false, thinking: false, cost: false };
+  const hidden = { ...next, model: false, thinking: false, cost: false, saved: false };
   assert.ok(await saveView(next, hidden, controller.signal));
   assert.deepEqual((await loadSettings()).view, hidden);
   for (const view of [null, [], {}, { ...next, prompt: "bad" }, { ...next, tokens: "false" },
-    { ...next, model: "false" }, { ...next, thinking: null }, { ...next, cost: 0 }]) {
+    { ...next, model: "false" }, { ...next, thinking: null }, { ...next, cost: 0 }, { ...next, saved: null }]) {
     await writeFile(file, JSON.stringify({ view, concurrency: 4 }));
     assert.equal((await loadSettings()).view, undefined);
   }
@@ -797,6 +797,8 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     return settings.bottomBar;
   };
   assert.deepEqual(await save(layout), layout);
+  const previousBar = defaultBar.filter(item => item.id !== "saved");
+  assert.deepEqual(await save(previousBar), defaultBar.map(item => item.id === "saved" ? { ...item, format: "off" } : item));
   assert.deepEqual(await save(defaultBar.filter(item => item.id !== "total")), defaultBar);
   const oldBar = layout.filter(item => item.id !== "warnings" && item.id !== "activity");
   for (const format of ["short", "long", "off"] as const) {

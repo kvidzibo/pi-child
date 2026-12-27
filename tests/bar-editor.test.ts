@@ -92,20 +92,30 @@ test("Total time starts off after Cost and previews both formats before moving",
     { id: "cost", format: "short" }, ...defaultBar.slice(5)]);
 });
 
+test("Saved tokens previews the default short label, window percentage and off state", async () => {
+  const editor = open();
+  editor.press(...Array(5).fill(keys.down));
+  assert(editor.plain(90).some(line => /→ Saved tokens.*≈45\.6k saved/.test(line)));
+  editor.press(keys.right);
+  assert(editor.plain(90).some(line => /→ Saved tokens.*≈45\.6k parent tokens saved \(17\.8%\)/.test(line)));
+  editor.press(keys.left, keys.left, "\r");
+  assert.deepEqual((await editor.result)?.[5], { id: "saved", format: "off" });
+});
+
 test("Warnings and Activity preview their timing details and move independently", async () => {
   const editor = open();
   assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("⚠ Tool: bash 1:05")));
   editor.press(keys.right, keys.altDown);
   assert(editor.plain(80).some(line => line.includes("→ Warnings") && line.includes("(8m timeout)")));
-  editor.press(keys.left, keys.left, ...Array(6).fill(keys.down));
+  editor.press(keys.left, keys.left, ...Array(7).fill(keys.down));
   assert(editor.plain(80).some(line => line.includes("→ Activity") && line.trimEnd().endsWith("Tool: bash")));
   editor.press(keys.right, keys.altUp);
   assert(editor.plain(80).some(line => line.includes("→ Activity") && line.includes("Tool: bash 0:08")));
   editor.press("\r");
   const saved = await editor.result;
   assert.deepEqual(saved?.[1], { id: "warnings", format: "off" });
-  assert.deepEqual(saved?.[6], { id: "activity", format: "long" });
-  assert.deepEqual(saved?.[7], { id: "elapsed", format: "short" });
+  assert.deepEqual(saved?.[7], { id: "activity", format: "long" });
+  assert.deepEqual(saved?.[8], { id: "elapsed", format: "short" });
 });
 
 test("moves the selected item with Alt+arrows and fallback keys without wrapping", async () => {

@@ -1,6 +1,6 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { duration, formatCost, overview, statusMark } from "./overview.ts";
+import { duration, formatCost, formatSavings, overview, statusMark } from "./overview.ts";
 import { defaultBar, formatItem, tierIcon, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
 import { saveView } from "./config.ts";
@@ -67,7 +67,7 @@ function capacity(theme: ExtensionUIContext["theme"], running: number, limit: nu
 }
 
 export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem[] = defaultBar,
-  view = defaultView, save = saveView) {
+  view = defaultView, save = saveView, parentWindow?: number) {
   let timer: NodeJS.Timeout | undefined;
   const icons = footerIcons(ui);
   let space = Infinity, trailing = 0;
@@ -172,9 +172,15 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const totals = { light: 0, standard: 0, unknown: missing };
       const price: Price = { partial: missing > 0 };
       let totalMs: number | undefined;
+      let saved: number | undefined;
+      let incomplete = missing > 0;
       for (const task of manager.allTasks) {
         totals[task.tier ?? "unknown"]++;
         if (task.startedAt === undefined) continue;
+        if (task.finishedAt !== undefined) {
+          if (task.estimatedContextSaved === undefined) incomplete = true;
+          else saved = (saved ?? 0) + task.estimatedContextSaved;
+        }
         totalMs = (totalMs ?? 0) + ((task.finishedAt ?? now) - task.startedAt);
         // Not-yet-reported turns have no spend. Finished legacy rows may lack a price.
         if (task.state === "running" && task.cost === undefined && !task.partial) continue;
@@ -182,6 +188,11 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       }
       values.total = counts(totals, "muted", aligned);
       if (enabled("cost")) values.cost = formatCost(theme, price, warningIcon);
+      const savings = enabled("saved");
+      if (savings && saved !== undefined) {
+        values.saved = formatSavings(theme, saved, savings.format === "long", parentWindow) +
+          (incomplete ? " " + warningIcon() : "");
+      }
       if (enabled("totalTime") && totalMs !== undefined) {
         values.totalTime = theme.fg("text", duration(totalMs)) + (missing > 0 ? " " + warningIcon() : "");
       }
@@ -215,7 +226,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
 
-    fit = aligned || !!values.cost || !!values.totalTime;
+    fit = aligned || !!values.cost || !!values.totalTime || !!values.saved;
     const text = aligned ? shortBar(values, space, trailing, warningWidth, shown) : customBar();
     panel.setFooterVisible(!!text);
     const next = text ? statusMark + text + statusMark : undefined;
@@ -243,7 +254,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
           // Pi collapses ASCII spaces. Tighten gaps before sacrificing any fields.
           const gap = !text ? "" : compact ? " " : blank.repeat(2);
           // Keep each subtotal and its possible warning together.
-          if (tight && (id === "cost" || id === "totalTime")) {
+          if (tight && (id === "cost" || id === "totalTime" || id === "saved")) {
             const reserve = part === parts.at(-1) ? 0 : 3; // Pi's truncation ellipsis
             if (visibleWidth(text + gap + part.text) + reserve > budget) {
               if (!text && part === parts.at(-1)) return "…";
@@ -262,6 +273,10 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     paint,
     close: panel.close,
     setView: panel.setView,
+    setWindow(window?: number) {
+      parentWindow = window;
+      paint();
+    },
     setBar(items: BarItem[] = defaultBar) {
       layout = items;
       paint();

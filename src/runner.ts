@@ -62,8 +62,9 @@ export async function sessionUsage(path: string, signal?: AbortSignal): Promise<
   } finally {
     stream.destroy();
   }
-  const { tokens, price } = counter;
-  return { ...price, tokens: Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined };
+  const { tokens, price, workTokens } = counter;
+  return { ...price, ...(Number.isSafeInteger(workTokens) && { workTokens }),
+    tokens: Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined };
 }
 
 function combined(attempts: ChildUsage[]): ChildUsage {
@@ -71,16 +72,18 @@ function combined(attempts: ChildUsage[]): ChildUsage {
   if (!attempts.length) return { cost: 0 };
   const price: Price = {};
   let tokens = 0;
+  let workTokens: number | undefined;
   for (const attempt of attempts) {
     addPrice(price, attempt);
     tokens += attempt.tokens ?? 0;
+    if (attempt.workTokens !== undefined) workTokens = (workTokens ?? 0) + attempt.workTokens;
   }
-  return { ...price, tokens: tokens || undefined };
+  return { ...price, ...(workTokens !== undefined && { workTokens }), tokens: tokens || undefined };
 }
 
 export async function runChild(events: Events, ctx: ExtensionContext, config: Configured, task: string, cwd: string,
   signal: AbortSignal, recordUsage: RecordUsage,
-  recordContext: (usage: unknown, price: Price) => void,
+  recordContext: (usage: unknown, totals: ChildUsage) => void,
   monitor: StallMonitor | undefined, controls: ChildControls) {
   async function prepare(startup: AbortSignal) {
     const parentId = ctx.sessionManager.getSessionId();
@@ -208,6 +211,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
               message.tokens > 0) live.tokens = message.tokens;
           return;
         }
+        if ("workTokens" in message && typeof message.workTokens === "number" &&
+            Number.isSafeInteger(message.workTokens) && message.workTokens >= 0) live.workTokens = message.workTokens;
         recordContext("usage" in message ? message.usage : undefined, combined(attempts));
       }
     });
@@ -242,7 +247,10 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     scans.push(lookup.then(async path => {
       accounting.signal.throwIfAborted();
       const saved = path && await sessionUsage(path, accounting.signal);
-      if (saved) live.tokens = saved.tokens;
+      if (saved) {
+        live.tokens = saved.tokens;
+        if (saved.workTokens !== undefined) live.workTokens = Math.max(live.workTokens ?? 0, saved.workTokens);
+      }
       if (saved && saved.cost !== undefined && saved.cost >= (live.cost ?? 0)) {
         live.cost = saved.cost;
         live.partial = saved.partial;

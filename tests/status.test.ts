@@ -29,6 +29,46 @@ function setup(t: TestContext, fg = (_color: string, s: string) => s) {
   };
 }
 
+test("savings use signed totals across requests, the parent window and only finished children", async t => {
+  const { manager, bar, status } = setup(t);
+  const finish = Promise.withResolvers<void>();
+  const first = manager.submit("explore", undefined, async (_, record, report) => {
+    report({ tokens: 12000, contextWindow: 64000 }, { workTokens: 46000 });
+    await finish.promise;
+    record(Promise.resolve({ workTokens: 46000 }));
+  });
+  manager.accountParent(first, 100);
+  await Promise.resolve();
+  assert.doesNotMatch(status()!, /saved/);
+  finish.resolve();
+  await manager.collect(true);
+  manager.accountParent(first, 200);
+  const snapshot = await manager.snapshot();
+  assert.equal(snapshot.tasks[0].estimatedContextSaved, 45700);
+  assert.match(status()!, /≈45\.7k saved/);
+  manager.newRequest();
+  const second = manager.submit("lookup", undefined, async (_, record) => record(Promise.resolve({ workTokens: 0 })));
+  await manager.collect(true);
+  manager.accountParent(second, 100);
+  const next = await manager.snapshot(1);
+  assert.equal(next.tasks[0].estimatedContextSaved, -100);
+  manager.restore(next, [snapshot, snapshot]);
+  bar.setBar([{ id: "saved", format: "long" }]);
+  assert.equal(status(), "≈45.6k parent tokens saved");
+  bar.setWindow(256000);
+  assert.equal(status(), "≈45.6k parent tokens saved (17.8%)");
+  bar.setWindow(128000);
+  assert.equal(status(), "≈45.6k parent tokens saved (35.6%)");
+  manager.restore(next);
+  bar.setBar([{ id: "saved", format: "short" }]);
+  assert.equal(status(), "≈100 extra ⚠");
+  for (const estimatedContextSaved of [0, -2000, null, "45", 1.5]) {
+    manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], estimatedContextSaved }] });
+    bar.paint();
+    assert.equal(status(), estimatedContextSaved === 0 ? "≈0 saved" : estimatedContextSaved === -2000 ? "≈2k extra" : undefined);
+  }
+});
+
 test("live costs replace estimates and accumulate across requests, failures and branch restores", async t => {
   const { manager, bar, status } = setup(t);
   const finish = Promise.withResolvers<void>();

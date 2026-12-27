@@ -214,7 +214,7 @@ export default function guard(pi: ExtensionAPI) {
   function reportContext(_event: unknown, ctx: ExtensionContext) {
     if (!process.connected) return;
     countUsage(ctx);
-    process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage(), ...counter.price }, () => {});
+    process.send?.({ type: "pi-child-context", usage: ctx.getContextUsage(), workTokens: counter.workTokens, ...counter.price }, () => {});
   }
   pi.on("turn_end", reportContext);
   pi.on("session_compact", reportContext);

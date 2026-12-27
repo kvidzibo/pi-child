@@ -150,7 +150,7 @@ for Light or 50,000 for Standard are truncated with the path to the full transcr
 With the default bottom bar, the **Indicator** (`∴`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
 While children run, the first slot doubles as the indicator. For example,
-`🪶🤖🪶 🪶 5 🤖 3  ≈$1.284  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means five Light and three
+`🪶🤖🪶 🪶 5 🤖 3  ≈$1.284  ≈45.6k saved  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means five Light and three
 Standard children on the current session branch. Three are running at a limit
 of three, one is queued, three completed and one failed or was cancelled.
 Zero counts are hidden.
@@ -205,13 +205,14 @@ separately. `∴` counts children whose tier is unknown on older branches.
 Completed and failed counts accumulate across messages.
 
 After a run with children settles, Pi Child saves the totals, finished prompts,
-final reports or errors, runtimes, costs, token counts and final context
-readings in the parent session, outside the model’s context. `/reload` and
+final reports or errors, runtimes, costs, token counts, parent context savings
+and final child context readings in the parent session, outside the model’s context. `/reload` and
 `/resume` restore the current branch’s history and continue task numbering.
 `/new` starts fresh.
 
 In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
-task ID, elapsed time, total time, activity, warnings, cost and each count. Select a row with
+task ID, elapsed time, total time, activity, warnings, cost, saved tokens and
+each count. Select a row with
 ↑/↓ and use ←/→ to choose **Off**, **Short** or **Long**. For example,
 **Total** can appear as `🪶 5 🤖 3` or `🪶 5 🤖 3 total`. Use Alt+↑/↓ to move a row.
 The list runs from left to right in the footer; hidden rows keep their place.
@@ -221,6 +222,21 @@ The list runs from left to right in the footer; hidden rows keep their place.
 branch. Two children running together for one minute add two minutes. Queue
 time doesn’t count. A ⚠ marks a subtotal when older history is missing child
 records. **Elapsed time** still shows just one child. All other rows start **Short**.
+
+**Saved tokens** estimates how much parent context delegation avoided across
+finished children on this branch. **Short** (the default) shows `≈45.6k saved`.
+**Long** shows `≈45.6k parent tokens saved (17.8%)` for a 256k parent window.
+This compares the cumulative estimate with the current window size, not free
+space, so it can exceed 100%. A ⚠ marks missing estimates. Existing custom
+bar layouts keep this field **Off** until you enable it.
+
+Pi Child uses Pi’s token estimator on tool calls, tool results and intermediate
+assistant text once each. It subtracts a representative shell launch, the
+acknowledgement, notices and the report sent to the parent. It excludes the
+child’s prompt, private reasoning, repeated inputs and final answer. Shell
+quoting, batching and separate wait commands aren’t tracked exactly. If the
+overhead outweighs the work, `≈400 extra` counts **against** the total. This
+is an estimate of doing the same work inline, not a reduction in billed tokens.
 
 The bar skips **Warnings** when deciding which row stays visible while idle.
 If **Indicator** comes first, individual running slots appear together there.
@@ -267,7 +283,7 @@ as you edit.
   children are visible out of seven on this branch.
 - **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)
   for prompts. Toggle model, reasoning, elapsed time, activity, tool calls,
-  context, tokens and cost independently. Child IDs, states, tier icons and
+  context, tokens, cost and saved tokens independently. Child IDs, states, tier icons and
   controls remain visible.
 
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.
@@ -296,6 +312,10 @@ act. Use **←/→** in the confirmation or **Esc** to cancel.
 - **Tokens** appear after completion when available. This cumulative count
   includes input, output, cache reads and cache writes across the child’s
   session, as in Pi’s `/session`.
+- **Saved tokens** shows the individual estimate beside the child’s context.
+  The completion card also shows it in the header when available at delivery,
+  without adding text to the model’s report. Older runs without estimates
+  leave the field blank.
 - **Cost** (e.g. `≈$0.042`) shows the estimated USD cost of that child alone.
   It updates after each turn and stays visible when the child finishes.
   Missing prices are hidden; **partial** marks a known subtotal.
