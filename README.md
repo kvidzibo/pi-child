@@ -101,13 +101,17 @@ node '/tmp/pi-child-ABC123/pi-child.cjs' cancel 4
   Standard. The CLI returns a task ID and tier immediately, even if queued.
   Supply context: the child doesn't see the parent conversation.
 - `wait` blocks until the outstanding children finish or an activity notice is
-  ready. Wait again after a notice before relying on unfinished work.
+  ready. Pi puts the reports in the wait tool result. Wait again after a
+  notice before relying on unfinished work.
 - `cancel ID` stops only that child, without waiting for siblings. It **does
   not undo edits**. Check partial work before spending another launch.
-- Pi delivers reports, failures and notices as `pi-child` messages at turn
-  boundaries, not in shell output. Interrupting a wait doesn't lose a report
-  or cancel children. The CLI only accepts commands during an active parent
-  turn. Don't reuse a previous session's path.
+- The CLI prints a receipt, not the reports themselves. Pi replaces it in
+  the top-level tool result, after shell output limits apply. If a wait is
+  interrupted or its output is discarded, reports remain available for
+  automatic delivery at turn boundaries. These `pi-child` messages wrap
+  untrusted child output in `<untrusted-child-output>` tags.
+- The CLI only accepts commands during an active parent turn. Don't reuse a
+  previous session's path.
 
 If the parent answers early, Pi waits for outstanding children and gives the
 parent another turn with their results before settling. Aborting the parent
@@ -139,7 +143,7 @@ the normal `/resume` list, even if the parent uses `--no-session`. The default p
 `~/.pi/agent/pi-child/sessions/<parent-session-id>/<timestamp>_<child-session-id>.jsonl`
 under the active Pi agent directory. Transcripts can contain prompts, file contents
 and command output. Successful results keep the session ID and absolute path in
-the automatic message’s structured `details`,
+the automatic message’s `details` or the wait result’s `details.piChild` array,
 not in the parent’s prompt. Light workers are asked to give concise findings with
 `file:line` references or exact errors and aim for at most 1,600 characters.
 Answers over 2,000 characters for Light or 50,000 for Standard are truncated

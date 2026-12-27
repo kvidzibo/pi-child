@@ -222,8 +222,7 @@ export class Manager<T = unknown> {
     await task.result;
   }
 
-  // CLI calls synchronize only. Keep reports for turn_end even if the shell
-  // exits, truncates its output, or is interrupted as a child finishes.
+  // Synchronize without claiming reports until tool_result or turn_end.
   async wait(signal?: AbortSignal, selected = this.tasks.filter(t => t.result)) {
     while (!signal?.aborted && selected.some(t => t.controller) && !selected.some(t => t.monitor?.hasNotice)) {
       const wake = Promise.withResolvers<void>();
