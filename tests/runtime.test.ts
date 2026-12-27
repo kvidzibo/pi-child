@@ -938,13 +938,85 @@ test("direct waits deliver each report once, whatever a nested script does with 
   }
 });
 
-for (const phase of ["model", "tool", "blocking tool"]) {
+// A shell in its own process group, with a descendant in yet another one. Both keep writing.
+const writer = "while :; do echo x >> edits; sleep 0.02; done";
+const shellCall = { id: "shell", index: 0, type: "function", function: { name: "bash", arguments: JSON.stringify({
+  command: `echo $$ > tool; setsid sh -c 'echo $$ > leaf; ${writer}' & ${writer}` }) } };
+const freezeCall = { id: "freeze", index: 1, type: "function", function: { name: "freeze", arguments: "{}" } };
+const freezeTool = `
+  import { existsSync, writeFileSync } from "node:fs";
+  export default function(pi) {
+    if (!process.env.PI_SUBAGENT_DEPTH) return;
+    writeFileSync("pids", String(process.pid));
+    // Blocks the worker's event loop once the shell is running.
+    pi.registerTool({ name: "freeze", label: "Freeze", description: "Freeze", parameters: { type: "object", properties: {} },
+      async execute() {
+        while (!existsSync("leaf")) await new Promise(resolve => setTimeout(resolve, 10));
+        writeFileSync("frozen", "");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      } });
+  }
+`;
+
+async function waitForFile(path: string, signal: AbortSignal) {
+  while (true) {
+    const text = await readFile(path, "utf8").catch(() => undefined);
+    if (text !== undefined) return text;
+    await delay(10, undefined, { signal });
+  }
+}
+
+for (const action of ["killed worker", "cancelled blocked worker"]) {
+  test(`a ${action} stops its shell before reporting and frees the slot`,
+      { timeout: 20000, skip: process.platform !== "linux" }, async t => {
+    const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
+      complete(res, model, "", action === "killed worker" ? [shellCall] : [shellCall, freezeCall]);
+      return true;
+    });
+    await writeFile(join(agent, "extensions", "freeze.ts"), freezeTool);
+    const edits = () => readFile(join(work, "edits"), "utf8").then(text => text.length);
+    // Another child's shell must survive.
+    const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { ...process.env, PI_CHILD_RUN_ID: "other" } });
+    const pids: number[] = [];
+    t.after(() => {
+      for (const pid of [other.pid!, ...pids]) try { process.kill(-pid, "SIGKILL"); } catch { /* already stopped */ }
+    });
+    const manager = new Manager<Awaited<ReturnType<typeof runChild>> | string>(
+      { concurrency: 1, launches: 2, timeoutMinutes: 1 }, () => {});
+    let reported: number | undefined;
+    const id = manager.submit("worker", t.signal, (...args) => runChild({ emit() {} }, ctx, config, "do work", work, ...args)
+      .finally(async () => { reported = await edits(); }));
+    manager.submit("queued", t.signal, async () => "slot reused");
+    for (const file of ["pids", "tool", "leaf"]) {
+      let pid = 0;
+      while (!pid) pid = Number(await waitForFile(join(work, file), t.signal));
+      pids.push(pid);
+    }
+    if (action === "killed worker") process.kill(pids[0], "SIGKILL");
+    else {
+      await waitForFile(join(work, "frozen"), t.signal);
+      await manager.cancelTask(id);
+    }
+    const [first, second] = await manager.collect(true);
+    assert.ok("error" in first);
+    assert.match(first.error, action === "killed worker" ? /Child exited with SIGKILL/ : /Stopped by parent/);
+    assert.deepEqual(second, { taskId: 2, value: "slot reused" });
+    assert.ok(reported);
+    await delay(300);
+    assert.equal(await edits(), reported, "the shell kept writing after the report");
+    assert.equal(other.exitCode ?? other.signalCode, null);
+  });
+}
+
+for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"]) {
   test(`killing the parent during a worker ${phase} call stops the whole worker group`,
-      { timeout: 20000, skip: process.platform === "win32" }, async t => {
+      { timeout: 20000, skip: process.platform === "win32" || phase.startsWith("shell") && process.platform !== "linux" }, async t => {
     const busy = Promise.withResolvers<void>();
     const { agent, parent, work, requests, provider } = await delegationFixture(t, (res, model, messages) => {
       if (model !== "worker") return false;
-      if (phase !== "model" && messages.at(-1).role !== "tool") {
+      if (phase === "shell and blocking tool") {
+        complete(res, model, "", [shellCall, freezeCall]);
+      } else if (phase !== "model" && messages.at(-1).role !== "tool") {
         complete(res, model, "", [{ id: "slow", index: 0, type: "function", function: {
           name: phase === "tool" ? "bash" : "block", arguments: JSON.stringify(phase !== "tool" ? {} : { command: "echo $$ > tool; while :; do sleep 0.1; date >> edits; done" }) } }]);
       } else busy.resolve(); // Never answer.
@@ -976,6 +1048,7 @@ for (const phase of ["model", "tool", "blocking tool"]) {
         }
       }
     `);
+    if (phase === "shell and blocking tool") await writeFile(join(agent, "extensions", "worker.ts"), freezeTool);
     const host = spawn(process.execPath, [cli, "--no-session", "--no-approve", "-p", "delegate"], { cwd: parent, stdio: "ignore",
       env: { PATH: process.env.PATH, HOME: parent, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" } });
     const pids: number[] = [];
@@ -987,6 +1060,10 @@ for (const phase of ["model", "tool", "blocking tool"]) {
     else while (!await readFile(join(work, "edits"), "utf8").catch(() => "")) await delay(20, undefined, { signal: t.signal });
     pids.push(...(await readFile(join(work, "pids"), "utf8")).split(" ").map(Number));
     if (phase !== "model") pids.push(Number(await readFile(join(work, "tool"), "utf8")));
+    if (phase === "shell and blocking tool") {
+      await waitForFile(join(work, "frozen"), t.signal);
+      pids.push(Number(await readFile(join(work, "leaf"), "utf8")));
+    }
     const count = requests.length;
     host.kill("SIGKILL");
     const killed = performance.now();

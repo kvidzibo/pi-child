@@ -153,6 +153,11 @@ or closing the session cancels running and queued children. If the parent is
 killed outright, its workers stop within about three seconds. Answers that
 finished before an abort stay in the session without restarting the parent.
 
+If a worker is killed or too blocked to stop its own shell commands, Pi Child
+kills them before reporting the failure or cancellation. On Linux this includes
+background processes the worker started. Elsewhere it needs a live worker, so
+commands can outlive one that was killed outright.
+
 Each child starts fresh with its own project instructions, tools and extensions,
 not the parent's conversation. Pi Child sends the task and a short addendum
 covering scope, reporting, delegation and shell timeouts. Pi Context can trim
