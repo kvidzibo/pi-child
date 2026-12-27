@@ -149,7 +149,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const captureLimit = outputLimit + 2;
     const bundled = existsSync(cli);
     startupSafe = false;
-    const child = spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
+    const child = await spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
@@ -163,7 +163,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const live: ChildUsage = {};
     let rejectedBeforeStart = false;
     let settledAnswer = "";
-    if (child.pid) attempts.push(live);
+    attempts.push(live);
     function sendControl() {
       if (child.connected) child.send(controls.wrapUp.aborted ? "pi-child-wrap-up" : "pi-child-run", () => {});
     }

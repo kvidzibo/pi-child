@@ -1049,6 +1049,16 @@ async function directWorker(t: TestContext, respond?: Parameters<typeof delegati
   return { agent, work, requests, ctx, config };
 }
 
+test("a no-pipes spawn failure releases the slot and the same parent can launch again",
+    { skip: process.platform !== "linux", timeout: 15000 }, async t => {
+  const { agent, work, config, requests } = await directWorker(t);
+  const parent = fileURLToPath(new URL("./fixtures/low-fd.ts", import.meta.url));
+  await promisify(execFile)("sh", ["-c", 'ulimit -n 128 && exec "$@"', "sh", process.execPath, parent, JSON.stringify(config)], {
+    cwd: work, signal: t.signal, env: { PATH: process.env.PATH, HOME: work, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" },
+  });
+  assert.deepEqual(requests.map(r => r.model), ["worker"]);
+});
+
 test("only oversized answers include a transcript path; Light and Standard keep separate limits", { timeout: 30000 }, async t => {
   let answer = "";
   const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
