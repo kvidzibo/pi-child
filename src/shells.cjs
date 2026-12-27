@@ -21,7 +21,7 @@ function listProcesses(id) {
       });
   }
   // A procfs from an outer PID namespace lists several PIDs here. We must not signal its numbers.
-  if (!/^NSpid:\t\d+$/m.test(status)) return [];
+  if (/^NSpid:\t\d+\t/m.test(status)) return [];
   const processes = [];
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue;
@@ -43,7 +43,7 @@ function killGroups(id, worker, keep) {
   for (const parent of found) for (const p of processes) if (p.ppid === parent.pid) found.add(p);
   let count = 0;
   for (const { pid, state, group, started } of found) {
-    if (state.startsWith("Z") || group === keep) continue;
+    if (group === keep) continue;
     try {
       if (status) {
         // Skip a PID that was reused since the scan.
@@ -52,7 +52,8 @@ function killGroups(id, worker, keep) {
       }
       // A group outside this PID namespace reads as 0, which would signal our own.
       process.kill(group > 1 ? -group : pid, "SIGKILL");
-      count++;
+      // Don't wait for a zombie, but its other threads may have needed the signal.
+      if (!state.startsWith("Z")) count++;
     } catch { /* Exited, or belongs to another user. */ }
   }
   return count;
