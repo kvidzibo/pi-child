@@ -991,6 +991,7 @@ for (const action of ["killed worker", "cancelled blocked worker", "cancelled bl
       .finally(async () => { reported = await edits(); }));
     manager.submit("queued", t.signal, async () => "slot reused");
     for (const file of ["pids", "tool", "leaf"]) pids.push(Number(await waitForFile(join(work, file), t.signal)));
+    await waitForFile(join(work, "edits"), t.signal);
     if (action === "killed worker") process.kill(pids[0], "SIGKILL");
     else {
       await waitForFile(join(work, "frozen"), t.signal);
@@ -1003,6 +1004,7 @@ for (const action of ["killed worker", "cancelled blocked worker", "cancelled bl
     assert.ok(reported);
     await delay(300);
     assert.equal(await edits(), reported, "the shell kept writing after the report");
+    pids.length = 0; // Stopped, so their PIDs can be reused before teardown.
     assert.equal(other.exitCode ?? other.signalCode, null);
   });
 }
@@ -1073,6 +1075,7 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
       assert.ok(performance.now() - killed < (phase === "model" ? 1500 : 4000), "worker group outlived its parent");
       await delay(20);
     }
+    pids.length = 0; // Their PIDs can be reused before teardown.
     if (phase === "model") await readFile(join(work, "stopping"));
     assert.equal(requests.length, count, "no request after the parent died");
   });

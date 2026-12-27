@@ -1,10 +1,10 @@
 // Pi starts each shell command in its own process group and stops it on TERM.
 // Use this when the worker is dead or too blocked to do that.
 const { execFileSync } = require("node:child_process");
-const { readdirSync, readFileSync, readlinkSync } = require("node:fs");
+const { readdirSync, readFileSync } = require("node:fs");
 
-let self;
-try { self = readlinkSync("/proc/self"); } catch { /* No procfs. */ }
+let status;
+try { status = readFileSync("/proc/self/status", "utf8"); } catch { /* No procfs. */ }
 
 function readStat(pid) {
   const text = readFileSync(`/proc/${pid}/stat`, "latin1");
@@ -13,15 +13,15 @@ function readStat(pid) {
 }
 
 function listProcesses(id) {
-  if (!self) {
+  if (!status) {
     return execFileSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], { encoding: "utf8", timeout: 1000 })
       .trim().split("\n").map(line => {
         const [pid, ppid, group, state] = line.trim().split(/\s+/);
         return { pid: Number(pid), ppid: Number(ppid), group: Number(group), state };
       });
   }
-  // A procfs from another PID namespace has numbers that we must not signal.
-  if (self !== String(process.pid)) return [];
+  // A procfs from an outer PID namespace lists several PIDs here. We must not signal its numbers.
+  if (!/^NSpid:\t\d+$/m.test(status)) return [];
   const processes = [];
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue;
@@ -45,7 +45,7 @@ function killGroups(id, worker, keep) {
   for (const { pid, state, group, started } of found) {
     if (state.startsWith("Z") || group === keep) continue;
     try {
-      if (self) {
+      if (status) {
         // Skip a PID that was reused since the scan.
         const now = readStat(pid);
         if (now.started !== started || now.group !== group) { count++; continue; }
