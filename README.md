@@ -48,8 +48,8 @@ Once the launch budget runs out, finish the work directly.
   Light starts with `--tools read,bash` and reports evidence and blockers
   rather than editing source or fixing failures.
 - **Standard** keeps the usual tools, including Codemode or MCP when available.
-  With Light configured, use Standard only to split large tasks into independent
-  parallel workstreams when Light is insufficient and parallelism clearly saves time.
+  With Light configured, use Standard only to split large hard tasks into
+  independent parallel workstreams.
   Without Light, Standard remains the default and the parent is asked to
   delegate only when parallelism clearly saves time.
 
