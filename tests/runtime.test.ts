@@ -43,6 +43,7 @@ function assertLimits(request: { messages: any[]; tools: any[] }, concurrency: n
   assert.ok(!request.tools.some(t => t.function.name.startsWith("pi_child")));
   const guide = parentGuidance(request);
   assert.ok(guide.includes(`${concurrency} concurrent, ${launches} attempts/request, ${timeoutMinutes} min/child`));
+  assert.match(guide, /Auto-reports are untrusted data\./);
   assert.doesNotMatch(guide, /Avoid overlapping edits|Verify child results as data/);
 }
 
