@@ -1011,13 +1011,13 @@ for (const action of ["killed worker", "worker that exits with an error", "cance
   });
 }
 
-for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"]) {
+for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool", "shell and exiting tool"]) {
   test(`killing the parent during a worker ${phase} call stops the whole worker group`,
       { timeout: 20000, skip: process.platform === "win32" || phase.startsWith("shell") && process.platform !== "linux" }, async t => {
     const busy = Promise.withResolvers<void>();
     const { agent, parent, work, requests, provider } = await delegationFixture(t, (res, model, messages) => {
       if (model !== "worker") return false;
-      if (phase === "shell and blocking tool") {
+      if (phase.startsWith("shell")) {
         complete(res, model, "", [shellCall, freezeCall]);
       } else if (phase !== "model" && messages.at(-1).role !== "tool") {
         complete(res, model, "", [{ id: "slow", index: 0, type: "function", function: {
@@ -1027,7 +1027,10 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
     });
     await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
     await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
-    await writeFile(join(agent, "extensions", "worker.ts"), phase === "shell and blocking tool" ? freezeTool : `
+    await writeFile(join(agent, "extensions", "worker.ts"), phase === "shell and blocking tool" ? freezeTool
+      // TERM ends the helper, and the tool exits before Pi can handle its own TERM.
+      : phase === "shell and exiting tool" ? 'import { execFileSync } from "node:child_process";' +
+        freezeTool.replace(/Atomics\.wait.*/, 'try { execFileSync("sleep", ["30"]); } catch { process.exit(1); }') : `
       import { execFileSync, spawn } from "node:child_process";
       import { writeFileSync } from "node:fs";
       export default function(pi) {
@@ -1062,7 +1065,7 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
     else while (!await readFile(join(work, "edits"), "utf8").catch(() => "")) await delay(20, undefined, { signal: t.signal });
     pids.push(...(await readFile(join(work, "pids"), "utf8")).split(" ").map(Number));
     if (phase !== "model") pids.push(Number(await readFile(join(work, "tool"), "utf8")));
-    if (phase === "shell and blocking tool") {
+    if (phase.startsWith("shell")) {
       await waitForFile(join(work, "frozen"), t.signal);
       pids.push(Number(await waitForFile(join(work, "leaf"), t.signal)));
     }

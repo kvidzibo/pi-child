@@ -1,14 +1,11 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createRequire } from "node:module";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { onExit as onParentExit } from "signal-exit";
+import { stopShells } from "./shells.cjs";
 
-const { stopShells } = createRequire(import.meta.url)("./shells.cjs") as {
-  stopShells(id: string, worker?: number, keep?: number): void;
-};
 const windows = process.platform === "win32";
 const drainMs = 1000;
 export const answerFd = 4;
