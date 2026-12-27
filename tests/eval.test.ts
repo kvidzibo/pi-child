@@ -40,6 +40,7 @@ test("eval reads every stats entry and compares parent searches with its childre
     content: [{ type: "text", text: "Light Child #1 accepted.\nLight Child #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
   const killed = measure("search", [parent[1], reply], children);
   assert.deepEqual([killed.launches, killed.childCost], [2, 1.5]);
+  assert.equal(measure("known", [parent[1]], children).needless, true);
   assert.equal(measure("log", [bash(1, "grep -hE \"pi-child.cjs' run |accepted\" sessions/*", 1), reply], []).launches, 0);
   assert.equal(peeked([parent, ...children]), false);
   assert.equal(peeked([[bash(1, "cat /extension/index.ts", 1)]]), true);

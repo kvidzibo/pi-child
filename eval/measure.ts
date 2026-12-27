@@ -79,7 +79,8 @@ function accepted(parent: SessionEntry[]) {
 
 export function measure(name: string, parent: SessionEntry[], children: SessionEntry[][]) {
   const tasks = finished(parent);
-  const launches = tasks.length || accepted(parent);
+  // A transcript without a reply still proves one launch.
+  const launches = tasks.length || accepted(parent) || Math.min(children.length, 1);
   const runs = children.filter(entries => entries.length).map(entries =>
     ({ start: Date.parse(entries[0].timestamp), end: Date.parse(entries.at(-1)!.timestamp) }));
   const started = Math.min(...runs.map(run => run.start));

@@ -239,7 +239,7 @@ function spent(roots: string[]) {
     const { cost, partialCost } = inspect(root, "search");
     addPrice(total, { cost, partial: partialCost });
   }
-  return { cost: total.cost ?? 0, partial: !!total.partial };
+  return { cost: total.cost!, partial: !!total.partial };
 }
 const attempts = (out: string) => globSync("{runs,interrupted}/*", { cwd: out }).map(path => join(out, path));
 

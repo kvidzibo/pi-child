@@ -38,7 +38,7 @@ export const cases: Record<string, Case> = {
       };
       const before = execFileSync("git", ["show", this.fix + "^:README.md"], { cwd: import.meta.dirname, encoding: "utf8" });
       const { paragraph, rest } = split(readFileSync(join(work, "README.md"), "utf8"));
-      return rest === split(before).rest && all(paragraph.replace(/\s+/g, " "), [/reject/i, /confirm/i, /first model request/i, /fail/i, /\$0/, /extension/i, /startup usage/i]);
+      return rest === split(before).rest && all(paragraph.replace(/\s+/g, " "), [/reject/i, /confirm/i, /first model request/i, /fail/i, /\$0/, /extension/i, /startup usage/i, /^(?!.*\beven (?:if|when|though)\b)/i]);
     },
   },
   failing: {

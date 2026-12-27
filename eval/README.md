@@ -61,5 +61,5 @@ Anything smaller is `INCOMPLETE`. Two runs per case only show large effects.
 - **cost**: parent and children, from Pi's estimates.
 - **contextGrowth**: last minus first parent request input, in tokens.
 
-The `search` and `review` checks match text. Read `answer.txt` before trusting a
-failure there.
+The `search`, `known` and `review` checks match text. Read the answer or edit
+before trusting a close result.
