@@ -17,7 +17,7 @@ import type { StallMonitor } from "./stalls.ts";
 
 // Light often slightly overshoots the length parents request, so cut later than that.
 export const lightRequestLimit = 3_000;
-const lightOutputLimit = 4_000;
+const lightOutputLimit = 5_000;
 
 function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
@@ -156,6 +156,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
         PI_CHILD_DEADLINE_MS: String(controls.deadline), PI_CHILD_CAPTURE_LIMIT: String(captureLimit),
+        PI_CHILD_REWRITE_TARGET: String(controls.tier === "light" ? lightRequestLimit : 37_500),
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,

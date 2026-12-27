@@ -1239,7 +1239,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
   assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
   assert.match(JSON.stringify(workers[0].messages), /Give concise findings with file:line references or exact errors\./);
-  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 4000/);
+  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 5000/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
   assert.doesNotMatch(JSON.stringify(workers[2].messages), /Give concise findings|Aim for ≤1600 characters/);
   assert.ok(workers[2].tools.some(t => t.function.name === "edit"));
@@ -1369,7 +1369,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
       { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const context of ["", bookkeeping]) {
     await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) { ${context} }`);
-    for (const [tier, limit] of [["light", 4_000], ["standard", 50_000]] as const) {
+    for (const [tier, limit] of [["light", 5_000], ["standard", 50_000]] as const) {
       answer = "a".repeat(limit);
       requests.length = 0;
       const exact = await run(tier);
@@ -1395,7 +1395,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
   }
   answer = "a".repeat(3_000); // The length parents are told to request.
   assert.equal((await run("light")).text, answer);
-  answer = "x".repeat(3999) + "🧪";
+  answer = "x".repeat(4999) + "🧪";
   assert.ok((await run("light")).text.isWellFormed());
 });
 
@@ -1443,7 +1443,7 @@ test("raw stdout and bookkeeping never revive an earlier answer or an unsuccessf
 
 test("an overlong report is rewritten once, and only a failed rewrite restores the original", { timeout: 120000 }, async t => {
   type Reply = (res: ServerResponse, model: string) => void;
-  let limit = 4_000;
+  let limit = 5_000;
   let rewrite: Reply = () => {};
   const long = () => "o".repeat(limit + 1);
   const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
@@ -1457,7 +1457,7 @@ test("an overlong report is rewritten once, and only a failed rewrite restores t
   let usage: Promise<ChildUsage> | undefined;
   function run({ tier = "light" as "light" | "standard", seconds = 600, wrapUp = t.signal, signal = t.signal, extension = "" } = {}) {
     requests.length = 0;
-    limit = tier === "light" ? 4_000 : 50_000;
+    limit = tier === "light" ? 5_000 : 50_000;
     return writeFile(join(agent, "extensions", "scenario.ts"), 
       `export default function(pi) { let turn = 0; ${extension} }`).then(() =>
       runChild({ emit() {} }, ctx, config, "check", work, signal, value => { usage = value; }, () => {}, undefined,
@@ -1503,7 +1503,7 @@ test("an overlong report is rewritten once, and only a failed rewrite restores t
   }
   await assert.rejects(fs.access(join(work, "ran")), "the rewrite must not run tools");
 
-  rewrite = reply(" ".repeat(4002) + "short report");
+  rewrite = reply(" ".repeat(5002) + "short report");
   assert.equal((await run()).text, "short report");
 
   // A stalled rewrite gives up before the parent's deadline.
@@ -1565,7 +1565,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s. " +
-    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 4000.");
+    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 5000.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);
   assert.doesNotMatch(partial!, /Never delegate/);

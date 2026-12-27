@@ -193,7 +193,7 @@ the automatic message’s `details` or the wait result’s `details.piChild` arr
 not in the parent’s prompt. Light workers are asked to give concise findings with
 `file:line` references or exact errors and aim for at most 1,600 characters.
 Parents are told to request Light reports under 3,000 characters. If an answer
-exceeds 4,000 characters for Light or 50,000 for Standard, the worker is asked once
+exceeds 5,000 characters for Light or 50,000 for Standard, the worker is asked once
 to rewrite it under 3,000 or 37,500 without tools. Pi Child skips this after a
 wrap-up request or with too little time left (2 minutes for Light, 6¼ for Standard).
 If the rewrite fails, the original is used. An answer still over the limit is

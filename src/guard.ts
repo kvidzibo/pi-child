@@ -128,8 +128,8 @@ export default function guard(pi: ExtensionAPI) {
     if (rewriteRequested || requested || continuing || context.pendingMessages.length) return;
     const limit = Number(process.env.PI_CHILD_CAPTURE_LIMIT) - captureMargin;
     const length = finalReport(context.contextEntries)?.length ?? 0;
-    if (!answerId || !(length > limit)) return;
-    const target = limit * 0.75;
+    const target = Number(process.env.PI_CHILD_REWRITE_TARGET); // Unset by a parent loaded before an update.
+    if (!answerId || !target || !(length > limit)) return;
     // Allow for a slow model: 100 characters/s, and never less than the deadline warning.
     const seconds = Math.max(warningSeconds, target / 100);
     if (secondsLeft() <= seconds) return;
