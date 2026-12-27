@@ -42,9 +42,9 @@ function watchParent(pi: ExtensionAPI) {
   pi.on("session_start", () => { state[1] = 1; });
   // Pi may finish its cleanup before helpers that ignore TERM. Another extension
   // may exit without any, and this ends the lifeline before it can clean up.
-  process.once("exit", () => {
+  process.once("exit", code => {
     if (!state[0]) return;
-    stopShells(process.env.PI_CHILD_RUN_ID, process.pid, process.pid);
+    if (code !== 0 && code !== 143) stopShells(process.env.PI_CHILD_RUN_ID, process.pid, process.pid);
     process.kill(0, "SIGKILL");
   });
 }

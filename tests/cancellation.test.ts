@@ -108,6 +108,23 @@ for (const signal of ["SIGTERM", "SIGKILL"] as const) {
   });
 }
 
+for (const [code, survives] of [[0, true], [143, true], [7, false]] as const) {
+  test(`a detached background job ${survives ? "survives" : "stops on"} exit ${code}`, posix, async t => {
+    if (!survives && process.platform !== "linux") return t.skip("Only Linux can find it after the worker exits.");
+    const f = await fixture(t, "ignore");
+    const controller = new AbortController();
+    const result = startTask(f.script.replace("{ stdio:", "{ detached: true, stdio:") + (code === 143
+      ? "process.on('SIGTERM', () => process.exit(143)); setInterval(() => {}, 1000);"
+      : `const ready = setInterval(() => { if (require("node:fs").existsSync("ready")) process.exit(${code}); }, 10);`),
+      f.dir, controller.signal);
+    const settled = code === 143 ? assert.rejects(result, /cancelled/) : result;
+    const [, job] = await f.ready();
+    if (code === 143) controller.abort(new Error("cancelled"));
+    await settled;
+    assert.equal(running(job), survives);
+  });
+}
+
 test("cleanup after exit never signals a process that reused the worker's PID", posix, async t => {
   const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
   t.after(() => { other.kill("SIGKILL"); });
