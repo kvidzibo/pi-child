@@ -42,10 +42,12 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 Once the launch budget runs out, finish the work directly.
 
-- **Light** is the default once configured. When discovery is needed, start
-  with one Light child. Launch more for independent searches. Use their findings
-  to read the relevant code instead of repeating broad searches. Skip discovery
-  for trivial tasks when you already know where to make the change.
+- **Light** is the default once configured. Light children cost less than the
+  parent's own context, so when a task needs searching, the parent is told not
+  to search first itself. It starts with one Light child to locate the relevant
+  code, tests and docs. Launch more for independent searches. Use their findings
+  to read the relevant code instead of repeating broad searches. Skip this only
+  when the request already names the exact place to change.
   Delegate broad searches, cross-repo lookups and summarization of large outputs,
   even without parallel work. Batch related checks.
   Light starts with `--tools read,bash` and reports evidence and blockers
