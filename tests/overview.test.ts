@@ -964,7 +964,7 @@ test("Cost remains reachable by mouse in a short F3 editor", async t => {
   await manager.collect(true);
   click("0:00");
   input(f3);
-  tui.terminal.rows = 36;
+  tui.terminal.rows = 38;
   assert.match(overview().join("\n"), /Cost/);
   tui.terminal.rows = 30;
   const lines = overview();
@@ -992,6 +992,7 @@ test("F3 previews and saves Cost independently of tokens and the bottom bar", as
   click("≈$0.420");
   input(f3);
   input(up);
+  input(up);
   assert.match(overview().join("\n"), /→ Cost/);
   assert.match(overview()[3], /123 tokens  ·  ≈\$0\.420/);
   input(" ");
@@ -1005,6 +1006,36 @@ test("F3 previews and saves Cost independently of tokens and the bottom bar", as
   input(f6);
   await Promise.resolve();
   assert.match(overview()[4], /≈\$0\.420/);
+});
+
+test("saved tokens can be hidden in F3 without hiding the branch total or child context", async t => {
+  const writes: View[] = [];
+  const { manager, tui, click, overview, input, statuses, bar, bottom } = setup(t, undefined, defaultView,
+    async (_, view) => { writes.push(view); return true; });
+  tui.terminal.rows = 80;
+  manager.restore({ completed: 2, failed: 0, tasks: [
+    { taskId: 2, name: "Explore", state: "completed", elapsed: 6000, estimatedContextSaved: 32400,
+      context: { tokens: 46000, contextWindow: 256000 } },
+  ] });
+  bar.setBar([{ id: "saved", format: "short" }]);
+  const full = stripTerminalSequences(bottom.render(width)[2]);
+  assert.match(full, /≈32\.4k saved ⚠/);
+  const small = visibleWidth(full) - 1;
+  overview(small);
+  assert.doesNotMatch(stripTerminalSequences(bottom.render(small)[2]), /32\.4|saved|⚠/);
+  overview(width);
+  click("32.4k");
+  assert.match(overview()[3], /ctx 46k\/256k \(18%\)  ·  ≈32\.4k saved/);
+  input(f3);
+  input(up);
+  assert.match(overview().join("\n"), /→ Saved tokens/);
+  input(" ");
+  input(enter);
+  await Promise.resolve();
+  assert.deepEqual(writes, [{ ...defaultView, saved: false }]);
+  assert.match(overview()[3], /ctx 46k/);
+  assert.doesNotMatch(overview()[3], /saved/);
+  assert.match(stripTerminalSequences(statuses.get("pi-workers")!), /≈32\.4k saved/);
 });
 
 test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {

@@ -50,6 +50,14 @@ function compactTokens(tokens: number) {
   return tokens < 1000 ? String(tokens) : Number((tokens / 1000).toFixed(1)) + "k";
 }
 
+export function formatSavings(theme: ExtensionUIContext["theme"], tokens: number, long = false, window?: number) {
+  const count = Math.abs(tokens);
+  const percent = long && window && window > 0 ? ` (${(100 * count / window).toFixed(1)}%)` : "";
+  const action = tokens < 0 ? "extra" : "saved";
+  return theme.fg(tokens < 0 ? "warning" : "success",
+    `≈${compactTokens(count)}${long ? " parent tokens" : ""} ${action}${percent}`);
+}
+
 // Keep buttons as separate pieces until placement so hit boxes follow the
 // actual layout, never matching button-like text in a prompt.
 type Piece = string | { op: Action["op"]; label: string };
@@ -584,6 +592,9 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       const { tokens: used, contextWindow } = context;
       const percent = Math.round(100 * used / contextWindow);
       stats.push(muted(`ctx ${compactTokens(used)}/${compactTokens(contextWindow)} (${percent}%)`));
+    }
+    if (view.saved && task.estimatedContextSaved !== undefined) {
+      stats.push(formatSavings(theme, task.estimatedContextSaved));
     }
     if (profiles) {
       const { profile } = task;

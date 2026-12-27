@@ -1,6 +1,6 @@
 import { addAbortListener } from "node:events";
 import type { Configured, Settings } from "./config.ts";
-import { validCost, type ChildUsage, type Price } from "./usage.ts";
+import { validCost, type ChildUsage } from "./usage.ts";
 import { defaultStalls } from "./stall-settings.ts";
 import { monotonicMs, StallMonitor, type Activity } from "./stalls.ts";
 
@@ -20,7 +20,7 @@ export interface ChildControls {
 }
 export type RecordUsage = (usage: Promise<ChildUsage>, stop?: () => ChildUsage) => void;
 type Run<T> = (signal: AbortSignal, recordUsage: RecordUsage,
-  recordContext: (usage: unknown, price?: Price) => void, monitor: StallMonitor | undefined, controls: ChildControls) => Promise<T>;
+  recordContext: (usage: unknown, totals?: ChildUsage) => void, monitor: StallMonitor | undefined, controls: ChildControls) => Promise<T>;
 
 type ChildContext = { tokens: number; contextWindow: number };
 
@@ -44,6 +44,8 @@ function readProfile(data: unknown): Profile | undefined {
 
 interface Task<T> extends ChildUsage, ChildId {
   profile?: Profile;
+  parentTokens?: number;
+  estimatedContextSaved?: number;
   name: string;
   state: State;
   output?: string;
@@ -60,6 +62,13 @@ interface Task<T> extends ChildUsage, ChildId {
   wrapUp?: AbortController;
   execution?: AbortSignal;
   result?: Promise<Outcome<T>>;
+}
+
+// Never show gross savings while the report is still waiting for a turn boundary.
+// The scan may finish on either side of delivery.
+function updateSavings(task: Task<unknown>) {
+  if (task.result || task.workTokens === undefined) return;
+  task.estimatedContextSaved = task.workTokens - (task.parentTokens ?? 0);
 }
 
 function readSnapshot(data: unknown) {
@@ -106,11 +115,13 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, tier, profile, name, state, output, startedAt, finishedAt, tokens, cost, partial, context, toolCalls, wrapRequested, killed }) => ({
+      tasks: tasks.map(({ taskId, tier, profile, name, state, output, startedAt, finishedAt, tokens, estimatedContextSaved,
+        cost, partial, context, toolCalls, wrapRequested, killed }) => ({
         taskId, ...(tier && { tier }), name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
         ...(profile && { profile }), ...(output && { output }),
         ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
         ...(cost !== undefined && { cost }), ...(partial && { partial }),
+        ...(estimatedContextSaved !== undefined && { estimatedContextSaved }),
         ...(tokens && { tokens }), ...(context && { context }), ...(!currentIds.has(taskId) && { priorRequest: true }),
       })),
     };
@@ -124,7 +135,8 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, tier, profile, name, state, output, elapsed, tokens, cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
+      for (const { taskId, tier, profile, name, state, output, elapsed, tokens, estimatedContextSaved,
+        cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
@@ -133,6 +145,7 @@ export class Manager<T = unknown> {
           tier: tier === "light" || tier === "standard" ? tier : undefined,
           cost: validCost(cost) ? cost : undefined, partial: partial === true,
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
+          estimatedContextSaved: Number.isSafeInteger(estimatedContextSaved) ? estimatedContextSaved : undefined,
           context: readContext(context),
           toolCalls: toolCalls !== undefined && Number.isSafeInteger(toolCalls) && toolCalls >= 0 ? toolCalls : undefined,
           wrapRequested: wrapRequested === true,
@@ -156,6 +169,15 @@ export class Manager<T = unknown> {
     this.launches = 0;
     this.tasks = this.tasks.filter(task => task.result);
     this.update();
+  }
+
+  accountParent(taskId: number, tokens: number) {
+    const task = this.allTasks.findLast(t => t.taskId === taskId);
+    if (!task) return;
+    task.parentTokens = (task.parentTokens ?? 0) + tokens;
+    updateSavings(task);
+    if (task.estimatedContextSaved !== undefined) this.update();
+    return task.estimatedContextSaved;
   }
 
   requestWrapUp(taskId: number) {
@@ -184,6 +206,7 @@ export class Manager<T = unknown> {
     this.abort(reason);
     const results = await this.collect(true);
     this.lifetime = new AbortController();
+    this.update(); // Cancelled tasks have no report to refresh their savings.
     return results.filter(result => !("error" in result && result.cancelled));
   }
 
@@ -229,6 +252,7 @@ export class Manager<T = unknown> {
       const results = outcomes.filter((_, i) => {
         if (!ready[i].result) return false;
         delete ready[i].result;
+        updateSavings(ready[i]); // A cancelled child may have no report to charge.
         return true;
       });
       for (const task of selected) {
@@ -280,6 +304,8 @@ export class Manager<T = unknown> {
       const totals = saved ?? stop?.();
       if (totals) {
         task.tokens = totals.tokens;
+        task.workTokens = totals.workTokens ?? task.workTokens;
+        updateSavings(task);
         task.cost = totals.cost;
       }
       task.partial = !saved || saved.partial;
@@ -301,6 +327,7 @@ export class Manager<T = unknown> {
       const { execution, deadline } = await new Promise<{ execution: AbortSignal; deadline: number }>((resolve, reject) => {
         const cancel = () => {
           this.pending.delete(start);
+          task.workTokens = 0;
           reject(signal.reason);
         };
         const start = () => {
@@ -319,6 +346,7 @@ export class Manager<T = unknown> {
       });
       if (execution.aborted) {
         task.cost = 0; // Cancelled after admission but before run() could start.
+        task.workTokens = 0;
         throw execution.reason;
       }
       if (stalls.enabled) {
@@ -331,11 +359,12 @@ export class Manager<T = unknown> {
       }
       const value = await run(execution, (usage, stop) => {
         task.accounting = this.account(task, usage, stop).catch(() => {});
-      }, (usage, price) => {
+      }, (usage, totals) => {
         task.context = readContext(usage);
-        if (price) {
-          task.cost = price.cost;
-          task.partial = price.partial;
+        if (totals) {
+          task.workTokens = totals.workTokens;
+          task.cost = totals.cost;
+          task.partial = totals.partial;
         }
         this.update();
       }, task.monitor, {

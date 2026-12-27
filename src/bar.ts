@@ -4,6 +4,7 @@ export const barLabels = {
   total: "Total",
   cost: "Cost",
   totalTime: "Total time",
+  saved: "Saved tokens",
   taskId: "Task ID",
   elapsed: "Elapsed time",
   activity: "Activity",
@@ -28,13 +29,13 @@ export function readBar(value: unknown): BarItem[] | undefined {
   }
   // Warnings used to lead every layout, and activity was part of the timer.
   if (remaining.delete("warnings")) items.unshift({ id: "warnings", format: "short" });
-  for (const [id, after] of [["total", "indicator"], ["cost", "total"], ["totalTime", "cost"], ["activity", "elapsed"]] as const) {
+  for (const [id, after] of [["total", "indicator"], ["cost", "total"], ["totalTime", "cost"], ["saved", "totalTime"], ["activity", "elapsed"]] as const) {
     if (!remaining.delete(id)) continue;
     const index = items.findIndex(item => item.id === after);
     if (index < 0) return;
     let format = items[index].format;
     if (id === "activity" && format === "long") format = "short";
-    if (id === "totalTime") format = "off"; // Keep existing layouts unchanged.
+    if (id === "totalTime" || id === "saved") format = "off"; // Keep existing layouts unchanged.
     items.splice(index + 1, 0, { id, format });
   }
   if (!remaining.size) return items;
@@ -43,7 +44,7 @@ export function readBar(value: unknown): BarItem[] | undefined {
 export function formatItem({ id, format }: BarItem, value: string): string {
   if (format === "off") return "";
   if (id === "totalTime") return `${format === "short" ? "Σ" : barLabels.totalTime} ${value}`;
-  if (format === "short") return value;
+  if (format === "short" || id === "saved") return value;
   switch (id) {
     case "warnings":
     case "activity": return value; // Long includes timing details instead of a label.
@@ -58,11 +59,12 @@ export const tierIcon = { light: "🪶", standard: "🤖" };
 
 const samples = {
   warnings: "⚠ Tool: bash 1:05", indicator: "🪶", total: "🪶 4 🤖 3", cost: "≈$1.284", totalTime: "4:23", taskId: "#4",
-  elapsed: "1:11", activity: "Tool: bash", running: "🪶🤖🪶", queued: "◕ 🤖 1", completed: "✔ 2", failed: "✘ 1",
+  saved: "≈45.6k saved", elapsed: "1:11", activity: "Tool: bash", running: "🪶🤖🪶", queued: "◕ 🤖 1", completed: "✔ 2", failed: "✘ 1",
 };
 const details: Partial<Record<BarId, string>> = { warnings: " (8m timeout)", activity: " 0:08", running: " 3/3" };
 
 export function example(id: BarId, format: BarItem["format"]) {
+  if (id === "saved" && format === "long") return "≈45.6k parent tokens saved (17.8%)";
   const value = samples[id] + (format === "long" ? details[id] ?? "" : "");
   return formatItem({ id, format }, value) || "—";
 }

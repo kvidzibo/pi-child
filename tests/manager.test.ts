@@ -94,6 +94,25 @@ test("token accounting after the deadline cannot time out a finished worker or h
   assert.deepEqual(manager.allTasks, []);
 });
 
+test("delivery charges notices and the final report once, independently of a delayed scan", async () => {
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, () => {});
+  const usage = Promise.withResolvers<{ workTokens: number }>();
+  const id = manager.submit("check", undefined, async (_, record, report) => {
+    report(undefined, { workTokens: 500 });
+    record(usage.promise);
+    return "answer";
+  });
+  manager.accountParent(id, 100);
+  manager.accountParent(id, 10);
+  await manager.wait();
+  assert.equal(manager.tasks[0].estimatedContextSaved, undefined, "the report has not been collected");
+  await manager.collect(false);
+  assert.equal(manager.accountParent(id, 50), 340);
+  const pending = manager.snapshot();
+  usage.resolve({ workTokens: 500 });
+  assert.equal((await pending).tasks[0].estimatedContextSaved, 340);
+});
+
 test("a late parent abort preserves a worker failure while accounting is pending", async () => {
   const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, () => {});
   const usage = Promise.withResolvers<number>();

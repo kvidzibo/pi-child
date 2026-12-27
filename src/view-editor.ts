@@ -8,6 +8,7 @@ const fields = [
   ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
   ["toolCalls", "Tool calls", "6 tool calls"], ["context", "Context", "ctx 18.5k/128k (14%)"],
   ["tokens", "Tokens", "131,920 tokens"], ["cost", "Cost", "≈$1.284"],
+  ["saved", "Saved tokens", "≈32.4k saved"],
 ] as const;
 const fullHeight = fields.length + 8;
 const prompts = ["full", "twoLines", "lead"] as const;

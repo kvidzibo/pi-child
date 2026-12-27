@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Manager } from "../src/manager.ts";
 import { runChild, sessionUsage } from "../src/runner.ts";
-import type { ChildUsage } from "../src/usage.ts";
+import { textTokens, type ChildUsage } from "../src/usage.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
 import { monotonicMs } from "../src/stalls.ts";
 
@@ -112,6 +112,26 @@ test("child totals include cached, tool and summary usage once and survive inter
   assert.deepEqual(await sessionUsage(path), { tokens: 500, cost: 0.625 });
   await writeFile(path, transcript + '\n{"type":');
   assert.deepEqual(await sessionUsage(path), { tokens: 500, cost: 0.625, partial: true });
+});
+
+test("work counts tools and intermediate text once, not prompts, thinking, usage or the final answer", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-child-work-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "child.jsonl");
+  const block = (text: string) => ({ type: "text", text });
+  const thinking = { type: "thinking", thinking: "private".repeat(1000) };
+  const call = { type: "toolCall", name: "read", arguments: { path: "demo" } };
+  const entries = [
+    { type: "message", message: { role: "user", content: "task".repeat(1000) } },
+    { type: "message", message: { role: "assistant", content: [thinking, block("plan")] } },
+    { type: "message", message: { role: "assistant", content: [thinking, call, block("read")] } },
+    { type: "message", message: { role: "toolResult", content: [block("data".repeat(8000))] } },
+    { type: "compaction", tokensBefore: 9999, summary: "skip".repeat(500) },
+    { type: "message", message: { role: "assistant", content: [thinking, block("answer".repeat(500))] } },
+  ];
+  await writeFile(path, entries.map(e => JSON.stringify(e)).join("\n"));
+  const work = 1 + textTokens("read" + JSON.stringify(call.arguments) + "read") + 8000;
+  assert.equal((await sessionUsage(path)).workTokens, work);
 });
 
 test("session usage validates tokens and prices independently and distinguishes zero from unknown", async t => {
@@ -307,12 +327,12 @@ test("automatic parent activation across sessions, background delegation, worker
   async function command(message: string, answers: (string | null)[] = []) {
     const launches: string[] = [];
     const delivered: string[] = [];
-    const sessions: { sessionId: string; sessionFile: string }[] = [];
+    const sessions: { sessionId: string; sessionFile: string; estimatedContextSaved?: number }[] = [];
     function delivery(message: any) {
       delivered.push(messageText(message.content));
       if (message.details?.sessionId) sessions.push(message.details);
     }
-    let tasks: (ChildUsage & { output?: string; context?: { tokens: number; contextWindow: number } })[] = [];
+    let tasks: (ChildUsage & { estimatedContextSaved?: number; output?: string; context?: { tokens: number; contextWindow: number } })[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -462,6 +482,14 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.doesNotMatch(transcript, /parent-only-context/);
   assert.equal(firstDelivery, "Standard Child #1 completed:\nworker answer");
   assert.equal(firstRun.tasks[0].output, "worker answer");
+  const launch = childCommand(firstParent.messages, "run --cwd 'work' 'implement'");
+  const overhead = textTokens("bash" + JSON.stringify({ command: launch })) +
+    textTokens("Standard Child #1 accepted.") + textTokens(firstDelivery);
+  const work = (await sessionUsage(first.sessionFile)).workTokens;
+  assert.ok(work && work > 0);
+  assert.equal(first.estimatedContextSaved, work - overhead, "completion details available before settlement");
+  assert.equal(firstRun.tasks[0].estimatedContextSaved, first.estimatedContextSaved, "scan replaces IPC, never adds it");
+  assert.doesNotMatch(JSON.stringify(firstParent.messages), /estimatedContextSaved|parent tokens saved/);
   assert.partialDeepStrictEqual(firstRun.tasks[0], { profile: { model: "fixture/worker", thinking: "high" } });
   assert.ok(!JSON.stringify(firstParent.messages).includes(first.sessionId));
   await command("intercepted");
@@ -547,6 +575,7 @@ test("automatic parent activation across sessions, background delegation, worker
     "keep the cancelled worker's completed turn without charging the queued child");
   assert.equal(cancelled.tasks[1].context?.contextWindow, 64000, "retain the last reading from the interrupted worker");
   assert.equal(cancelled.tasks[2].context, undefined, "a queued child has no context snapshot");
+  assert.ok(cancelled.tasks[2].estimatedContextSaved! < 0, "the queued launch still used parent context");
   assert.equal(cancelled.delivered.length, 1);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
@@ -592,6 +621,7 @@ test("automatic parent activation across sessions, background delegation, worker
     assert.equal(blocked.launches.length, 2, mode);
     assert.equal(workerRequests(), after, mode);
     assert.equal([...blocked.delivered.join("\n").matchAll(/Child preset changed/g)].length, 2, mode);
+    assert.ok(blocked.tasks.every(task => task.estimatedContextSaved! < 0), mode);
     assert.deepEqual(blocked.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]], mode);
   }
   await writeFile(marker, JSON.stringify(["priced"]));
@@ -607,6 +637,7 @@ test("automatic parent activation across sessions, background delegation, worker
   await writeFile(marker, "failed");
   const failed = await command("parallel checks");
   assert.equal(failed.launches.length, 2);
+  assert.ok(failed.tasks.every(task => task.estimatedContextSaved! < 0), "preflight failure includes parent overhead");
   assert.deepEqual(failed.tasks.map(task => [task.cost, task.partial]), [[0, undefined], [0, undefined]],
     "a rejected launch plan never starts a worker and has known zero cost");
   const failures = failed.delivered.join("\n");
@@ -1207,7 +1238,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   }
   wrapUp.abort();
   await assert.rejects(run(true), /must keep the provider extension/);
-  assert.deepEqual(await finalUsage, { tokens: undefined, cost: 0 });
+  assert.deepEqual(await finalUsage, { tokens: undefined, cost: 0, workTokens: 0 });
   assert.equal(requests.length, 0);
   assert.equal((await run()).text, "worker answer");
   assert.equal(requests.length, 1);
@@ -1224,7 +1255,9 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
 
   // The settled event may repeat the last turn's cumulative reading.
   assert.deepEqual([...new Set(liveCosts)], [toolCost, toolCost + answerCost]);
-  assert.deepEqual(await finalUsage, { tokens: 9412, cost: toolCost + answerCost });
+  const usage = await finalUsage;
+  assert.ok(usage?.workTokens && usage.workTokens > 0);
+  assert.deepEqual(usage, { tokens: 9412, cost: toolCost + answerCost, workTokens: usage.workTokens });
 
   // Losing IPC during startup must not kill or keep the worker alive.
   await writeFile(join(agent, "extensions", "disconnect.ts"), `export default function (pi) {
@@ -1237,7 +1270,7 @@ test("worker IPC steers once before spawn or mid-run and counts tool starts with
   assert.equal(steering(1).length, 0);
   assert.equal(calls, 3);
   assert.deepEqual(liveCosts, []);
-  assert.deepEqual(await finalUsage, { tokens: 9412, cost: toolCost + answerCost });
+  assert.deepEqual(await finalUsage, usage, "the transcript recovers work tokens without IPC");
 });
 
 test("a preset rejection on retry preserves both priced and unknown first attempts", { timeout: 15000 }, async t => {

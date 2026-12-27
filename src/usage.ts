@@ -1,7 +1,12 @@
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type SessionEntry } from "@earendil-works/pi-coding-agent";
 
 export type Price = { cost?: number; partial?: boolean };
-export type ChildUsage = Price & { tokens?: number };
+export type ChildUsage = Price & { tokens?: number; workTokens?: number };
+
+// Same estimator as Pi's compaction. Only the string is relevant for plain text.
+export function textTokens(content: string) {
+  return estimateTokens({ role: "user", content, timestamp: 0 });
+}
 
 export function validCost(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -22,10 +27,28 @@ export function addPrice(total: Price, price: Price) {
 export class UsageCounter {
   price: Price = {};
   tokens = 0;
+  workTokens?: number;
+  private pendingText = 0;
 
   add(entry: SessionEntry) {
     let usage;
     if (entry?.type === "message" && (entry.message?.role === "assistant" || entry.message?.role === "toolResult")) {
+      const message = entry.message;
+      // Count each tool exchange once, not the cached history on every turn.
+      // Hold back a possible final answer until another message proves it intermediate.
+      if (Array.isArray(message.content)) {
+        try {
+          const tokens = message.role === "assistant"
+            ? estimateTokens({ ...message, content: message.content.filter(block => block.type !== "thinking") })
+            : estimateTokens(message);
+          const answer = message.role === "assistant" && !message.content.some(block => block.type === "toolCall");
+          this.workTokens = (this.workTokens ?? 0) + this.pendingText + (answer ? 0 : tokens);
+          this.pendingText = answer ? tokens : 0;
+        } catch {
+          // A malformed block must not interrupt billing or future IPC updates.
+          this.workTokens = NaN;
+        }
+      }
       usage = entry.message.usage;
       if (!usage && entry.message.role === "assistant") this.price.partial = true;
     } else if (entry?.type === "usage" || entry?.type === "compaction" || entry?.type === "branch_summary") {
