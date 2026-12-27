@@ -93,15 +93,43 @@ function parseSettings(source: string | undefined) {
   return { source, raw, settings, repair };
 }
 
-export async function loadSettings(): Promise<Settings> {
-  const { settings, repair } = parseSettings(await readSource(join(getAgentDir(), "pi-child.json")));
+// Scope is a shared editing preference, not part of the worker configuration.
+// Keep overrides separate even when editing saved settings in the same menu.
+export class SessionSettings {
+  sessionOnly = false;
+  overrides: Partial<Settings> = {};
+
+  effective(saved: Settings): Settings {
+    return { ...saved, ...this.overrides };
+  }
+
+  update(saved: Settings, patch: Partial<Settings>) {
+    // Model and thinking, like a Light profile, are edited as a unit.
+    const fields = Object.keys(patch) as (keyof Settings)[];
+    if (this.sessionOnly && fields.some(key => !isDeepStrictEqual(saved[key], patch[key]))) {
+      Object.assign(this.overrides, patch);
+    } else {
+      for (const key of fields) delete this.overrides[key];
+    }
+  }
+}
+
+export async function loadSettings(session = new SessionSettings()): Promise<Settings> {
+  const { settings, repair, raw } = parseSettings(await readSource(join(getAgentDir(), "pi-child.json")));
   if (repair) throw new Error(repair);
-  return settings;
+  session.sessionOnly = raw?.settingsScope === "session";
+  return session.effective(settings);
 }
 
 // The overview can stay open across many requests. Compare against the view
 // the user actually edited, but merge unrelated changes from other sessions.
-export async function saveView(base: View, view: View, signal: AbortSignal): Promise<boolean> {
+export async function saveView(base: View, view: View, signal: AbortSignal, session?: SessionSettings): Promise<boolean> {
+  // F3 edits the live view. Never promote an existing local view to the file.
+  if (session && (session.sessionOnly || session.overrides.view)) {
+    if (signal.aborted) return false;
+    session.overrides.view = view;
+    return true;
+  }
   const file = join(getAgentDir(), "pi-child.json");
   const current = parseSettings(await readSource(file));
   if (signal.aborted || current.repair || current.source === undefined ||
@@ -109,7 +137,9 @@ export async function saveView(base: View, view: View, signal: AbortSignal): Pro
   return !!await saveSettings(file, current, { view }, signal);
 }
 
-async function saveSettings(file: string, base: ReturnType<typeof parseSettings>, patch: Partial<Settings>, signal: AbortSignal) {
+type Edit = Partial<Settings> | { settingsScope: "session" | "global" };
+
+async function saveSettings(file: string, base: ReturnType<typeof parseSettings>, patch: Edit, signal: AbortSignal) {
   // Serialize Pi Child writers, but never hold the lock across a dialog.
   const release = await lockfile.lock(file, { realpath: false, retries: { retries: 5, minTimeout: 20 } });
   const temp = file + "." + randomUUID();
@@ -118,10 +148,13 @@ async function saveSettings(file: string, base: ReturnType<typeof parseSettings>
     if (base.source !== current.source) {
       // Repair authorizes replacing only the exact file the user reviewed.
       if (base.repair || current.repair || current.source === undefined) return;
-      const fields = Object.keys(patch) as (keyof Settings)[];
-      if (fields.some(key => !isDeepStrictEqual(base.settings[key], current.settings[key]))) return;
+      if (!("settingsScope" in patch)) {
+        const fields = Object.keys(patch) as (keyof Settings)[];
+        if (fields.some(key => !isDeepStrictEqual(base.settings[key], current.settings[key]))) return;
+      }
     }
-    const raw = { ...current.settings, ...current.raw, agentInterface: current.settings.agentInterface, ...patch, launchArgsCommand: undefined };
+    const raw = "settingsScope" in patch ? { ...current.raw, ...patch }
+      : { ...current.settings, ...current.raw, agentInterface: current.settings.agentInterface, ...patch, launchArgsCommand: undefined };
     const source = JSON.stringify(raw, null, 2) + "\n";
     await writeFile(temp, source, { mode: 0o600 });
     // An external editor need not honor our lock.
@@ -184,7 +217,7 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined, lig
   };
   ui.setWidget("pi-child-model", [light
     ? "Pi Child · Choose a thinking level next to make Light the default."
-    : "Pi Child · Choose a thinking level next to save the Standard child model."]);
+    : "Pi Child · Choose a thinking level next to set the Standard child model."]);
   try {
     return await ui.custom<string | undefined>((tui, _theme, _keys, done) => {
       const select = (model: Model) => done(modelId(model));
@@ -217,15 +250,16 @@ function taskSummary({ tier, state, name, activity }: TaskSummary) {
 export async function menu(events: Events, ctx: ExtensionCommandContext,
   change: (next: Settings) => void, activity: () => TaskSummary[],
   signal = new AbortController().signal, preview: (items?: BarItem[]) => void = () => {},
-  history: () => Manager["allTasks"] = () => []) {
+  history: () => Manager["allTasks"] = () => [], session = new SessionSettings()) {
   const { ui } = ctx;
   const file = join(getAgentDir(), "pi-child.json");
   let base = parseSettings(await readSource(file));
+  session.sessionOnly = base.raw?.settingsScope === "session";
   let settings = base.settings;
   if (base.repair) {
     ui.notify(base.repair + " Review the settings and choose Save repaired settings to replace pi-child.json.", "warning");
   }
-  async function save(patch: Partial<Settings>) {
+  async function save(patch: Edit) {
     const saved = await saveSettings(file, base, patch, signal);
     if (signal.aborted) return false;
     if (!saved) {
@@ -233,17 +267,20 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       return false;
     }
     base = saved;
-    settings = saved.settings;
-    change(settings);
     return true;
   }
   async function apply(patch: Partial<Settings>) {
     if (signal.aborted) return false;
-    if (!base.repair) return save(patch);
-    settings = { ...settings, ...patch };
+    if (base.repair) {
+      settings = { ...settings, ...patch };
+      return true;
+    }
+    if (!session.sessionOnly && !await save(patch)) return false;
+    session.update(base.settings, patch);
+    change(session.effective(base.settings));
     return true;
   }
-  type Field = keyof Settings | "repair" | "tasks" | "lightThinking" | "lightPreset" | "disableLight";
+  type Field = keyof Settings | "scope" | "repair" | "tasks" | "lightThinking" | "lightPreset" | "disableLight";
   type Row = SettingRow & { field: Field };
   let names: string[] | undefined;
   try {
@@ -252,7 +289,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     if (signal.aborted) return;
     ui.notify("Pi Context: " + (error as Error).message, "error");
   }
-  while (!signal.aborted) {
+  function rowsFor(settings: Settings) {
     const rows: Row[] = [];
     function add(field: Field, label: string, value: string | number, hint: string,
       action: SettingRow["action"] = "open", gap = false) {
@@ -260,9 +297,12 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     }
     if (base.repair) add("repair", "Save repaired settings", "",
       "Replace pi-child.json with these settings. Esc leaves it unchanged.", "save");
+    else add("scope", "Apply changes to", session.sessionOnly ? "This session only" : "Saved settings",
+      session.sessionOnly ? "Changes apply only to this session. Saved settings stay unchanged."
+        : "Changes are saved in pi-child.json. Press Enter to edit only this session.", "switch");
     add("model", "Model (Standard)", settings.model ?? "Not set", base.repair
       ? "Choose a model and thinking level before saving the repair."
-      : "For implementation, debugging and review. Used for all tasks when Light is off.", "open", !!base.repair);
+      : "For implementation, debugging and review. Used for all tasks when Light is off.", "open", true);
     add("thinking", "Thinking", settings.thinking ?? "Not set", settings.model
       ? "Available thinking levels depend on the Standard model."
       : "Select an available child model first.", settings.model ? "open" : "select");
@@ -278,7 +318,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       add("disableLight", "Remove Light", "", "Remove Light settings and use Standard by default.", "open");
     }
     add("agentInterface", "Agent interface", interfaces[settings.agentInterface],
-      "Choose CLI or direct tools. Use /reload or a new session to switch a running parent.", "open", true);
+      "Choose CLI or direct tools. Use /reload to switch a running parent.", "open", true);
     add("concurrency", "Max concurrent children", settings.concurrency,
       "Extra children wait in the queue until a slot opens.", "edit");
     add("launches", "Max launches per request", settings.launches,
@@ -293,20 +333,45 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       add("view", "Children list", isDeepStrictEqual(settings.view ?? defaultView, defaultView) ? "Default" : "Custom",
         "Filter the list and choose how much detail to show for each child.");
     }
+    return rows;
+  }
+  while (!signal.aborted) {
+    const live = session.effective(base.settings);
+    if (!base.repair) settings = session.sessionOnly ? live : base.settings;
+    const rows = rowsFor(settings);
+    if (!base.repair && Object.keys(session.overrides).length) {
+      const other = rowsFor(session.sessionOnly ? base.settings : live);
+      for (const row of rows) {
+        const alternate = other.find(r => r.field === row.field);
+        if (alternate && alternate.value !== row.value) {
+          row.note = `(${session.sessionOnly ? "saved" : "session"}: ${alternate.value})`;
+        } else if ((row.field === "stalls" || row.field === "bottomBar" || row.field === "view") &&
+            !isDeepStrictEqual(live[row.field], base.settings[row.field])) {
+          row.note = "(session override)";
+        }
+      }
+    }
     const tasks = activity();
-    if (tasks.length) add("tasks", "Tasks this request", tasks.length,
-      "Inspect a snapshot of the children submitted in this request.", "open", true);
+    if (tasks.length) rows.push({ field: "tasks", label: "Tasks this request", value: String(tasks.length),
+      hint: "Inspect a snapshot of the children submitted in this request.", action: "open", gap: true });
     let index: number | undefined;
     if (ctx.mode === "tui") index = await selectSetting(ui, rows, !!base.repair, signal);
     else {
-      const choices = rows.map(row => row.field === "repair" ? row.label : row.label.padEnd(27) + row.value);
+      const choices = rows.map(row => row.field === "repair" ? row.label
+        : row.label.padEnd(27) + row.value + (row.note ? "   " + row.note : ""));
       const choice = await ui.select("Pi Child", choices, { signal });
       if (choice) index = choices.indexOf(choice);
     }
     if (signal.aborted || index === undefined || !rows[index]) return;
     const { field, label } = rows[index];
+    if (field === "scope") {
+      if (!await save({ settingsScope: session.sessionOnly ? "global" : "session" })) return;
+      session.sessionOnly = !session.sessionOnly;
+      continue;
+    }
     if (field === "repair") {
       if (!await save(settings)) return;
+      change(session.effective(base.settings));
       ui.notify("Pi Child settings saved.", "info");
       continue;
     }
@@ -323,6 +388,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (task) ui.notify(taskSummary(task), "info");
       continue;
     }
+    const light = settings.light;
     const patch: Partial<Settings> = {};
     if (field === "agentInterface") {
       const choices = Object.values(interfaces);
@@ -330,13 +396,13 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       const selected = await ui.select(label, choices, { signal });
       if (!selected || !choices.includes(selected)) continue;
       patch.agentInterface = selected === interfaces.tools ? "tools" : "cli";
-      if (patch.agentInterface === settings.agentInterface) continue;
+      if (patch.agentInterface === settings.agentInterface && !session.overrides.agentInterface) continue;
     } else if (field === "disableLight") {
       if (!await ui.confirm("Remove Light?", "Remove Light settings and use Standard by default.", { signal })) continue;
       patch.light = undefined;
     } else if (field === "contextPreset" || field === "lightPreset") {
       const choices = names ? [...names] : ["Default"];
-      const current = choices.indexOf((field === "lightPreset" ? light?.contextPreset : preset) ?? "Default");
+      const current = choices.indexOf((field === "lightPreset" ? light?.contextPreset : settings.contextPreset) ?? "Default");
       if (current > 0) choices.unshift(...choices.splice(current, 1));
       const selected = await ui.select(label, choices, { signal });
       if (selected === undefined || !choices.includes(selected)) continue;

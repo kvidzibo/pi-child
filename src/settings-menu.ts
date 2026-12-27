@@ -5,7 +5,8 @@ export interface SettingRow {
   label: string;
   value: string;
   hint: string;
-  action: "open" | "edit" | "save" | "select";
+  action: "open" | "edit" | "save" | "select" | "switch";
+  note?: string;
   gap?: boolean;
 }
 
@@ -25,7 +26,7 @@ function wrapValue(value: string, width: number) {
 export async function selectSetting(ui: ExtensionUIContext, rows: SettingRow[], repair: boolean,
   signal: AbortSignal): Promise<number | undefined> {
   if (signal.aborted || !rows.length) return;
-  const values = rows.map(row => replaceControlCharacters(row.value));
+  const values = rows.map(row => replaceControlCharacters(row.value + (row.note ? "   " + row.note : "")));
   const longest = Math.max(...values.map(visibleWidth));
   return ui.custom<number | undefined>((tui, theme, _keys, done) => {
     let selected = 0;
@@ -108,7 +109,9 @@ export async function selectSetting(ui: ExtensionUIContext, rows: SettingRow[], 
           for (let i = 0; i < Math.max(labels.length, parts.length); i++) {
             const arrow = !pointer ? "" : active && !i ? theme.fg("accent", "→ ") : "  ";
             const label = stacked ? "" : truncateToWidth(labels[i] ?? "", column, "…", true);
-            const value = parts[i] ?? "";
+            let value = parts[i] ?? "";
+            if (row.note && value.endsWith(row.note)) value = value.slice(0, -row.note.length) + muted(row.note);
+            if (row.action === "switch" || row.note) value = theme.fg("success", value);
             const text = active ? theme.bg("selectedBg", theme.bold(arrow + theme.fg("text",
               label + truncateToWidth(value, valueWidth, "…", true))))
               : arrow + theme.fg("text", label) + theme.fg(value === "Not set" ? "muted" : "accent", value);
