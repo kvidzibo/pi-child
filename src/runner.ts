@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { launchPlan, untilAborted, type Events } from "./context.ts";
-import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
+import { captureMargin, endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls, RecordUsage } from "./manager.ts";
 import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "./usage.ts";
@@ -148,8 +148,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       if (/^PI_(CHILD_ENABLED|CONTEXT_PRESET|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
     const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
-    // Allow Pi's final newline and one extra character to detect overflow.
-    const captureLimit = outputLimit + 2;
+    const captureLimit = outputLimit + captureMargin;
     const bundled = existsSync(cli);
     startupSafe = false;
     const child = await spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {

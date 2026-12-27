@@ -3,14 +3,24 @@ import { writeFileSync } from "node:fs";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerSources } from "./context.ts";
 import { stopShells } from "./shells.cjs";
 import { monotonicMs, toolLabel } from "./stalls.ts";
 import { activeTools } from "./submissions.ts";
-import { UsageCounter } from "./usage.ts";
+import { rewriteType, UsageCounter } from "./usage.ts";
 
+// Allow Pi's final newline and one extra character to detect overflow.
+export const captureMargin = 2;
+
+type Entries = ReturnType<ExtensionContext["sessionManager"]["buildSessionProjection"]>["entries"];
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
+
+// As Pi prints it: each text block on its own line.
+function printed({ content }: AssistantMessage) {
+  return content.map(block => block.type === "text" ? block.text + "\n" : "").join("");
+}
 
 export async function endpointFingerprint(ctx: ExtensionContext, { provider, api, baseUrl }: Route) {
   if (!api || typeof baseUrl !== "string") return;
@@ -57,6 +67,7 @@ export default function guard(pi: ExtensionAPI) {
   registerSources(pi.events, fileURLToPath(import.meta.url), {
     "pi-child-wrap-up": "Wrap-up request",
     "pi-child-deadline": "Deadline warning",
+    [rewriteType]: "Report rewrite request",
   }, { child_execution: "Execution budget" });
   const wrapUp = { customType: "pi-child-wrap-up", display: false,
     content: "Wrap up now. Do not start any new work or call more tools. Report progress, results and blockers immediately." };
@@ -71,7 +82,8 @@ export default function guard(pi: ExtensionAPI) {
     if (message === "pi-child-wrap-up" && !requested) {
       requested = true;
       // Custom steering bypasses input handlers. Omit triggerTurn: never start an idle run.
-      if (run && !run.isIdle()) pi.sendMessage(wrapUp, { deliverAs: "steer" });
+      // A rewrite is already wrapping up, and another turn would replace its report.
+      if (run && !run.isIdle() && !rewrite) pi.sendMessage(wrapUp, { deliverAs: "steer" });
     }
     if (message === "pi-child-run" || requested) ready.resolve();
   }
@@ -92,35 +104,74 @@ export default function guard(pi: ExtensionAPI) {
   let verifiedPrompt = false;
   let answerId: string | undefined;
   let settled = false;
+  let rewrite: { originalId: string; timer: NodeJS.Timeout } | undefined;
+  let rewriteRequested = false;
+  let keptOriginal = false;
+  function finalReport(entries: Entries) {
+    // Never search for an earlier answer if this turn was removed or superseded.
+    const last = entries.findLast(entry => entry.messages.some(m => m.role !== "custom"));
+    const message = last?.messages[0];
+    if (answerId && last?.sourceEntry.id === answerId && message?.role === "assistant") return printed(message);
+  }
+  function endRewrite() {
+    const originalId = rewrite?.originalId;
+    clearTimeout(rewrite?.timer);
+    rewrite = undefined;
+    return originalId;
+  }
   pi.on("turn_start", () => {
     answerId = undefined;
     settled = false;
+    keptOriginal = false;
   });
-  pi.on("turn_end", ({ messageEntryId, message, toolResults, outcome }) => {
+  pi.on("agent_before_settle", ({ entries, continue: continuing, context }, ctx) => {
+    if (rewriteRequested || requested || continuing || context.pendingMessages.length) return;
+    const limit = Number(process.env.PI_CHILD_CAPTURE_LIMIT) - captureMargin;
+    const length = finalReport(context.contextEntries)?.trimEnd().length ?? 0;
+    if (!answerId || !(length > limit)) return;
+    const target = limit * 0.75;
+    // Allow for a slow model: 100 characters/s, and never less than the deadline warning.
+    const seconds = Math.max(warningSeconds, target / 100);
+    if (secondsLeft() <= seconds) return;
+    rewriteRequested = true;
+    // Stop early enough to still deliver the original before the parent's deadline.
+    rewrite = { originalId: answerId, timer: setTimeout(() => ctx.abort(), (seconds - 10) * 1000) };
+    return { continue: true, entries: [...entries, { type: "custom_message", customType: rewriteType, display: false,
+      content: `Your report is ${length} characters. Rewrite it under ${target} characters without calling tools. ` +
+        "Keep findings, file:line references and blockers." }] };
+  });
+  // Fail the response before Pi runs any of its tools or starts another turn.
+  pi.on("message_end", ({ message }) => {
+    if (rewrite && message.role === "assistant" && message.content.some(part => part.type === "toolCall")) {
+      return { message: { ...message, stopReason: "error", errorMessage: "Tool call during report rewrite." } };
+    }
+  });
+  pi.on("turn_end", ({ messageEntryId, message, toolResults, outcome, entries }, ctx) => {
     if (verifiedPrompt && outcome === "completed" && !toolResults.length && message.role === "assistant" &&
         message.stopReason === "stop" && !message.content.some(part => part.type === "toolCall")) {
       answerId = messageEntryId;
     }
+    const originalId = endRewrite();
+    if (!originalId || (answerId && message.role === "assistant" && printed(message).trim())) return;
+    // Only this turn can restore the original: a later one clears it again. Abort to skip
+    // Pi's retries, and drop the failed response so that it doesn't set the exit code.
+    answerId = originalId;
+    keptOriginal = true;
+    ctx.abort();
+    return { entries: [...entries, { type: "context_edit", targetId: messageEntryId, replacement: null }] };
   });
-  pi.on("agent_settled", ({ aborted }) => { settled = !aborted; });
+  pi.on("agent_settled", ({ aborted }) => {
+    endRewrite(); // An abort can prevent the requested turn from starting.
+    settled = !aborted || keptOriginal;
+  });
   pi.on("session_shutdown", async ({ reason }, ctx) => {
     removeGuard?.();
     removeGuard = undefined;
     process.off("message", control);
-    if (reason !== "quit" || !settled || !answerId) return;
-    const { entries } = ctx.sessionManager.buildSessionProjection();
-    // Never search for an earlier answer if this turn was removed or superseded.
-    const last = entries.findLast(entry => entry.messages.some(m => m.role !== "custom"));
-    const message = last?.messages[0];
-    if (last?.sourceEntry.id !== answerId || message?.role !== "assistant") return;
-    const limit = Number(process.env.PI_CHILD_CAPTURE_LIMIT);
-    let text = "";
-    for (const block of message.content) {
-      if (block.type !== "text") continue;
-      text += (block.text + "\n").slice(0, limit - text.length);
-      if (text.length >= limit) break;
-    }
-    if (!text.trim()) return;
+    if (reason !== "quit" || !settled) return;
+    const text = finalReport(ctx.sessionManager.buildSessionProjection().entries)
+      ?.slice(0, Number(process.env.PI_CHILD_CAPTURE_LIMIT));
+    if (!text?.trim()) return;
     const fd = process.env.PI_CHILD_ANSWER_FD;
     if (fd) writeFileSync(Number(fd), text);
     else if (process.connected) {
@@ -156,7 +207,7 @@ export default function guard(pi: ExtensionAPI) {
   // Warn on the next natural model request. Steering a streaming final
   // answer would force another request and risk losing the completed answer.
   pi.on("context", event => {
-    if (requested || warned) return;
+    if (requested || warned || rewrite) return;
     const seconds = secondsLeft();
     if (seconds <= warningSeconds) {
       warned = true;
@@ -192,7 +243,7 @@ export default function guard(pi: ExtensionAPI) {
     pi.on("turn_start", () => {
       report("model");
       clearTimeout(timer);
-      if (retryMs && !toolStarted && !retiring) {
+      if (retryMs && !toolStarted && !retiring && !rewrite) {
         timer = setTimeout(() => {
           retiring = true;
           report("expired");

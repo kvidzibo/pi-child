@@ -192,9 +192,13 @@ and command output. Successful results keep the session ID and absolute path in
 the automatic message’s `details` or the wait result’s `details.piChild` array,
 not in the parent’s prompt. Light workers are asked to give concise findings with
 `file:line` references or exact errors and aim for at most 1,600 characters.
-Parents are told to request Light reports under 3,000 characters. Answers over
-4,000 characters for Light or 50,000 for Standard are truncated with the path to
-the full transcript.
+Parents are told to request Light reports under 3,000 characters. If an answer
+exceeds 4,000 characters for Light or 50,000 for Standard, the worker is asked once
+to rewrite it under 3,000 or 37,500 without tools. Pi Child skips this after a
+wrap-up request or with too little time left (2 minutes for Light, 6¼ for Standard).
+If the rewrite fails, the original is used. An answer still over the limit is
+truncated with the path to the full transcript. The rewrite adds to the child’s
+time and cost.
 
 With the default bottom bar, the **Indicator** (`∴`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
