@@ -81,8 +81,8 @@ export function waitForTask(child: Awaited<ReturnType<typeof spawnTask>>, signal
     }
 
     function killAll() {
-      // A worker that exits by itself has already stopped its shells.
-      if (!exited || child.signalCode) stopShells(child.runId, exited ? undefined : child.pid);
+      // Pi stops its shells before it exits on TERM (143). Leave a successful worker's background jobs alone.
+      if (child.exitCode !== 0 && child.exitCode !== 143) stopShells(child.runId, exited ? undefined : child.pid);
       killGroup("SIGKILL");
     }
 

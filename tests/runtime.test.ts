@@ -968,7 +968,7 @@ async function waitForFile(path: string, signal: AbortSignal) {
   }
 }
 
-for (const action of ["killed worker", "cancelled blocked worker", "cancelled blocked worker with a cleared environment"]) {
+for (const action of ["killed worker", "worker that exits with an error", "cancelled blocked worker", "cancelled blocked worker with a cleared environment"]) {
   test(`a ${action} stops its shell before reporting and frees the slot`,
       { timeout: 20000, skip: process.platform !== "linux" }, async t => {
     const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
@@ -976,7 +976,8 @@ for (const action of ["killed worker", "cancelled blocked worker", "cancelled bl
         [action.endsWith("environment") ? clearedCall : shellCall, freezeCall]);
       return true;
     });
-    await writeFile(join(agent, "extensions", "freeze.ts"), freezeTool);
+    await writeFile(join(agent, "extensions", "freeze.ts"), action === "worker that exits with an error"
+      ? freezeTool.replace(/Atomics\.wait.*/, "setTimeout(() => process.exit(1), 100);") : freezeTool);
     const edits = () => readFile(join(work, "edits"), "utf8").then(text => text.length);
     // Another child's shell must survive.
     const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore", env: { ...process.env, PI_CHILD_RUN_ID: "other" } });
@@ -993,13 +994,14 @@ for (const action of ["killed worker", "cancelled blocked worker", "cancelled bl
     for (const file of ["pids", "tool", "leaf"]) pids.push(Number(await waitForFile(join(work, file), t.signal)));
     await waitForFile(join(work, "edits"), t.signal);
     if (action === "killed worker") process.kill(pids[0], "SIGKILL");
-    else {
+    else if (action.startsWith("cancelled")) {
       await waitForFile(join(work, "frozen"), t.signal);
       await manager.cancelTask(id);
     }
     const [first, second] = await manager.collect(true);
     assert.ok("error" in first);
-    assert.match(first.error, action === "killed worker" ? /Child exited with SIGKILL/ : /Stopped by parent/);
+    assert.match(first.error, action === "killed worker" ? /Child exited with SIGKILL/
+      : action.startsWith("cancelled") ? /Stopped by parent/ : /Child exited with 1/);
     assert.deepEqual(second, { taskId: 2, value: "slot reused" });
     assert.ok(reported);
     await delay(300);
@@ -1025,7 +1027,7 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
     });
     await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
     await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
-    await writeFile(join(agent, "extensions", "worker.ts"), `
+    await writeFile(join(agent, "extensions", "worker.ts"), phase === "shell and blocking tool" ? freezeTool : `
       import { execFileSync, spawn } from "node:child_process";
       import { writeFileSync } from "node:fs";
       export default function(pi) {
@@ -1049,7 +1051,6 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
         }
       }
     `);
-    if (phase === "shell and blocking tool") await writeFile(join(agent, "extensions", "worker.ts"), freezeTool);
     const host = spawn(process.execPath, [cli, "--no-session", "--no-approve", "-p", "delegate"], { cwd: parent, stdio: "ignore",
       env: { PATH: process.env.PATH, HOME: parent, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" } });
     const pids: number[] = [];

@@ -153,8 +153,8 @@ or closing the session cancels running and queued children. If the parent is
 killed outright, its workers stop within about three seconds. Answers that
 finished before an abort stay in the session without restarting the parent.
 
-If a worker is killed or too blocked to stop its own shell commands, Pi Child
-kills them before reporting the failure or cancellation. On Linux it finds
+If a worker fails, is killed or is too blocked to stop its own shell commands,
+Pi Child kills them before reporting the failure or cancellation. On Linux it finds
 them by an inherited environment variable or the live worker's process tree, so
 background processes are included. It can miss a process that has left the tree
 and cleared or hidden its environment (`env -i`), and needs a `/proc` that
