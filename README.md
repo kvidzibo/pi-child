@@ -40,17 +40,19 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 ### Choosing a tier
 
-With Light configured, delegate only when expected context or time savings
-outweigh delegation overhead. Run quick, low-output checks directly and
-batch related checks. Once the launch budget runs out, finish the work directly.
+Batch related checks. Run narrow lookups and quick, low-output checks directly.
+Once the launch budget runs out, finish the work directly.
 
-- **Light** is the default once configured. Use it for broad discovery,
-  verbose output, long-running checks and independent parallel work.
+- **Light** is the default once configured. Choose a model substantially cheaper
+  than the parent. Prefer Light for broad discovery, cross-repo searches,
+  verbose output, tests, builds and independent checks, even without parallel
+  work. Delegate before loading large outputs and ask for concise findings
+  with `file:line` references.
   Light starts with `--tools read,bash` and reports evidence and blockers
   rather than editing source or fixing failures.
 - **Standard** keeps the usual tools, including Codemode or MCP when available.
-  With Light configured, use Standard for parallel edits, debugging and
-  review. Keep coupled edits local.
+  With Light configured, use Standard only to split large tasks into independent
+  parallel workstreams when Light is insufficient and parallelism clearly saves time.
   Without Light, Standard remains the default and the parent is asked to
   delegate only when parallelism clearly saves time.
 

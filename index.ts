@@ -105,10 +105,12 @@ export default function piChild(pi: ExtensionAPI) {
   function guidance(file: string, tool: string) {
     const path = file.replaceAll("'", tool === "powershell" ? "''" : "'\\''");
     const tiers = settings.light
-      ? "Delegate only when expected context or time savings outweigh delegation overhead. Light default (read/bash). " +
-        "Use Light for broad discovery, verbose output, long-running checks and independent parallel work. " +
-        "Run quick, low-output checks directly. Batch related checks. " +
-        "Use Standard for parallel edits, debugging and review. Keep coupled edits local."
+      ? "Light default (read/bash), substantially cheaper than the parent. " +
+        "Prefer Light for broad discovery, cross-repo searches, verbose output, tests, builds and independent checks, even without parallel work. " +
+        "Delegate before loading large outputs. Request concise findings with file:line references. " +
+        "Batch related checks. Run narrow lookups and quick, low-output checks directly. " +
+        "Use Standard only to split large tasks into independent parallel workstreams " +
+        "when Light is insufficient and parallelism clearly saves time."
       : "Standard only. Delegate only when parallelism clearly saves time.";
     return `Delegate only via node '${path}' ${usage(!!settings.light)}. Quote TASK with context. Auto-reports. ` +
       `${settings.concurrency} concurrent, ${settings.launches} attempts/request, ${settings.timeoutMinutes} min/child. ` +
