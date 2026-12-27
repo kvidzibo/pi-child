@@ -114,9 +114,8 @@ export default function piChild(pi: ExtensionAPI) {
     const path = file.replaceAll("'", tool === "powershell" ? "''" : "'\\''");
     const tiers = settings.light
       ? "Light default (read/bash). " +
-        "Prefer Light for broad discovery, cross-repo searches, verbose output, builds and independent checks, even without parallel work. " +
-        "Delegate before loading large outputs. Request concise findings with file:line references. " +
-        "Batch related checks. Run narrow lookups and quick, low-output checks directly. " +
+        "Use Light to protect your context by delegating broad searches, cross-repo lookups and " +
+        "summarization of large outputs. Batch related checks. " +
         "Use Standard only to split large tasks into independent parallel workstreams " +
         "when Light is insufficient and parallelism clearly saves time."
       : "Standard only. Delegate only when parallelism clearly saves time.";

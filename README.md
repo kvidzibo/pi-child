@@ -40,13 +40,11 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 
 ### Choosing a tier
 
-Batch related checks. Run narrow lookups and quick, low-output checks directly.
 Once the launch budget runs out, finish the work directly.
 
-- **Light** is the default once configured. Prefer Light for broad discovery,
-  cross-repo searches, verbose output, builds and independent checks, even
-  without parallel work. Delegate before loading large outputs and ask for
-  concise findings with `file:line` references.
+- **Light** is the default once configured. Use Light to protect your context
+  by delegating broad searches, cross-repo lookups and summarization of large
+  outputs. Batch related checks.
   Light starts with `--tools read,bash` and reports evidence and blockers
   rather than editing source or fixing failures.
 - **Standard** keeps the usual tools, including Codemode or MCP when available.
@@ -142,9 +140,10 @@ the normal `/resume` list, even if the parent uses `--no-session`. The default p
 under the active Pi agent directory. Transcripts can contain prompts, file contents
 and command output. Successful results keep the session ID and absolute path in
 the automatic message’s structured `details`,
-not in the parent’s prompt. Light workers are asked to lead with results, blockers
-and key evidence and aim for at most 1,600 characters. Answers over 2,000 characters
-for Light or 50,000 for Standard are truncated with the path to the full transcript.
+not in the parent’s prompt. Light workers are asked to give concise findings with
+`file:line` references or exact errors and aim for at most 1,600 characters.
+Answers over 2,000 characters for Light or 50,000 for Standard are truncated
+with the path to the full transcript.
 
 With the default bottom bar, the **Indicator** (`∴`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
