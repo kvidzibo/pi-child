@@ -118,7 +118,9 @@ export default function piChild(pi: ExtensionAPI) {
   function tierGuidance() {
     return settings.light
       ? "Light default (read/bash). " +
-        "Default to Light for discovery to save your context. Delegate broad searches, cross-repo lookups " +
+        "When discovery is needed, default to one Light child. Launch additional children for independent searches. " +
+        "Use their findings to make targeted reads rather than repeating broad searches. " +
+        "Skip discovery for trivial tasks with known locations. Delegate broad searches, cross-repo lookups " +
         "and summarization of large outputs, even without parallel work. Batch related checks. " +
         "Use Standard only to split large hard tasks into independent parallel workstreams."
       : "Standard only. Delegate only when parallelism clearly saves time.";
