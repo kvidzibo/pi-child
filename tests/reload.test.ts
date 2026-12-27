@@ -333,6 +333,35 @@ test("child session stats persist at settlement and survive reload, but not a fr
     sdk.dispose();
   });
 
+  await t.test("only the editing scope follows a session-only change into a fresh parent", async () => {
+    const choices = ["Apply changes to", "Max concurrent", "Agent interface", "Direct tools"];
+    const ui = {
+      async select(_title: string, items: string[]) {
+        const choice = choices.shift();
+        if (choice) return items.find(item => item.startsWith(choice));
+        assert.match(items[0], /Apply changes to +This session only/);
+      },
+      input: async () => "7",
+      notify() {},
+    } as unknown as ExtensionUIContext;
+    const sdk = await createSession(ui);
+    await sdk.prompt("/pi-child");
+    assert.match(preview("bash")[0].content, /7 concurrent/);
+    await sdk.reload();
+    assert.ok(sdk.getActiveToolNames().includes("pi_child"));
+    await sdk.prompt("check session limits");
+    const tool = getCurrentTools(sdk.agent.state.messages).find(t => t.name === "pi_child");
+    assert.match(tool!.description, /7 concurrent/);
+
+    const fresh = await createSession(ui);
+    await fresh.prompt("/pi-child");
+    assert.match(preview("bash")[0].content, /1 concurrent/);
+    assert.ok(!fresh.getActiveToolNames().includes("pi_child"));
+    assert.deepEqual(errors, []);
+    fresh.dispose();
+    sdk.dispose();
+  });
+
   await writeFile(join(dir, "pi-child.json"), JSON.stringify({ model: "fixture/model", thinking: "off", launches: 1 }));
   for (const path of ["idle reload", "tree after childless automation"]) {
     await t.test(`an exhausted request stays exhausted on ${path}`, async t => {
