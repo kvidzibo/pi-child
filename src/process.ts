@@ -1,16 +1,30 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { once } from "node:events";
 import { join } from "node:path";
 import { onExit as onParentExit } from "signal-exit";
 
 const windows = process.platform === "win32";
 const drainMs = 1000;
 
-export function spawnTask(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+export async function spawnTask(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   // Keep the group addressable even if the direct child exits before its descendants.
   // Keep context updates out of both the answer and the diagnostic stream.
-  return spawn(file, args, {
+  const child = spawn(file, args, {
     ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc"],
-  }) as ChildProcessWithoutNullStreams;
+  });
+  // Node can return without pipes and emit an error on the next tick.
+  // once rejects on that error; only a successful spawn has usable stdio.
+  try {
+    await once(child, "spawn");
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "EMFILE" || code === "ENFILE") {
+      throw new Error(`Cannot start child: too many open files (${code}). Close unused files or raise the file limit.`,
+        { cause: error });
+    }
+    throw error;
+  }
+  return child as ChildProcessWithoutNullStreams;
 }
 
 export function waitForTask(child: ChildProcessWithoutNullStreams, signal: AbortSignal) {

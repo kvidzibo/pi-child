@@ -66,9 +66,9 @@ async function fixture(t: TestContext, stdio: "inherit" | "ignore" = "inherit") 
   return { dir, script, ready: () => until(pids, t.signal) };
 }
 
-function startTask(script: string, cwd: string, signal: AbortSignal) {
+async function startTask(script: string, cwd: string, signal: AbortSignal) {
   const code = `const { spawn } = require("node:child_process"); ${script}`;
-  const child = spawnTask(process.execPath, ["-e", code], { cwd, env: process.env });
+  const child = await spawnTask(process.execPath, ["-e", code], { cwd, env: process.env });
   child.stdin.end();
   child.stdout.resume();
   child.stderr.resume();
@@ -114,7 +114,7 @@ test("interrupting a print-mode parent does not orphan its detached task group",
   const code = `const { spawn } = require("node:child_process"); ${f.script} setInterval(() => {}, 1000);`;
   const parent = spawn(process.execPath, ["--input-type=module", "-e", `
     import { spawnTask, waitForTask } from ${JSON.stringify(processModule)};
-    const child = spawnTask(process.execPath, ["-e", ${JSON.stringify(code)}], { cwd: process.cwd(), env: process.env });
+    const child = await spawnTask(process.execPath, ["-e", ${JSON.stringify(code)}], { cwd: process.cwd(), env: process.env });
     await waitForTask(child, new AbortController().signal);
   `], { cwd: f.dir, stdio: "inherit" });
   t.after(() => { parent.kill("SIGKILL"); });
