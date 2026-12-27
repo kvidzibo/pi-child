@@ -7,9 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
-import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAgentSession, createEventBus, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import piChild from "../index.ts";
+import { loadSettings } from "../src/config.ts";
 import guard from "../src/guard.ts";
 import { Manager } from "../src/manager.ts";
 import type { runChild } from "../src/runner.ts";
@@ -62,7 +63,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
     return replies;
   }
 
-  async function createSession() {
+  async function createSession(uiContext?: ExtensionUIContext) {
     const settingsManager = SettingsManager.inMemory({ defaultProvider: "fixture", defaultModel: "model" });
     const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager,
       noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -79,7 +80,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
       sessionManager: SessionManager.create(dir, sessionDir) });
     t.after(() => session.dispose());
     assert.deepEqual(preview("bash"), []);
-    await session.bindExtensions({ onError: error => errors.push(error.error) });
+    await session.bindExtensions({ uiContext, mode: "rpc", onError: error => errors.push(error.error) });
     assert.ok(session.getActiveToolNames().includes("bash"));
     assert.ok(!session.getActiveToolNames().includes("pi_child"));
     session.agent.streamFunction = model => {
@@ -266,6 +267,71 @@ test("child session stats persist at settlement and survive reload, but not a fr
   fresh.dispose();
   assert.equal(existsSync(afterStall.cli), false);
   assert.ok(existsSync(resumed.cli), "disposing a second session must not close the first CLI");
+
+  await t.test("switching interfaces keeps the prompt, preview and callable schemas in sync across reloads", async () => {
+    const choices: string[] = [];
+    const notices: string[] = [];
+    const sdk = await createSession({
+      async select(_title: string, items: string[]) {
+        const choice = choices.shift();
+        return choice && items.find(item => item.startsWith(choice));
+      },
+      input: async () => "5",
+      confirm: async () => true,
+      notify: (message: string) => notices.push(message),
+    } as unknown as ExtensionUIContext);
+    async function edit(...steps: string[]) {
+      choices.push(...steps);
+      await sdk.prompt("/pi-child");
+      assert.deepEqual(choices, []);
+      assert.deepEqual(errors, []);
+    }
+    const names = ["pi_child", "pi_child_wait"];
+    async function check(mode: "cli" | "tools", light = false) {
+      const direct = mode === "tools";
+      const expected = direct ? names : [];
+      const filter = (names: string[]) => names.filter(name => name.startsWith("pi_child")).sort();
+      assert.deepEqual(filter(sdk.getActiveToolNames()), expected);
+      assert.deepEqual(filter(sdk.getCallableToolNames()), expected);
+      assert.deepEqual(filter(sdk.getAllTools().map(t => t.name)), expected);
+      assert.equal(preview(...sdk.getActiveToolNames()).length, direct ? 0 : 1);
+      assert.equal(JSON.stringify(sources(events)).includes("child_cli"), !direct);
+      await sdk.prompt("check interface");
+      const messages = sdk.agent.state.messages;
+      const prompt = getCurrentSystemPrompt(messages);
+      const tools = getCurrentTools(messages);
+      assert.deepEqual(filter(tools.map(t => t.name)), expected);
+      if (direct) {
+        assert.doesNotMatch(prompt, /pi-child\.cjs|child_cli/);
+        assert.match(prompt, /pi_child_wait/);
+        assert.equal(prompt.includes("Default to Light"), light);
+        const run = tools.find(t => t.name === "pi_child")!;
+        assert.partialDeepStrictEqual(run.parameters, { properties: { tier: { enum: light ? ["light", "standard"] : ["standard"] } } });
+        assert.match(run.description, /5 attempts\/request/);
+      } else {
+        assert.doesNotMatch(prompt, /pi_child/);
+        assert.ok(prompt.includes(preview("bash")[0].content));
+      }
+    }
+    await check("cli");
+    const oldCli = /node '([^']+)' run/.exec(preview("bash")[0].content)![1];
+    await edit("Agent interface", "Direct tools", "Max launches");
+    assert.equal((await loadSettings()).agentInterface, "tools");
+    assert.match(notices.at(-1)!, /\/reload.*new session/);
+    await check("cli");
+    await sdk.reload();
+    assert.equal(existsSync(oldCli), false);
+    await check("tools");
+    await edit("Light model", "fixture/model", "off");
+    await check("tools", true);
+    await edit("Agent interface", "CLI", "Remove Light");
+    assert.equal((await loadSettings()).agentInterface, "cli");
+    assert.match(notices.at(-1)!, /\/reload.*new session/);
+    await check("tools");
+    await sdk.reload();
+    await check("cli");
+    sdk.dispose();
+  });
 
   await writeFile(join(dir, "pi-child.json"), JSON.stringify({ model: "fixture/model", thinking: "off", launches: 1 }));
   for (const path of ["idle reload", "tree after childless automation"]) {
