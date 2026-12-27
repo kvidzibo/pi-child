@@ -1,6 +1,6 @@
 {
   "name": "@kvidzibo/pi-child",
-  "version": "0.47.4",
+  "version": "0.47.5",
   "description": "Delegate tasks to fresh Pi subagents with configurable models, concurrency limits and launch budgets.",
   "type": "module",
   "license": "MIT",
@@ -10,10 +10,24 @@
   },
   "homepage": "https://github.com/kvidzibo/pi-child#readme",
   "bugs": "https://github.com/kvidzibo/pi-child/issues",
-  "keywords": ["pi-package", "subagents", "delegation"],
-  "pi": { "extensions": ["./index.ts"] },
-  "files": ["index.ts", "src", "bin"],
-  "engines": { "node": ">=22.19.0" },
+  "keywords": [
+    "pi-package",
+    "subagents",
+    "delegation"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "files": [
+    "index.ts",
+    "src",
+    "bin"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",

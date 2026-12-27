@@ -1,19 +1,25 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { onExit as onParentExit } from "signal-exit";
 
 const windows = process.platform === "win32";
 const drainMs = 1000;
 export const answerFd = 4;
+const lifelineFd = 5;
 
 export async function spawnTask(file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
   // Keep the group addressable even if the direct child exits before its descendants.
   // The guard's answer pipe is independent of both inherited stdout and
   // the control IPC channel, which can disconnect before the turn finishes.
+  // Nothing uses the lifeline: it closes only when this process is done with
+  // the worker or dies, even from SIGKILL. Windows already ends the worker
+  // through libuv's job object.
   const child = spawn(file, args, {
-    ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc", "pipe"],
-    env: { ...options.env, PI_CHILD_ANSWER_FD: String(answerFd) },
+    ...options, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc", "pipe", "pipe"],
+    env: { ...options.env, PI_CHILD_ANSWER_FD: String(answerFd),
+      PI_CHILD_LIFELINE_FD: windows ? undefined : String(lifelineFd) },
   });
   // Node can return without pipes and emit an error on the next tick.
   // once rejects on that error; only a successful spawn has usable stdio.
@@ -50,6 +56,7 @@ export function waitForTask(child: ChildProcessWithoutNullStreams, signal: Abort
       child.stdout.destroy();
       child.stderr.destroy();
       child.stdio[answerFd]?.destroy();
+      (child.stdio as (Socket | undefined)[])[lifelineFd]?.destroy();
       child.unref();
       if (signal.aborted) reject(signal.reason);
       else if (error) reject(error);

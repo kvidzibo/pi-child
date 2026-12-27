@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerSources } from "./context.ts";
 import { monotonicMs, toolLabel } from "./stalls.ts";
@@ -26,9 +27,26 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
 export const startupAckTimeoutExit = 78;
 const startupAckError = "Child startup acknowledgement missing. Run /reload in the parent session and try again.";
 
+// The parent enforces cancellation and the deadline, so never outlive it.
+// IPC can disconnect while the parent is alive; the lifeline cannot.
+function watchParent(pi: ExtensionAPI) {
+  const fd = Number(process.env.PI_CHILD_LIFELINE_FD);
+  delete process.env.PI_CHILD_LIFELINE_FD; // A session reload runs the guard again.
+  if (!fd) return;
+  const state = new Int32Array(new SharedArrayBuffer(8)); // Parent gone, TERM handled.
+  new Worker(new URL("./lifeline.cjs", import.meta.url), {
+    workerData: { fd, deadline: Number(process.env.PI_CHILD_DEADLINE_MS), state },
+  }).unref();
+  // Pi installs its signal handlers before starting the session.
+  pi.on("session_start", () => { state[1] = 1; });
+  // Pi may finish its cleanup before helpers that ignore TERM.
+  process.once("exit", () => { if (state[0]) process.kill(0, "SIGKILL"); });
+}
+
 // Explicitly loaded only in the worker, even when the parent used -e.
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
+  watchParent(pi);
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
   registerSources(pi.events, fileURLToPath(import.meta.url), {
     "pi-child-wrap-up": "Wrap-up request",
@@ -289,6 +307,12 @@ export default function guard(pi: ExtensionAPI) {
       if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
     };
   }
+
+  // Compaction sends the task outside prepareRequest, usually before it runs.
+  // Skip it on a changed route; the next request then fails with the reason.
+  pi.on("session_before_compact", async (_, ctx) => {
+    if (await routeError(ctx, ctx.model, ctx.thinkingLevel)) return { cancel: true };
+  });
 
   pi.on("input", async ({ source }, ctx) => {
     function reject(reason: string) {

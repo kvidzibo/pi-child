@@ -142,12 +142,15 @@ node '/tmp/pi-child-ABC123/pi-child.cjs' cancel 4
   interrupted or its output is discarded, reports remain available for
   automatic delivery at turn boundaries. These `pi-child` messages wrap
   untrusted child output in `<untrusted-child-output>` tags.
+  The same applies when a Codemode script discards, shortens or throws away
+  what `pi_child_wait` returned.
 - The CLI only accepts commands during an active parent turn. Don't reuse a
   previous session's path.
 
 If the parent answers early, Pi waits for outstanding children and gives the
 parent another turn with their results before settling. Aborting the parent
-or closing the session cancels running and queued children. Answers that
+or closing the session cancels running and queued children. If the parent is
+killed outright, its workers stop within about three seconds. Answers that
 finished before an abort stay in the session without restarting the parent.
 
 Each child starts fresh with its own project instructions, tools and extensions,
@@ -162,7 +165,8 @@ after changes in `/pi-child`. Neither interface accepts model, thinking or limit
 Pi Child pins the configured **child** model’s API and exact base URL when
 the parent accepts a task. At launch, it also checks the base URL resolved
 by provider authentication. Before each model request it rechecks the route
-and thinking level, so a later input handler cannot redirect the task. If the
+and thinking level, so a later input handler cannot redirect the task. Automatic
+compaction gets the same check. If the
 endpoint differs or a required provider extension is missing, the child fails
 before sending the task. Configure the same route in both directories.
 These checks cover the routes Pi reports, not routing inside custom providers
