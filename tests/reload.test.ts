@@ -33,7 +33,8 @@ test("worker declares only its guard messages and execution budget", t => {
   guard(pi);
   assert.deepEqual(sources(events), [{
     id: "pi-child", name: "pi-child", path: fileURLToPath(new URL("../src/guard.ts", import.meta.url)),
-    messages: { "pi-child-wrap-up": "Wrap-up request", "pi-child-deadline": "Deadline warning" },
+    messages: { "pi-child-wrap-up": "Wrap-up request", "pi-child-deadline": "Deadline warning",
+      "pi-child-rewrite": "Report rewrite request" },
     sections: { child_execution: "Execution budget" },
   }]);
 });

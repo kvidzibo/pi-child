@@ -3,6 +3,9 @@ import { estimateTokens, type SessionEntry } from "@earendil-works/pi-coding-age
 export type Price = { cost?: number; partial?: boolean };
 export type ChildUsage = Price & { tokens?: number; workTokens?: number };
 
+// The guard's request to shorten an overlong report.
+export const rewriteType = "pi-child-rewrite";
+
 // Same estimator as Pi's compaction. Only the string is relevant for plain text.
 export function textTokens(content: string) {
   return estimateTokens({ role: "user", content, timestamp: 0 });
@@ -55,6 +58,8 @@ export class UsageCounter {
       usage = entry.usage;
       if (!usage && entry.type === "usage") this.price.partial = true;
     }
+    // An overlong draft is a report, not work. Its rewrite is billed, but never counted as saved context.
+    if (entry?.type === "custom_message" && entry.customType === rewriteType) this.pendingText = 0;
     if (!usage) return;
     const { input, output, cacheRead, cacheWrite, cost } = usage;
     const valid = [input, output, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0);

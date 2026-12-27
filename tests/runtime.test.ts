@@ -1239,7 +1239,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
   assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
   assert.match(JSON.stringify(workers[0].messages), /Give concise findings with file:line references or exact errors\./);
-  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 4000/);
+  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 5000/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
   assert.doesNotMatch(JSON.stringify(workers[2].messages), /Give concise findings|Aim for ≤1600 characters/);
   assert.ok(workers[2].tools.some(t => t.function.name === "edit"));
@@ -1358,9 +1358,9 @@ for (const [tail, context] of [["native", ""], ["custom", bookkeeping]]) {
   });
 }
 
-test("only oversized answers include a transcript path; Light and Standard keep separate limits", { timeout: 30000 }, async t => {
+test("only oversized answers include a transcript path; Light and Standard keep separate limits", { timeout: 60000 }, async t => {
   let answer = "";
-  const { agent, work, ctx, config } = await directWorker(t, (res, model) => {
+  const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
     complete(res, model, answer, []);
     return true;
   });
@@ -1369,13 +1369,21 @@ test("only oversized answers include a transcript path; Light and Standard keep 
       { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const context of ["", bookkeeping]) {
     await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) { ${context} }`);
-    for (const [tier, limit] of [["light", 4_000], ["standard", 50_000]] as const) {
+    for (const [tier, limit] of [["light", 5_000], ["standard", 50_000]] as const) {
       answer = "a".repeat(limit);
+      requests.length = 0;
       const exact = await run(tier);
       assert.equal(exact.text, answer);
+      assert.equal(requests.length, 1);
+      answer += "\n\n";
+      assert.equal((await run(tier)).text, answer.trim());
+      assert.equal(requests.length, 2);
+      requests.length = 1;
+      answer = answer.trim();
       assert.ok(exact.sessionFile.endsWith(`_${exact.sessionId}.jsonl`));
       answer += "b";
       const over = await run(tier);
+      assert.equal(requests.length, 3, "one rewrite, even if it is still too long");
       assert.equal(over.text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + over.sessionFile);
       answer += "extra evidence";
       const { text, sessionFile } = await run(tier);
@@ -1387,7 +1395,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
   }
   answer = "a".repeat(3_000); // The length parents are told to request.
   assert.equal((await run("light")).text, answer);
-  answer = "x".repeat(3999) + "🧪";
+  answer = "x".repeat(4999) + "🧪";
   assert.ok((await run("light")).text.isWellFormed());
 });
 
@@ -1433,6 +1441,109 @@ test("raw stdout and bookkeeping never revive an earlier answer or an unsuccessf
   }
 });
 
+test("an overlong report is rewritten once, and only a failed rewrite restores the original", { timeout: 120000 }, async t => {
+  type Reply = (res: ServerResponse, model: string) => void;
+  let limit = 5_000;
+  let rewrite: Reply = () => {};
+  const long = () => "o".repeat(limit + 1);
+  const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
+    if (requests.length === 1) complete(res, model, long(), []);
+    else if (requests.length === 2) rewrite(res, model);
+    else complete(res, model, "", []);
+    return true;
+  });
+  // A failed rewrite must not enter Pi's retries.
+  await writeFile(join(agent, "settings.json"), JSON.stringify({ retry: { enabled: true, baseDelayMs: 1 } }));
+  let usage: Promise<ChildUsage> | undefined;
+  function run({ tier = "light" as "light" | "standard", seconds = 600, wrapUp = t.signal, signal = t.signal, extension = "" } = {}) {
+    requests.length = 0;
+    limit = tier === "light" ? 5_000 : 50_000;
+    return writeFile(join(agent, "extensions", "scenario.ts"), 
+      `export default function(pi) { let turn = 0; ${extension} }`).then(() =>
+      runChild({ emit() {} }, ctx, config, "check", work, signal, value => { usage = value; }, () => {}, undefined,
+        { tier, deadline: monotonicMs() + seconds * 1000, commandTimeout: 60, wrapUp, toolStarted() {} }));
+  }
+  const reply = (text: string): Reply => (res, model) => complete(res, model, text, []);
+  const truncated = (file: string) => long().slice(0, limit) + "\n[Child output truncated] Transcript: " + file;
+
+  for (const [tier, target] of [["light", 3000], ["standard", 37500]] as const) {
+    rewrite = reply("short report");
+    assert.equal((await run({ tier })).text, "short report");
+    assert.equal(requests.length, 2);
+    assert.equal(messageText(requests[1].messages.at(-1).content), `Your report is ${limit + 1} characters. Rewrite it under ` +
+      `${target} characters without calling tools. Keep findings, file:line references and blockers.`);
+    assert.deepEqual(await usage, { tokens: 2 * 5206, cost: 2 * answerCost, workTokens: 0 });
+  }
+
+  const call = (name: string, index: number) => ({ id: "call_" + index, index, type: "function",
+    function: { name, arguments: JSON.stringify({ command: "touch ran", path: "missing" }) } });
+  const abortRewrite = `pi.on("context", (_, ctx) => { if (++turn === 2) ctx.abort(); });`;
+  const hang: Reply = () => {};
+  const failures: [string, Reply, string?][] = [
+    ["empty", reply("")],
+    ["blank", reply(" \n")],
+    ["error", res => { res.writeHead(400).end("bad request"); }],
+    ["retryable error", (res, model) => { stream(res, model)({ role: "assistant", content: "partial" }); res.destroy(); }],
+    ["length", (res, model) => {
+      const send = stream(res, model);
+      send({ role: "assistant", content: "cut" });
+      send({}, "length");
+      res.end("data: [DONE]\n\n");
+    }],
+    ["tools", (res, model) => complete(res, model, "", [call("bash", 0), call("missing_tool", 1)])],
+    ["aborted", hang, abortRewrite],
+  ];
+  for (const [name, response, extension] of failures) {
+    rewrite = response;
+    const { text, sessionFile } = await run({ extension }).catch(error => assert.fail(name + ": " + error));
+    assert.equal(text, truncated(sessionFile), name);
+    if (name !== "aborted") assert.equal(requests.length, 2, name); // Can abort before sending.
+    assert.ok((await usage)!.cost! >= answerCost, name);
+    assert.equal((await usage)!.workTokens, 0, name);
+  }
+  await assert.rejects(fs.access(join(work, "ran")), "the rewrite must not run tools");
+
+  rewrite = reply(" ".repeat(5002) + "short report");
+  assert.equal((await run()).text, "short report");
+
+  // A stalled rewrite gives up before the parent's deadline.
+  rewrite = hang;
+  const stalled = await run({ extension: `
+    const set = globalThis.setTimeout; // A Light rewrite may take 110s.
+    globalThis.setTimeout = (fn, ms, ...args) => set(fn, ms === 110000 ? 200 : ms, ...args);` });
+  assert.equal(stalled.text, truncated(stalled.sessionFile));
+  assert.equal(requests.length, 2);
+
+  // A later turn supersedes both the rewrite and the original.
+  rewrite = reply("short report");
+  await assert.rejects(run({ extension: `pi.on("turn_end", () => { turn++; });
+    pi.on("agent_before_settle", () => turn === 2 ? { continue: true, entries: [
+      { type: "custom_message", customType: "more", display: false, content: "Continue" }] } : undefined);` }),
+    /Child returned no answer/);
+  assert.equal(requests.length, 3);
+
+  // Timeout and cancellation during the rewrite fail like any other turn, but keep the known cost.
+  const stop = new AbortController();
+  rewrite = () => stop.abort(new Error("Stopped by parent"));
+  await assert.rejects(run({ signal: stop.signal }), /Stopped by parent/);
+  assert.partialDeepStrictEqual(await usage, { cost: answerCost, partial: true });
+
+  // Wrapping up during the rewrite must not add a turn that replaces it.
+  const during = new AbortController();
+  rewrite = (res, model) => {
+    during.abort();
+    setTimeout(() => complete(res, model, "short report", []), 200);
+  };
+  assert.equal((await run({ wrapUp: during.signal })).text, "short report");
+  assert.equal(requests.length, 2);
+
+  for (const options of [{ wrapUp: AbortSignal.abort() }, { seconds: 120 }, { tier: "standard" as const, seconds: 375 }]) {
+    const { text, sessionFile } = await run(options);
+    assert.equal(text, truncated(sessionFile));
+    assert.equal(requests.length, 1);
+  }
+});
+
 test("Light skips only matching Pi Context rules and restores them for legacy injection", { timeout: 30000 }, async t => {
   const { agent, work, requests, ctx, config } = await directWorker(t);
   await writeFile(join(agent, "extensions", "context.ts"), `
@@ -1454,7 +1565,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s. " +
-    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 4000.");
+    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 5000.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);
   assert.doesNotMatch(partial!, /Never delegate/);

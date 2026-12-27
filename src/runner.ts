@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { getAgentDir, getPackageDir, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { launchPlan, untilAborted, type Events } from "./context.ts";
-import { endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
+import { captureMargin, endpointFingerprint, startupAckTimeoutExit } from "./guard.ts";
 import type { Configured } from "./config.ts";
 import type { ChildControls, RecordUsage } from "./manager.ts";
 import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "./usage.ts";
@@ -17,7 +17,7 @@ import type { StallMonitor } from "./stalls.ts";
 
 // Light often slightly overshoots the length parents request, so cut later than that.
 export const lightRequestLimit = 3_000;
-const lightOutputLimit = 4_000;
+const lightOutputLimit = 5_000;
 
 function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
   const timeout = commandTimeout ? `Shell default: ${commandTimeout}s.` : "No default shell timeout.";
@@ -148,8 +148,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       if (/^PI_(CHILD_ENABLED|CONTEXT_PRESET|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
     const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
-    // Allow Pi's final newline and one extra character to detect overflow.
-    const captureLimit = outputLimit + 2;
+    const captureLimit = outputLimit + captureMargin;
     const bundled = existsSync(cli);
     startupSafe = false;
     const child = await spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
@@ -157,6 +156,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
         PI_CHILD_DEADLINE_MS: String(controls.deadline), PI_CHILD_CAPTURE_LIMIT: String(captureLimit),
+        PI_CHILD_REWRITE_TARGET: String(controls.tier === "light" ? lightRequestLimit : 37_500),
         PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
