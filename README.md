@@ -134,7 +134,9 @@ node '/tmp/pi-child-ABC123/pi-child.cjs' cancel 4
   Supply context: the child doesn't see the parent conversation.
 - `wait` blocks until the outstanding children finish or an activity notice is
   ready. Pi puts the reports in the wait tool result. Wait again after a
-  notice before relying on unfinished work.
+  notice before relying on unfinished work. The parent is told to give `wait` a
+  shell timeout longer than the child timeout. If it still times out, children
+  keep running and the parent can wait again.
 - `cancel ID` stops only that child, without waiting for siblings. It **does
   not undo edits**. Check partial work before spending another launch.
 - The CLI prints a receipt, not the reports themselves. Pi replaces it in
