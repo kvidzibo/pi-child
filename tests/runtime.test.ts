@@ -888,8 +888,8 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   const guide = parentGuidance(parent[0]);
   assertLimits(parent[0], 1, 2, 7);
   assert.ok(guide.includes(childCommand(parent[0].messages, "run [--standard] [--cwd DIR] TASK | wait | cancel ID")));
-  assert.match(guide, /Light default \(read\/bash\), substantially cheaper than the parent\./);
-  assert.match(guide, /Prefer Light for broad discovery, cross-repo searches, verbose output, tests, builds and independent checks, even without parallel work\./);
+  assert.match(guide, /Light default \(read\/bash\)\./);
+  assert.match(guide, /Prefer Light for broad discovery, cross-repo searches, verbose output, builds and independent checks, even without parallel work\./);
   assert.match(guide, /Delegate before loading large outputs\. Request concise findings with file:line references\./);
   assert.match(guide, /Batch related checks\. Run narrow lookups and quick, low-output checks directly\./);
   assert.match(guide, /Use Standard only to split large tasks into independent parallel workstreams when Light is insufficient and parallelism clearly saves time\./);

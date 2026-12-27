@@ -43,11 +43,10 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 Batch related checks. Run narrow lookups and quick, low-output checks directly.
 Once the launch budget runs out, finish the work directly.
 
-- **Light** is the default once configured. Choose a model substantially cheaper
-  than the parent. Prefer Light for broad discovery, cross-repo searches,
-  verbose output, tests, builds and independent checks, even without parallel
-  work. Delegate before loading large outputs and ask for concise findings
-  with `file:line` references.
+- **Light** is the default once configured. Prefer Light for broad discovery,
+  cross-repo searches, verbose output, builds and independent checks, even
+  without parallel work. Delegate before loading large outputs and ask for
+  concise findings with `file:line` references.
   Light starts with `--tools read,bash` and reports evidence and blockers
   rather than editing source or fixing failures.
 - **Standard** keeps the usual tools, including Codemode or MCP when available.
