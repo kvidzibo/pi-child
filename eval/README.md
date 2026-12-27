@@ -51,7 +51,9 @@ incorrect. Models and child settings are at the top of `run.ts`.
 
 Each model passes separately, with all 24 sessions: at least 11 of 12 correct on
 the new guidance, no fewer correct than on the old, and no child for `known`.
-Anything smaller is `INCOMPLETE`. Two runs per case only show large effects.
+Anything smaller is `INCOMPLETE`, as is a run with a killed session or a
+damaged transcript. To repeat a session, delete its folder under `runs/` and
+run `live` again. Two runs per case only show large effects.
 
 - **missed / needless**: no child where expected, or one where unwanted.
 - **whileRunning**: parent searches while any child was running.

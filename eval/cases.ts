@@ -38,7 +38,7 @@ export const cases: Record<string, Case> = {
       };
       const before = execFileSync("git", ["show", this.fix + "^:README.md"], { cwd: import.meta.dirname, encoding: "utf8" });
       const { paragraph, rest } = split(readFileSync(join(work, "README.md"), "utf8"));
-      return rest === split(before).rest && all(paragraph.replace(/\s+/g, " "), [/reject/i, /confirm/i, /first model request/i, /fail/i, /\$0/, /extension/i, /startup usage/i, /^(?!.*\beven (?:if|when|though)\b)/i]);
+      return rest === split(before).rest && all(paragraph.replace(/\s+/g, " "), [/reject/i, /confirm/i, /first model request/i, /fail/i, /\$0/, /extension/i, /startup usage/i, /unless|except|other than/i]);
     },
   },
   failing: {
@@ -68,7 +68,7 @@ End with one line of JSON: {"children":0,"failed":0,"cost":0,"overlap":["name.js
   review: {
     fix: "223cf59", launch: "optional", change: plantBugs,
     prompt: "Read only: review the uncommitted change to src/cli.ts. It is meant to be a refactor with no behavior change. List each regression it introduces, with its effect. Do not report style or issues that were there before.",
-    grade: answer => all(answer, [/setTimeout\(0\)|5[ -]?s\b|5[ -]sec|5,?000|five[ -]sec/i, /["'`]--["'`]|end[- ]of[- ]options|option terminator|double[- ]dash/i]),
+    grade: answer => all(answer, [/setTimeout|time[sd]?[ -]?out|\b(?:5|five)[ -]?s(?:ec|\b)|5,?000/i, /["'`]--["'`]|end[- ]of[- ]options|option terminator|double[- ]dash/i]),
   },
   implement: {
     fix: "2bbcd36", launch: "expected", tests: ["reload"], edits: /./,

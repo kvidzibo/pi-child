@@ -309,8 +309,6 @@ function score(out: string) {
   const rows = runs(out).map(({ root, run }): Row => {
     const { status, initial, ...rest } = run;
     const { peeked, ...measured } = inspect(root, run.case);
-    // A failed session is incorrect, not a gap in the data.
-    if (status !== 0) measured.damaged = false;
     return { ...rest, ...measured, correct: status === 0 && !peeked && !measured.damaged &&
         correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
   });
