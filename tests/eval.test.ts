@@ -40,6 +40,7 @@ test("eval reads every stats entry and compares parent searches with its childre
   assert.equal(peeked([parent, ...children]), false);
   assert.equal(peeked([[bash(1, "cat /extension/index.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "cat ../extension/index.ts", 1)]]), true);
+  assert.equal(peeked([[bash(1, "cd .. && cat extension/src/cli.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "ls src/extension /work/extension", 1)]]), false);
 });
 

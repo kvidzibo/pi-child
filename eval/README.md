@@ -34,7 +34,8 @@ node eval/run.ts score --out /tmp/eval-NAME    # offline: score again
 | `--cases`, `--reps` | All six, 2 |
 | `--cap` | 10 (USD). No new pair starts once reached. Running sessions can exceed it |
 
-`--out` must be new or empty. An interrupted run resumes with the same command. Pass the global Opus rule
+`--out` must be new or empty. An interrupted run resumes with the same
+command and keeps its original commits, even if a branch has moved. Pass the global Opus rule
 file, if you use one, in both `--old-rule` and `--new-rule`. It can decide
 whether Opus delegates regardless of this extension's guidance.
 

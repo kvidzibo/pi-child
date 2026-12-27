@@ -1,14 +1,15 @@
 // See README.md. "live" uses real model quota. "fixtures" and "score" are offline.
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, globSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, cpSync, existsSync, fstatSync, globSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import lockfile from "proper-lockfile";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { addPrice, type Price } from "../src/usage.ts";
 import { cases, logAnswer, type Case } from "./cases.ts";
-import { measure, peeked, prices, summarize, type Row } from "./measure.ts";
+import { measure, peeked, summarize, type Row } from "./measure.ts";
 
 const models: Record<string, { model: string; thinking: string }> = {
   astra: { model: "openai-codex/gpt-6.3-astra", thinking: "medium" },
@@ -49,6 +50,17 @@ function prepare(c: Case, work: string) {
   c.change?.(work);
 }
 
+// For model-written paths. Never follow a link, wait on a pipe or load a huge file.
+function readRegular(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (stat.isFile() && stat.size <= 64 * 1024 * 1024) return { data: readFileSync(fd), executable: !!(stat.mode & 0o111) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Never run Git on a finished project: its config is model-written and can run commands.
 function snapshot(work: string) {
   const files: Record<string, string> = {};
@@ -57,8 +69,11 @@ function snapshot(work: string) {
       const path = join(dir, entry.name), file = join(work, path);
       if (path === ".git" || path === "node_modules") continue;
       if (entry.isDirectory()) visit(path);
-      else if (entry.isFile() && lstatSync(file).size <= maxBytes) files[path] = createHash("sha256").update(readFileSync(file)).digest("hex") + (lstatSync(file).mode & 0o111 ? "x" : "");
-      else files[path] = entry.isSymbolicLink() ? "link " + readlinkSync(file) : "special";
+      else if (entry.isSymbolicLink()) files[path] = "link " + readlinkSync(file);
+      else {
+        const content = readRegular(file);
+        files[path] = content ? createHash("sha256").update(content.data).digest("hex") + (content.executable ? "x" : "") : "special";
+      }
     }
   };
   visit("");
@@ -107,8 +122,9 @@ function correct(c: Case, work: string, initial: Run["initial"], answer: string)
       (!c.grade || c.grade(answer, work)) && (!c.tests || passes(c, work));
   } catch (error) {
     // The model removed, replaced or locked a file the check needs.
-    if (["ENOENT", "ENOTDIR", "EISDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
-    throw error;
+    if (!(error as NodeJS.ErrnoException).code) throw error;
+    console.warn("Marked incorrect:", (error as Error).message);
+    return false;
   }
 }
 
@@ -130,21 +146,20 @@ function fixtures() {
   }
 }
 
-interface Plan { old: string; new: string; oldRule: string; newRule: string; pi: string; models: typeof models; childSettings: typeof childSettings }
+interface Plan { refs: string[]; old: string; new: string; oldRule: string; newRule: string; pi: string; models: typeof models; childSettings: typeof childSettings }
 interface Run { model: string; variant: "old" | "new"; case: string; rep: number; status: number | null; seconds: number; initial: Record<string, string> }
-
-const maxBytes = 64 * 1024 * 1024;
 
 // Only for sessions that have ended. Sandboxes can write to these paths.
 function transcripts(root: string) {
   let torn = false;
-  const load = (pattern: string) => globSync(join(root, "home/.pi/agent", pattern)).flatMap(file => {
-    const { size } = lstatSync(file);
-    if (realpathSync(file) !== file || !lstatSync(file).isFile() || size > maxBytes) {
+  const load = (pattern: string) => globSync(pattern, { cwd: join(root, "home/.pi/agent") }).flatMap(name => {
+    const file = join(root, "home/.pi/agent", name);
+    const content = realpathSync(dirname(file)) === dirname(file) ? readRegular(file) : undefined;
+    if (!content) {
       torn = true;
       return [];
     }
-    return [read(file).trim().split("\n").flatMap(line => {
+    return [content.data.toString().trim().split("\n").flatMap(line => {
       // A killed session can end with half a line.
       try {
         const entry = JSON.parse(line);
@@ -158,8 +173,20 @@ function transcripts(root: string) {
   return { parent, children, torn };
 }
 
-const runs = (out: string) => globSync(join(out, "runs/*/run.json")).sort().map(file =>
-  ({ root: dirname(file), run: JSON.parse(read(file)) as Run }));
+// One damaged transcript must not stop the batch from being scored.
+function inspect(root: string, name: string) {
+  try {
+    const { parent, children, torn } = transcripts(root);
+    const measured = measure(name, parent, children);
+    return { ...measured, partialCost: measured.partialCost || torn, peeked: peeked([parent, ...children]), damaged: false };
+  } catch (error) {
+    console.warn("Unreadable transcript in", root, (error as Error).message);
+    return { ...measure(name, [], []), partialCost: true, peeked: false, damaged: true };
+  }
+}
+
+const runs = (out: string) => globSync("runs/*/run.json", { cwd: out }).sort().map(file =>
+  ({ root: dirname(join(out, file)), run: JSON.parse(read(join(out, file))) as Run }));
 
 async function session(out: string, plan: Plan, model: string, name: string, rep: number, variant: "old" | "new") {
   const root = join(out, "runs", [model, name, rep, variant].join("-"));
@@ -202,13 +229,12 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
 function spent(roots: string[]) {
   const total: Price = { cost: 0 };
   for (const root of roots) {
-    const { parent, children, torn } = transcripts(root);
-    const price = prices(parent, children).total;
-    addPrice(total, { cost: price.cost ?? 0, partial: price.partial || torn });
+    const { cost, partialCost } = inspect(root, "search");
+    addPrice(total, { cost, partial: partialCost });
   }
   return { cost: total.cost ?? 0, partial: !!total.partial };
 }
-const attempts = (out: string) => globSync(join(out, "{runs,interrupted}/*"));
+const attempts = (out: string) => globSync("{runs,interrupted}/*", { cwd: out }).map(path => join(out, path));
 
 // An interrupted write must not look finished when resuming.
 function save(file: string, data: unknown) {
@@ -220,7 +246,7 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   const rule = (file?: string) => file ? read(file).trim() : "";
   const commit = (ref: string) => git(repo, "rev-parse", ref + "^{commit}").trim();
   const pi = readdirSync(join(agent, "install/releases")).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1)!;
-  const plan: Plan = { old: commit(options.old), new: commit(options.new), oldRule: rule(options["old-rule"]), newRule: rule(options["new-rule"]),
+  const plan: Plan = { refs: [options.old, options.new], old: commit(options.old), new: commit(options.new), oldRule: rule(options["old-rule"]), newRule: rule(options["new-rule"]),
     pi, models, childSettings };
   const names = [...new Set(options.models.split(","))], selected = [...new Set(options.cases.split(","))];
   const reps = Number(options.reps), cap = Number(options.cap);
@@ -229,18 +255,25 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   // Resuming with other guidance would mix two experiments.
   const file = join(out, "plan.json");
   if (existsSync(file)) {
-    if (!isDeepStrictEqual(JSON.parse(read(file)), plan)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
+    // Branches can move between runs. Keep the commits this one started with.
+    const saved = JSON.parse(read(file)) as Plan;
+    Object.assign(plan, { old: saved.old, new: saved.new });
+    if (!isDeepStrictEqual(saved, plan)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
   } else {
     if (existsSync(out) && readdirSync(out).length) throw new Error(out + " is not empty and has no plan.json. Choose another --out.");
-    mkdirSync(join(out, "runs"), { recursive: true });
-    mkdirSync(join(out, "interrupted"));
-    for (const variant of ["old", "new"] as const) {
-      // Only what the extension loads. The rest includes this eval's answers.
-      unpack(plan[variant], join(out, "extensions", variant), ["index.ts", "src", "bin", "package.json"]);
-      mkdirSync(join(out, "extensions", variant, "node_modules"));
-    }
     save(file, plan);
   }
+  console.log(`old ${plan.old.slice(0, 7)}, new ${plan.new.slice(0, 7)}`);
+  for (const variant of ["old", "new"] as const) {
+    const dir = join(out, "extensions", variant), temp = dir + ".tmp";
+    if (existsSync(dir)) continue;
+    rmSync(temp, { recursive: true, force: true });
+    // Only what the extension loads. The rest includes this eval's answers.
+    unpack(plan[variant], temp, ["index.ts", "src", "bin", "package.json"]);
+    mkdirSync(join(temp, "node_modules"));
+    renameSync(temp, dir);
+  }
+  for (const dir of ["runs", "interrupted"]) mkdirSync(join(out, dir), { recursive: true });
   const pairs = Array.from({ length: reps }, (_, i) => i + 1).flatMap(rep => selected.flatMap(name => names.map(model => ({ model, name, rep }))));
   // Reading a running session would race with its sandbox, so its cost counts once it ends.
   const active = new Set<string>();
@@ -268,10 +301,9 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
 function score(out: string) {
   const rows = runs(out).map(({ root, run }): Row => {
     const { status, initial, ...rest } = run;
-    const { parent, children, torn } = transcripts(root);
-    const measured = measure(run.case, parent, children);
-    return { ...rest, ...measured, partialCost: measured.partialCost || torn,
-      correct: status === 0 && !peeked([parent, ...children]) && correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
+    const { peeked, damaged, ...measured } = inspect(root, run.case);
+    return { ...rest, ...measured, correct: status === 0 && !peeked && !damaged &&
+        correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
   });
   save(join(out, "scores.json"), rows);
   console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
@@ -297,6 +329,12 @@ if (mode === "fixtures") fixtures();
 else if ((mode === "live" || mode === "score") && values.out) {
   mkdirSync(values.out, { recursive: true });
   const out = realpathSync(values.out);
-  if (mode === "live") await live(out, values);
-  score(out);
+  // Another command on this directory would treat its running sessions as interrupted.
+  const release = await lockfile.lock(out, { stale: 10 * 60_000 });
+  try {
+    if (mode === "live") await live(out, values);
+    score(out);
+  } finally {
+    await release();
+  }
 } else throw new Error("Usage: node eval/run.ts fixtures | live --out DIR [options] | score --out DIR");

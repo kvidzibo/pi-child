@@ -43,7 +43,8 @@ function transcriptPrice(files: SessionEntry[][]) {
 }
 
 // Either source can miss spending: stats after a cut-short final scan or a
-// killed parent, transcripts after a failed start. Take the higher one.
+// killed parent, transcripts after a failed start. Take the higher one. If each
+// misses a different child, the total is a lower bound.
 export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
   const recorded: Price = {};
   for (const task of finished(parent)) addPrice(recorded, task);
@@ -57,7 +58,8 @@ export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
 
 // The extension's own source includes later versions of some tasks' solutions.
 export function peeked(files: SessionEntry[][]) {
-  return files.flatMap(commands).some(({ text }) => /(?<![\w.*-])(?:(?:\.\.)?\/)+extension\b/.test(text));
+  return files.flatMap(commands).some(({ text }) =>
+    /(?<![\w.*-])(?:(?:\.\.)?\/)+extension\b|(?<![\w./-])extension\/(?:src|bin|index)\b/.test(text));
 }
 
 // A killed parent has no stats, but the CLI had already accepted its tasks.
@@ -69,11 +71,9 @@ function accepted(parent: SessionEntry[]) {
 
 export function measure(name: string, parent: SessionEntry[], children: SessionEntry[][]) {
   const tasks = finished(parent);
-  const launches = Math.max(tasks.length, accepted(parent));
-  const runs = children.map(entries => {
-    const times = entries.map(entry => Date.parse(entry.timestamp));
-    return { start: Math.min(...times), end: Math.max(...times) };
-  });
+  const launches = tasks.length || accepted(parent);
+  const runs = children.filter(entries => entries.length).map(entries =>
+    ({ start: Date.parse(entries[0].timestamp), end: Date.parse(entries.at(-1)!.timestamp) }));
   const started = Math.min(...runs.map(run => run.start));
   const childCommands = children.flatMap(commands);
   const later = commands(parent).filter(c => c.time >= started)
