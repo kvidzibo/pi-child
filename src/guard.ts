@@ -1,5 +1,6 @@
 import { hash } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -26,9 +27,33 @@ export async function endpointFingerprint(ctx: ExtensionContext, { provider, api
 export const startupAckTimeoutExit = 78;
 const startupAckError = "Child startup acknowledgement missing. Run /reload in the parent session and try again.";
 
+// The parent enforces cancellation and the deadline, so never outlive it.
+// IPC can disconnect while the parent is alive; the lifeline cannot.
+function watchParent() {
+  const fd = Number(process.env.PI_CHILD_LIFELINE_FD);
+  delete process.env.PI_CHILD_LIFELINE_FD; // A session reload runs the guard again.
+  if (!fd) return;
+  const lifeline = new Socket({ fd, readable: true, writable: false });
+  lifeline.on("error", () => {}); // Always followed by close.
+  lifeline.once("close", () => {
+    // The parent started this worker in its own process group.
+    const kill = () => process.kill(0, "SIGKILL");
+    // Without a handler, TERM would end the worker but leave stubborn helpers.
+    if (!process.listenerCount("SIGTERM")) return kill();
+    // Pi handles TERM to clean up shell jobs that it put in separate groups.
+    process.once("exit", kill);
+    const remaining = Number(process.env.PI_CHILD_DEADLINE_MS) - monotonicMs();
+    setTimeout(kill, Math.max(100, Math.min(3000, remaining)));
+    process.kill(0, "SIGTERM");
+  });
+  lifeline.resume();
+  lifeline.unref();
+}
+
 // Explicitly loaded only in the worker, even when the parent used -e.
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
+  watchParent();
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
   registerSources(pi.events, fileURLToPath(import.meta.url), {
     "pi-child-wrap-up": "Wrap-up request",
@@ -289,6 +314,12 @@ export default function guard(pi: ExtensionAPI) {
       if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
     };
   }
+
+  // Compaction sends the task outside prepareRequest, usually before it runs.
+  // Skip it on a changed route; the next request then fails with the reason.
+  pi.on("session_before_compact", async (_, ctx) => {
+    if (await routeError(ctx, ctx.model, ctx.thinkingLevel)) return { cancel: true };
+  });
 
   pi.on("input", async ({ source }, ctx) => {
     function reject(reason: string) {

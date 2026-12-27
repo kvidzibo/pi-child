@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -876,6 +877,124 @@ test("only a visible wait receipt claims reports, even for repeated or nested wa
     }
   }
 });
+
+test("direct waits deliver each report once, whatever a nested script does with it", { timeout: 60000 }, async t => {
+  const wait = "const r = await tools.pi_child_wait({});";
+  const scripts: Record<string, string> = {
+    returned: `${wait} return r;`,
+    object: `${wait} return { r };`,
+    discarded: `${wait} return "ignored";`,
+    thrown: `${wait} throw new Error("script broke");`,
+    truncated: `// @options: {"max_output_tokens": 20}\n${wait} return r;`,
+    drained: `let last; do last = await tools.pi_child_wait({}); while (!last.includes("No outstanding")); return "drained";`,
+    failed: `${wait} return "ignored";`,
+    cancelled: `await tools.pi_child_wait({ cancel: 1 }); return "ignored";`,
+  };
+  const answer = 'First "line"\n' + "x".repeat(400) + " from worker";
+  const { agent, requests, provider, print } = await delegationFixture(t, (res, model, messages) => {
+    if (model === "worker") {
+      const task = messageText(messages.at(-1).content);
+      if (task.includes("cancelled")) return true; // Hold until the parent stops it.
+      if (task.includes("failed")) res.writeHead(400).end("fixture failure");
+      else complete(res, model, answer, []);
+      return true;
+    }
+    const prompt = messageText(messages.at(-1).content);
+    if (!(prompt in scripts)) return false;
+    const code = `${scripts[prompt].startsWith("//") ? scripts[prompt].split("\n")[0] + "\n" : ""}` +
+      `await tools.pi_child({ task: ${JSON.stringify(prompt)} }); ${scripts[prompt].replace(/^\/\/.*\n/, "")}`;
+    complete(res, model, "", [{ id: "script", index: 0, type: "function",
+      function: { name: "codemode", arguments: JSON.stringify({ code }) } }]);
+    return true;
+  });
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ agentInterface: "tools", model: "fixture/worker", thinking: "off" }));
+  await writeFile(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "parent",
+    defaultTools: ["+codemode"], retry: { enabled: false } }));
+  for (const prompt of Object.keys(scripts)) {
+    await t.test(prompt, async () => {
+      requests.length = 0;
+      await print(["--no-approve", "-p", prompt]);
+      const parents = requests.filter(r => r.model === "parent");
+      assert.equal(parents.length, 2, "one tool turn, one final answer");
+      const { messages } = parents[1];
+      const expected = prompt === "failed" ? /Child #1 failed: .*fixture failure/s :
+        prompt === "cancelled" ? /Child #1 failed: Stopped by parent/ : /Child #1 completed:.*from worker/s;
+      const reports = messages.filter(m => m.role !== "system" && expected.test(messageText(m.content)));
+      const auto = messages.filter(m => m.role === "user" && messageText(m.content).includes("<untrusted-child-output>"));
+      if (prompt === "returned" || prompt === "object") {
+        assert.deepEqual(reports.map(m => m.tool_call_id), ["script"]);
+        assert.equal(messageText(reports[0].content).match(/from worker/g)?.length, 1);
+        assert.deepEqual(auto, []);
+      } else {
+        assert.equal(auto.length, 1, JSON.stringify(messages.slice(1)));
+        assert.match(messageText(auto[0].content), expected);
+        // A truncated script result may keep a fragment, never the whole report.
+        assert.equal(reports.length, prompt === "truncated" ? reports.length : 1);
+      }
+    });
+  }
+});
+
+for (const phase of ["model", "tool"]) {
+  test(`killing the parent during a worker ${phase} call stops the whole worker group`,
+      { timeout: 20000, skip: process.platform === "win32" }, async t => {
+    const busy = Promise.withResolvers<void>();
+    const { agent, parent, work, requests, provider } = await delegationFixture(t, (res, model, messages) => {
+      if (model !== "worker") return false;
+      if (phase === "tool" && messages.at(-1).role !== "tool") {
+        complete(res, model, "", [{ id: "slow", index: 0, type: "function", function: {
+          name: "bash", arguments: JSON.stringify({ command: "echo $$ > tool; while :; do sleep 0.1; date >> edits; done" }) } }]);
+      } else busy.resolve(); // Never answer.
+      return true;
+    });
+    await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+    await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+    await writeFile(join(agent, "extensions", "worker.ts"), `
+      import { spawn } from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      export default function(pi) {
+        if (!process.env.PI_SUBAGENT_DEPTH) return;
+        const helper = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
+        helper.unref();
+        writeFileSync("pids", process.pid + " " + helper.pid);
+        if (${phase === "model"}) {
+          // A stuck shutdown gets no more time than the deadline allows.
+          pi.on("session_shutdown", () => {
+            writeFileSync("stopping", "");
+            return new Promise(() => {});
+          });
+          pi.on("turn_start", () => {
+            process.env.PI_CHILD_DEADLINE_MS = String(Number(process.hrtime.bigint() / 1_000_000n));
+          });
+        }
+      }
+    `);
+    const host = spawn(process.execPath, [cli, "--no-session", "--no-approve", "-p", "delegate"], { cwd: parent, stdio: "ignore",
+      env: { PATH: process.env.PATH, HOME: parent, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" } });
+    const pids: number[] = [];
+    t.after(() => {
+      host.kill("SIGKILL");
+      for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already stopped */ }
+    });
+    if (phase === "model") await busy.promise;
+    else while (!await readFile(join(work, "edits"), "utf8").catch(() => "")) await delay(20, undefined, { signal: t.signal });
+    pids.push(...(await readFile(join(work, "pids"), "utf8")).split(" ").map(Number));
+    if (phase === "tool") pids.push(Number(await readFile(join(work, "tool"), "utf8")));
+    const count = requests.length;
+    host.kill("SIGKILL");
+    const killed = performance.now();
+    // An orphan can stay a zombie in CI containers.
+    const alive = (pid: number) => promisify(execFile)("ps", ["-o", "stat=", "-p", String(pid)])
+      .then(({ stdout }) => !stdout.trim().startsWith("Z"), () => false);
+    while ((await Promise.all(pids.map(alive))).some(Boolean)) {
+      assert.ok(performance.now() - killed < (phase === "model" ? 1500 : 4000), "worker group outlived its parent");
+      await delay(20);
+    }
+    if (phase === "model") await readFile(join(work, "stopping"));
+    assert.equal(requests.length, count, "no request after the parent died");
+  });
+}
 
 test("CLI cancel stops only the selected child and reports it before its sibling finishes", { timeout: 15000 }, async t => {
   const release = Promise.withResolvers<void>();

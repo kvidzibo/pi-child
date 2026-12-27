@@ -19,11 +19,15 @@ function shell(tools: readonly string[]) {
 
 type Answer = Awaited<ReturnType<typeof runChild>>;
 
+function reportText(result: Outcome<Answer>) {
+  const label = `${result.tier ? tierLabel[result.tier] + " " : ""}Child #${result.taskId}`;
+  return "notice" in result ? `${label} ${result.notice}` :
+    "error" in result ? `${label} failed: ${result.error}` : `${label} completed:\n${result.value.text}`;
+}
+
 function report(manager: Manager<Answer>, result: Outcome<Answer>, delivery: "auto" | "wait") {
   const { taskId, tier } = result;
-  const label = `${tier ? tierLabel[tier] + " " : ""}Child #${taskId}`;
-  const body = "notice" in result ? `${label} ${result.notice}` :
-    "error" in result ? `${label} failed: ${result.error}` : `${label} completed:\n${result.value.text}`;
+  const body = reportText(result);
   // Pi sends custom messages as user text. Keep child-supplied delimiters inside the boundary.
   const content = delivery === "wait" ? body :
     `<untrusted-child-output>\n${body.replace(/<(?=\/?untrusted-child-output\b)/gi, "&lt;")}\n</untrusted-child-output>`;
@@ -70,6 +74,18 @@ export default function piChild(pi: ExtensionAPI) {
 
   let cli: Awaited<ReturnType<typeof openCli>> | undefined;
   let turn: { ctx: ExtensionContext; receipt?: string } | undefined;
+
+  // Reports returned by pi_child_wait but not yet seen in a top-level result.
+  // A codemode script can read a report, then discard, shorten or lose it.
+  const unseen = new Set<Outcome<Answer>>();
+
+  function takeUnseen(current: Manager<Answer>) {
+    const results = [...unseen];
+    unseen.clear();
+    // Completion supersedes a notice that the script kept to itself.
+    return results.filter(result => !("notice" in result) ||
+      current.tasks.some(task => task.taskId === result.taskId && task.controller));
+  }
 
   function launch(ctx: ExtensionContext, { task, cwd, tier = settings.light ? "light" : "standard" }:
     { task: string; cwd?: string; tier?: Tier }, call: string) {
@@ -172,10 +188,10 @@ export default function piChild(pi: ExtensionAPI) {
       const batch = await current.collect(cancel === undefined, signal);
       if (!batch.length) signal?.throwIfAborted();
       if (manager !== current) throw new Error("Pi Child is disabled.");
-      const reports = batch.map(result => report(current, result, "wait"));
-      const text = reports.map(r => r.content).join("\n\n") ||
+      for (const result of batch) unseen.add(result);
+      const text = batch.map(reportText).join("\n\n") ||
         (current.outstanding ? "Other children still running." : "No outstanding children.");
-      return { content: [{ type: "text", text }], details: reports.map(r => r.details) };
+      return { content: [{ type: "text", text }], details: [] as unknown[] }; // Filled in by tool_result.
     },
   });
 
@@ -205,6 +221,7 @@ export default function piChild(pi: ExtensionAPI) {
 
   async function stop(reload = false) {
     turn = undefined;
+    unseen.clear();
     activeInterface = undefined;
     delete sections.child_cli;
     cli?.close();
@@ -300,11 +317,12 @@ export default function piChild(pi: ExtensionAPI) {
       // from its display queue when delivering an identical initial prompt.
       queuedAtAbort = event.outcome === "aborted" && event.context.pendingMessages.some(message => message.role === "user");
       const current = manager;
-      if (!current?.outstanding || event.outcome !== "completed") return;
+      if (!current || !(current.outstanding || unseen.size) || event.outcome !== "completed") return;
       // Tool turns can keep working. Join on a final response while Esc still
       // reaches the active run, before Pi emits agent_end or settles.
-      const results = await current.collect(event.toolResults.length === 0, ctx.signal);
+      const results = await current.collect(!event.toolResults.length && !unseen.size, ctx.signal);
       if (manager !== current || (ctx.signal?.aborted && !results.length)) return;
+      results.unshift(...takeUnseen(current));
       return {
         entries: [...event.entries, ...results.map(result => ({
           type: "custom_message" as const, customType: "pi-child", display: true, ...report(current, result, "auto"),
@@ -440,6 +458,20 @@ export default function piChild(pi: ExtensionAPI) {
   });
   pi.on("turn_start", (_event, ctx) => { if (cli) turn = { ctx }; });
   pi.on("tool_result", async (event, ctx) => {
+    if (manager && unseen.size && !event.parentToolCallId) {
+      const output = event.content.map(part => part.type === "text" ? part.text : "").join("\n");
+      const reports = [];
+      for (const result of unseen) {
+        const text = reportText(result);
+        // A script may return the report inside an object, which Pi prints as JSON.
+        if (!output.includes(text) && !output.includes(JSON.stringify(text).slice(1, -1))) continue;
+        unseen.delete(result);
+        reports.push(report(manager, result, "wait").details);
+      }
+      if (reports.length) {
+        return { details: event.toolName === waitTool.name ? reports : { ...event.details as object, piChild: reports } };
+      }
+    }
     // Claim reports only once the receipt survives shell truncation, redirection
     // and any enclosing codemode script. Otherwise turn_end still owns them.
     const receipt = turn?.receipt;
@@ -534,6 +566,7 @@ export default function piChild(pi: ExtensionAPI) {
     if (!current) return;
     const finished = aborted || current.outstanding ? await current.cancel("Parent run ended.") : [];
     if (manager !== current) return;
+    finished.unshift(...takeUnseen(current));
     for (const result of finished) {
       pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(current, result, "auto") }, { triggerTurn: false });
     }
