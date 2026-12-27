@@ -344,7 +344,7 @@ export default function piChild(pi: ExtensionAPI) {
     // and any enclosing codemode script. Otherwise turn_end still owns them.
     const receipt = turn?.receipt;
     const current = manager;
-    if (!receipt || !current || event.parentToolCallId || event.isError ||
+    if (!receipt || !current || event.parentToolCallId ||
         !["bash", "powershell", "codemode"].includes(event.toolName) ||
         !event.content.some(part => part.type === "text" && part.text.includes(receipt))) return;
     const results = await current.collect(false, ctx.signal);

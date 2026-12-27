@@ -831,8 +831,11 @@ test("only a visible wait receipt claims reports, even for repeated or nested wa
     const prompt = messageText(messages.at(-1).content);
     if (!["repeat", "discard", "nested"].includes(prompt)) return false;
     const call = bashCall(messages, "batch", "run check", "wait", "wait");
-    if (prompt !== "repeat") {
-      const { command } = JSON.parse(call.function.arguments);
+    const { command } = JSON.parse(call.function.arguments);
+    if (prompt === "repeat") {
+      // An unrelated failure after wait must not demote a visible report to user text.
+      call.function.arguments = JSON.stringify({ command: `${command}; exit 7` });
+    } else {
       call.function.name = "codemode";
       const result = prompt === "nested" ? "return result.output" : "return 'discarded'";
       call.function.arguments = JSON.stringify({ code: `const result = await tools.bash(${JSON.stringify({ command })}); ${result}` });
@@ -859,6 +862,7 @@ test("only a visible wait receipt claims reports, even for repeated or nested wa
       assert.equal(reports[0].tool_call_id, "batch");
       assert.ok(content.includes(answer));
       assert.match(content, /Child #1 accepted/);
+      if (prompt === "repeat") assert.match(content, /Command exited with code 7/);
       assert.doesNotMatch(content, /Pi Child wait:/);
     }
   }
