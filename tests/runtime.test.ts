@@ -1375,6 +1375,11 @@ test("only oversized answers include a transcript path; Light and Standard keep 
       const exact = await run(tier);
       assert.equal(exact.text, answer);
       assert.equal(requests.length, 1);
+      answer += "\n\n";
+      assert.equal((await run(tier)).text, answer.trim());
+      assert.equal(requests.length, 2);
+      requests.length = 1;
+      answer = answer.trim();
       assert.ok(exact.sessionFile.endsWith(`_${exact.sessionId}.jsonl`));
       answer += "b";
       const over = await run(tier);
@@ -1494,8 +1499,12 @@ test("an overlong report is rewritten once, and only a failed rewrite restores t
     assert.equal(text, truncated(sessionFile), name);
     if (name !== "aborted") assert.equal(requests.length, 2, name); // Can abort before sending.
     assert.ok((await usage)!.cost! >= answerCost, name);
+    assert.equal((await usage)!.workTokens, 0, name);
   }
   await assert.rejects(fs.access(join(work, "ran")), "the rewrite must not run tools");
+
+  rewrite = reply(" ".repeat(4002) + "short report");
+  assert.equal((await run()).text, "short report");
 
   // A stalled rewrite gives up before the parent's deadline.
   rewrite = hang;

@@ -11,15 +11,15 @@ import { monotonicMs, toolLabel } from "./stalls.ts";
 import { activeTools } from "./submissions.ts";
 import { rewriteType, UsageCounter } from "./usage.ts";
 
-// Allow Pi's final newline and one extra character to detect overflow.
+// Capture slightly past the output limit to detect overflow.
 export const captureMargin = 2;
 
 type Entries = ReturnType<ExtensionContext["sessionManager"]["buildSessionProjection"]>["entries"];
 type Route = Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api" | "baseUrl">;
 
-// As Pi prints it: each text block on its own line.
-function printed({ content }: AssistantMessage) {
-  return content.map(block => block.type === "text" ? block.text + "\n" : "").join("");
+// As Pi prints it, each text block on its own line, but without outer whitespace.
+function reportText({ content }: AssistantMessage) {
+  return content.map(block => block.type === "text" ? block.text + "\n" : "").join("").trim();
 }
 
 export async function endpointFingerprint(ctx: ExtensionContext, { provider, api, baseUrl }: Route) {
@@ -111,7 +111,7 @@ export default function guard(pi: ExtensionAPI) {
     // Never search for an earlier answer if this turn was removed or superseded.
     const last = entries.findLast(entry => entry.messages.some(m => m.role !== "custom"));
     const message = last?.messages[0];
-    if (answerId && last?.sourceEntry.id === answerId && message?.role === "assistant") return printed(message);
+    if (answerId && last?.sourceEntry.id === answerId && message?.role === "assistant") return reportText(message);
   }
   function endRewrite() {
     const originalId = rewrite?.originalId;
@@ -127,7 +127,7 @@ export default function guard(pi: ExtensionAPI) {
   pi.on("agent_before_settle", ({ entries, continue: continuing, context }, ctx) => {
     if (rewriteRequested || requested || continuing || context.pendingMessages.length) return;
     const limit = Number(process.env.PI_CHILD_CAPTURE_LIMIT) - captureMargin;
-    const length = finalReport(context.contextEntries)?.trimEnd().length ?? 0;
+    const length = finalReport(context.contextEntries)?.length ?? 0;
     if (!answerId || !(length > limit)) return;
     const target = limit * 0.75;
     // Allow for a slow model: 100 characters/s, and never less than the deadline warning.
@@ -142,9 +142,10 @@ export default function guard(pi: ExtensionAPI) {
   });
   // Fail the response before Pi runs any of its tools or starts another turn.
   pi.on("message_end", ({ message }) => {
-    if (rewrite && message.role === "assistant" && message.content.some(part => part.type === "toolCall")) {
-      return { message: { ...message, stopReason: "error", errorMessage: "Tool call during report rewrite." } };
-    }
+    if (!rewrite || message.role !== "assistant") return;
+    const call = message.content.find(part => part.type === "toolCall");
+    if (call) return { message: { ...message, content: message.content.filter(part => part.type !== "toolCall"),
+      stopReason: "error", errorMessage: "Tool call during report rewrite: " + call.name } };
   });
   pi.on("turn_end", ({ messageEntryId, message, toolResults, outcome, entries }, ctx) => {
     if (verifiedPrompt && outcome === "completed" && !toolResults.length && message.role === "assistant" &&
@@ -152,7 +153,7 @@ export default function guard(pi: ExtensionAPI) {
       answerId = messageEntryId;
     }
     const originalId = endRewrite();
-    if (!originalId || (answerId && message.role === "assistant" && printed(message).trim())) return;
+    if (!originalId || (answerId && message.role === "assistant" && reportText(message))) return;
     // Only this turn can restore the original: a later one clears it again. Abort to skip
     // Pi's retries, and drop the failed response so that it doesn't set the exit code.
     answerId = originalId;
@@ -171,7 +172,7 @@ export default function guard(pi: ExtensionAPI) {
     if (reason !== "quit" || !settled) return;
     const text = finalReport(ctx.sessionManager.buildSessionProjection().entries)
       ?.slice(0, Number(process.env.PI_CHILD_CAPTURE_LIMIT));
-    if (!text?.trim()) return;
+    if (!text) return;
     const fd = process.env.PI_CHILD_ANSWER_FD;
     if (fd) writeFileSync(Number(fd), text);
     else if (process.connected) {
