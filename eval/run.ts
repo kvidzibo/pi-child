@@ -178,7 +178,7 @@ function inspect(root: string, name: string) {
   try {
     const { parent, children, torn } = transcripts(root);
     const measured = measure(name, parent, children);
-    return { ...measured, partialCost: measured.partialCost || torn, peeked: peeked([parent, ...children]), damaged: false };
+    return { ...measured, partialCost: measured.partialCost || torn || !parent.length, peeked: peeked([parent, ...children]), damaged: torn || !parent.length };
   } catch (error) {
     console.warn("Unreadable transcript in", root, (error as Error).message);
     return { ...measure(name, [], []), partialCost: true, peeked: false, damaged: true };
@@ -250,7 +250,7 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
     pi, models, childSettings };
   const names = [...new Set(options.models.split(","))], selected = [...new Set(options.cases.split(","))];
   const reps = Number(options.reps), cap = Number(options.cap);
-  if (names.some(name => !models[name]) || selected.some(name => !cases[name]) || !(reps > 0) || !(cap > 0)) throw new Error("Unknown model or case, or invalid --reps or --cap.");
+  if (names.some(name => !models[name]) || selected.some(name => !cases[name]) || !Number.isSafeInteger(reps) || reps < 1 || !(cap > 0)) throw new Error("Unknown model or case, or invalid --reps or --cap.");
   if (names.includes("opus") && !options["new-rule"]) console.warn("No Opus rule given. Results will not reflect sessions that load one.");
   // Resuming with other guidance would mix two experiments.
   const file = join(out, "plan.json");

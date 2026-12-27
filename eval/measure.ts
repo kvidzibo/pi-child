@@ -11,7 +11,7 @@ export interface Row {
 }
 
 const task = /pi-child\.cjs['"]?\s+run\s+(?:--standard\s+)?(?:--cwd\s+\S+\s+)?(?:'(?:[^']|'\\'')*'|"(?:\\.|[^"\\])*")/g;
-const search = /(?:^|\n|;|&&|\|\|)\s*(?:git grep|rg|grep|find)\b[^\n;&|]*/g;
+const search = /(?:^|\n|;|&&|\|\|)\s*(?:git grep|rg|grep|find)\b(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\n;&|'"\\])*/g;
 
 // Search commands only, not output filtered through grep or words in a task.
 export function searches(command: string) {
@@ -64,7 +64,7 @@ export function peeked(files: SessionEntry[][]) {
 
 // A killed parent has no stats, but the CLI had already accepted its tasks.
 function accepted(parent: SessionEntry[]) {
-  const calls = new Set(commands(parent).filter(c => /pi-child\.cjs/.test(c.text)).map(c => c.id));
+  const calls = new Set(commands(parent).filter(c => /pi-child\.cjs['"]?\s+run\s/.test(c.text)).map(c => c.id));
   return new Set(parent.flatMap(entry => entry.type === "message" && entry.message.role === "toolResult" && calls.has(entry.message.toolCallId)
     ? JSON.stringify(entry.message.content).match(/Child #\d+ accepted/g) ?? [] : [])).size;
 }

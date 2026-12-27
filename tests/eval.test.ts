@@ -14,6 +14,7 @@ const stats = (tasks: object[]) => ({ type: "custom", customType: "pi-child-stat
 
 test("eval counts searches, not filters or delegated text", () => {
   assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run 'Look; rg foo'; rg -n bar src | head"), ["rg -n bar src "]);
+  assert.deepEqual(searches("rg 'foo|spawnTask' src | head"), ["rg 'foo|spawnTask' src "]);
   assert.deepEqual(searches("npm test | grep fail"), []);
 });
 
@@ -37,6 +38,7 @@ test("eval reads every stats entry and compares parent searches with its childre
     content: [{ type: "text", text: "Light Child #1 accepted.\nLight Child #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
   const killed = measure("search", [parent[1], reply], children);
   assert.deepEqual([killed.launches, killed.childCost], [2, 1.5]);
+  assert.equal(measure("log", [bash(1, "grep -E 'pi-child.cjs|accepted' sessions/*", 1), reply], []).launches, 0);
   assert.equal(peeked([parent, ...children]), false);
   assert.equal(peeked([[bash(1, "cat /extension/index.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "cat ../extension/index.ts", 1)]]), true);

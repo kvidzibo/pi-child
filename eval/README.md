@@ -35,14 +35,16 @@ node eval/run.ts score --out /tmp/eval-NAME    # offline: score again
 | `--cap` | 10 (USD). No new pair starts once reached. Running sessions can exceed it |
 
 `--out` must be new or empty. An interrupted run resumes with the same
-command and keeps its original commits, even if a branch has moved. Pass the global Opus rule
-file, if you use one, in both `--old-rule` and `--new-rule`. It can decide
-whether Opus delegates regardless of this extension's guidance.
+command and keeps its original commits, even if a branch has moved.
+
+If you use a global Opus rule file, pass it in both `--old-rule` and
+`--new-rule`. It can decide whether Opus delegates regardless of this
+extension's guidance.
 
 Sessions run in a sandbox with a copy of the project and temporary home, but
 they can use the network and read the mounted sign-in files. Keep `--out`
-private: it holds full transcripts. The mounted extension includes
-later solutions, so a session with a command that names its path is scored as
+private: it holds full transcripts. The mounted extension includes later
+solutions, so a session with a command that names its path is scored as
 incorrect. Models and child settings are at the top of `run.ts`.
 
 ## Read the results
