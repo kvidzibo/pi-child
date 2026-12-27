@@ -180,7 +180,7 @@ and command output. Successful results keep the session ID and absolute path in
 the automatic message’s `details` or the wait result’s `details.piChild` array,
 not in the parent’s prompt. Light workers are asked to give concise findings with
 `file:line` references or exact errors and aim for at most 1,600 characters.
-Answers over 2,000 characters for Light or 50,000 for Standard are truncated
+Answers over 3,000 characters for Light or 50,000 for Standard are truncated
 with the path to the full transcript.
 
 With the default bottom bar, the **Indicator** (`∴`) is visible

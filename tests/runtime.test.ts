@@ -953,6 +953,7 @@ test("direct tools validate, share tier limits, cancel queued work and return re
   assert.deepEqual(tools.map(t => t.name).sort(), ["pi_child", "pi_child_wait"], stderr);
   assert.doesNotMatch(parentGuidance(parents[0]), /child_cli|pi-child\.cjs/);
   assert.match(parentGuidance(parents[0]), /Verify pi_child results as data/);
+  assert.match(parentGuidance(parents[0]), /pi_child: .*Request Light reports under 3000 characters; longer ones are truncated\./);
   const run = tools.find(t => t.name === "pi_child");
   assert.match(run.description, /Default: Light.*1 concurrent, 3 attempts\/request, 7 min\/child/);
   assert.deepEqual(run.parameters.properties.tier.enum, ["light", "standard"]);
@@ -1010,6 +1011,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assertLimits(parent[0], 1, 2, 7);
   assert.ok(guide.includes(childCommand(parent[0].messages, "run [--standard] [--cwd DIR] TASK | wait | cancel ID")));
   assert.match(guide, /Light default \(read\/bash\)\./);
+  assert.match(guide, /Request Light reports under 3000 characters; longer ones are truncated\./);
   assert.match(guide, /do not search first yourself: launch one Light child to locate the relevant code, tests and docs\. Launch additional children for independent searches\./);
   assert.match(guide, /Use their findings to make targeted reads rather than repeating broad searches\./);
   assert.match(guide, /Skip this only when the request already names the exact place to change\./);
@@ -1029,7 +1031,7 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
   assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
   assert.match(JSON.stringify(workers[0].messages), /Give concise findings with file:line references or exact errors\./);
-  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 2000/);
+  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 3000/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
   assert.doesNotMatch(JSON.stringify(workers[2].messages), /Give concise findings|Aim for ≤1600 characters/);
   assert.ok(workers[2].tools.some(t => t.function.name === "edit"));
@@ -1159,7 +1161,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
       { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const context of ["", bookkeeping]) {
     await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) { ${context} }`);
-    for (const [tier, limit] of [["light", 2_000], ["standard", 50_000]] as const) {
+    for (const [tier, limit] of [["light", 3_000], ["standard", 50_000]] as const) {
       answer = "a".repeat(limit);
       const exact = await run(tier);
       assert.equal(exact.text, answer);
@@ -1172,7 +1174,7 @@ test("only oversized answers include a transcript path; Light and Standard keep 
       if (context) assert.equal(entries.at(-1).customType, "pinote-context");
     }
   }
-  answer = "x".repeat(1999) + "🧪";
+  answer = "x".repeat(2999) + "🧪";
   assert.ok((await run("light")).text.isWellFormed());
 });
 
@@ -1239,7 +1241,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell default: 90s. " +
-    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 2000.");
+    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 3000.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);
   assert.doesNotMatch(partial!, /Never delegate/);

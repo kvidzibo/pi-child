@@ -7,7 +7,7 @@ import { openCli, usage, type Command } from "./src/cli.ts";
 import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "./src/config.ts";
 import { registerSources } from "./src/context.ts";
 import { Manager, tierLabel, type Outcome, type Tier } from "./src/manager.ts";
-import { runChild } from "./src/runner.ts";
+import { lightOutputLimit, runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
 import { renderReport } from "./src/report.ts";
 import { textTokens } from "./src/usage.ts";
@@ -118,6 +118,7 @@ export default function piChild(pi: ExtensionAPI) {
   function tierGuidance() {
     return settings.light
       ? "Light default (read/bash). " +
+        `Request Light reports under ${lightOutputLimit} characters; longer ones are truncated. ` +
         "Light children cost less than your own context, so when a task needs searching, do not search first yourself: " +
         "launch one Light child to locate the relevant code, tests and docs. Launch additional children for independent searches. " +
         "Use their findings to make targeted reads rather than repeating broad searches. " +
