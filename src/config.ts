@@ -54,6 +54,13 @@ function validName(name: unknown): name is string {
   return typeof name === "string" && !!name.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(name);
 }
 
+// Light used to be the default child type, so its profile replaces the Standard one.
+export function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
+  if (raw.light === undefined) return raw;
+  const { model, thinking, contextPreset } = Object(raw.light);
+  return { ...raw, light: undefined, model, thinking, contextPreset };
+}
+
 function parseSettings(source: string | undefined) {
   let raw: Record<string, unknown> | undefined;
   try {
@@ -62,11 +69,7 @@ function parseSettings(source: string | undefined) {
   } catch {
     // Malformed JSON and non-object documents both require explicit repair.
   }
-  // Light used to be the default child type, so its profile replaces the Standard one.
-  if (raw?.light !== undefined) {
-    const { model, thinking, contextPreset } = Object(raw.light);
-    raw = { ...raw, light: undefined, model, thinking, contextPreset };
-  }
+  if (raw) raw = migrateLight(raw);
   let repair = raw ? undefined : "Invalid pi-child.json.";
   // Don't silently run unfiltered workers when upgrading from a custom launcher.
   if (raw?.launchArgsCommand !== undefined) {
@@ -152,7 +155,7 @@ export async function saveView(base: View, view: View, signal: AbortSignal, sess
   }
   const file = join(getAgentDir(), "pi-child.json");
   const current = parseSettings(await readSource(file));
-  if (signal.aborted || current.repair || current.source === undefined ||
+  if (signal.aborted || current.repair ||
       !isDeepStrictEqual(current.settings.view ?? defaultView, base)) return false;
   return !!await saveSettings(file, current, { view }, signal);
 }

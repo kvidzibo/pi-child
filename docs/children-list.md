@@ -36,7 +36,7 @@ as you edit.
   children are visible out of seven on this branch.
 - **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)
   for prompts. Toggle model, reasoning, elapsed time, activity, tool calls,
-  context, tokens, cost and saved tokens independently. Child IDs, states, icons and
+  context, tokens, cost and saved tokens independently. Child IDs, states and
   controls remain visible.
 
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.

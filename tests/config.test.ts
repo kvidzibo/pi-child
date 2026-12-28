@@ -10,7 +10,7 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
-import { configured, defaults, launchOverrides, loadSettings, menu, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { configured, defaults, launchOverrides, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -903,6 +903,9 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
   controller.abort();
   assert.equal(await saveView(next, defaultView, controller.signal), false);
   assert.deepEqual((await loadSettings()).view, next);
+  await rm(file);
+  assert.ok(await saveView(defaultView, next, new AbortController().signal), "a launcher can enable Pi Child without saved settings");
+  assert.deepEqual((await loadSettings()).view, next);
   await writeFile(file, "{");
   assert.equal(await saveView(defaultView, next, new AbortController().signal), false);
   assert.equal(await readFile(file, "utf8"), "{");
@@ -955,6 +958,29 @@ test("launch choices override only the model and thinking level", () => {
   assert.deepEqual(launchOverrides(""), {});
   assert.deepEqual(launchOverrides('{"thinking":"max","light":{"model":"b/tiny"}}'), { thinking: "max" });
   for (const source of ["{", "null", "[]", '{"model":1}']) assert.throws(() => launchOverrides(source), /Invalid PI_CHILD_LAUNCH/);
+});
+
+test("launch choices combine with saved settings once and never replace later session edits", t => {
+  const previous = process.env.PI_CHILD_LAUNCH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CHILD_LAUNCH;
+    else process.env.PI_CHILD_LAUNCH = previous;
+  });
+  process.env.PI_CHILD_LAUNCH = '{"model":"b/tiny"}';
+  const saved: Settings = { ...defaults, model: "a/large", thinking: "high" };
+  const session = new SessionSettings();
+  session.launchPending = true;
+  assert.deepEqual(session.applyLaunch(saved), { ...saved, model: "b/tiny" });
+  session.overrides.model = "a/large";
+  assert.equal(session.applyLaunch(saved).model, "a/large");
+});
+
+test("a session-only Light profile replaces the saved Standard one", () => {
+  const session = new SessionSettings();
+  session.overrides = migrateLight({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
+  const { model, thinking, contextPreset, launches } = session.effective(
+    { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" });
+  assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);
 });
 
 test("invalid launch choices keep Pi Child off through reloads and menu edits", async t => {
