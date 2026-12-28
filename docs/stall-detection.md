@@ -46,6 +46,16 @@ the same task, model and deadline, in the same slot and launch. This may cost
 additional inference and repeats worker startup, including extension hooks.
 After any tool starts, a slow model turn can only warn, never replay the task.
 
+Completed and failed results of a retried child include `retry` in the
+[result metadata](background-work.md#reports-and-transcripts), not in the report
+sent to the parent:
+
+- `cause`: `startup` or `model`.
+- `elapsedMs`: time from the child's start until the retry.
+- `firstSessionId`: the first attempt's session ID, which is part of its
+  transcript filename. Absent if no worker was launched. A worker that stalls
+  during startup may not have saved a transcript.
+
 Tool timing starts at Pi's execution preflight. Concurrent calls are tracked
 separately; the oldest active call is shown. A warning means a threshold was
 crossed, **not** that a worker has hung. If the child timeout comes before a

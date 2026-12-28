@@ -33,7 +33,8 @@ function report(manager: Manager<Answer>, result: Outcome<Answer>, delivery: "au
     `<untrusted-child-output>\n${body.replace(/<(?=\/?untrusted-child-output\b)/gi, "&lt;")}\n</untrusted-child-output>`;
   const estimatedContextSaved = manager.accountParent(taskId, textTokens(content));
   const details = "value" in result
-    ? { taskId, sessionId: result.value.sessionId, sessionFile: result.value.sessionFile } : result;
+    ? { taskId, sessionId: result.value.sessionId, sessionFile: result.value.sessionFile,
+      ...(result.retry && { retry: result.retry }) } : result;
   return { content, details: estimatedContextSaved === undefined ? details : { ...details, estimatedContextSaved } };
 }
 

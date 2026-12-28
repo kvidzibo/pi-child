@@ -13,7 +13,7 @@ import type { Configured } from "./config.ts";
 import type { ChildControls, RecordUsage } from "./manager.ts";
 import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "./usage.ts";
 import { answerFd, spawnTask, waitForTask } from "./process.ts";
-import type { StallMonitor } from "./stalls.ts";
+import type { Retry, StallMonitor } from "./stalls.ts";
 
 const outputLimit = 50_000;
 const captureLimit = outputLimit + captureMargin;
@@ -108,6 +108,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
   const scans: Promise<void>[] = [];
   const accounting = new AbortController();
   const retryAttempt = new Error("Retry child.");
+  const startedAt = performance.now();
+  let cause: Retry["cause"] = "startup";
+  let firstSessionId: string | undefined;
   async function attempt(retry: boolean) {
     const controller = new AbortController();
     const attemptSignal = AbortSignal.any([signal, controller.signal]);
@@ -144,6 +147,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     if (process.env.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_PROMPT_CACHE_TTL = "5m"; // Any casing on Windows.
     const bundled = existsSync(cli);
     startupSafe = false;
+    firstSessionId ??= sessionId;
     const child = await spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
       cwd,
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
@@ -182,6 +186,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
         if (!monitor) return;
         if (event.type === "expired" && monitor.settings.retry && !monitor.toolStarted) {
           // The worker has fenced late calls and authorized a model retry.
+          cause = "model";
           expire(true, "Model retry also timed out before tool execution.");
           return;
         }
@@ -280,6 +285,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     } catch (error) {
       if (error !== retryAttempt) throw error;
       signal.throwIfAborted();
+      // Only a monitor can request a retry.
+      monitor!.retry = { cause, elapsedMs: Math.round(performance.now() - startedAt), ...(firstSessionId && { firstSessionId }) };
       return await attempt(true);
     }
   } finally {
