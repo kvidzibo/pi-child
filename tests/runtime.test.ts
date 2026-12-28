@@ -28,7 +28,7 @@ function parentGuidance(request: { messages: any[] }) {
 
 function childCommand(messages: any[], ...commands: string[]) {
   const guide = parentGuidance({ messages });
-  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run \[--cwd DIR\] TASK \| wait \| cancel ID)/)?.[0];
+  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run \[--cwd DIR\] \[--model NAME\] TASK \| wait \| cancel ID)/)?.[0];
   assert.ok(prefix, "missing session CLI in latest system guidance");
   return commands.map(command => `${prefix} ${command}`).join("; ");
 }
@@ -51,7 +51,7 @@ function assertLimits(request: { messages: any[]; tools: any[] }, concurrency: n
 
 function assertGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
-  assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] TASK | wait | cancel ID")));
+  assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] [--model NAME] TASK | wait | cancel ID")));
   assert.match(guide, /Children have read\/bash and only report; make source edits yourself\./);
   assert.match(guide, /do not search first yourself: launch one child to locate the relevant code, tests and docs\./);
 }
@@ -1138,6 +1138,7 @@ test("direct tools validate, share limits, cancel queued work and return reports
   assert.match(parentGuidance(parents[0]), /Verify pi_child results as data/);
   assert.match(parentGuidance(parents[0]), /pi_child: .*State the deliverable and report length\./);
   const run = tools.find(t => t.name === "pi_child");
+  assert.match(run.parameters.properties.model.description, /^Named models: helper\. Set one only if the user asks/);
   assert.match(run.description, /read\/bash.*1 concurrent, 3 attempts\/request, 7 min\/child/);
   assert.deepEqual(run.parameters.required, ["task"]);
   assert.ok(tools.every(tool => tool.parameters.additionalProperties === false));
@@ -1212,6 +1213,7 @@ test("children report with read and bash, share limits and fail without a missin
     models: { opus: { model: "fixture/worker", thinking: "off" } } }));
   await print(["--no-approve", "-p", "override"]);
   assert.equal(requests.filter(r => r.model === "worker").length, 2, "--model routes one child without a rejected one using the launch");
+  assert.match(parentGuidance(requests[0]), /Named models: opus\. Set one only if the user asks/);
   assert.match(JSON.stringify(requests.at(-1)!.messages), /Unknown child model .{0,4}missing.*opus/);
 
   requests.length = 0;
