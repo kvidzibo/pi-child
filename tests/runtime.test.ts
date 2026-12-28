@@ -180,6 +180,7 @@ test("automatic parent activation across sessions, background delegation, worker
       if (process.env.PI_SUBAGENT_DEPTH) {
         const { PI_CONTEXT_ROLE, PI_CONTEXT_PRESET, PI_CONTEXT_FINGERPRINT } = process.env;
         if (PI_CONTEXT_ROLE || PI_CONTEXT_PRESET === "parent" || PI_CONTEXT_FINGERPRINT === "parent-only") process.exit(9);
+        if (process.env.CLAUDE_CODE_PROMPT_CACHE_TTL !== "5m") process.exit(9);
         if (PI_CONTEXT_PRESET === "Worker") {
           writeFileSync(join(process.env.HOME, "launched"), PI_CONTEXT_FINGERPRINT);
           if (mode() === "[]" || mode().includes("lost")) writeSync(1, "Worker starting\\n");
