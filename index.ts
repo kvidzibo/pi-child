@@ -340,6 +340,7 @@ export default function piChild(pi: ExtensionAPI) {
   // only in memory: neither transcripts nor forks should inherit overrides.
   const handoff = Symbol.for("@kvidzibo/pi-child/settings-v1");
   type Host = { [handoff]?: Partial<Settings> };
+  let began = false;
   pi.on("session_start", async ({ reason }, ctx) => {
     try {
       const host = ctx.sessionManager as Host;
@@ -347,7 +348,9 @@ export default function piChild(pi: ExtensionAPI) {
         // Includes the launch choices and any edits made since.
         scope.overrides = migrateLight(host[handoff]);
         delete host[handoff];
-      } else if (!manager) scope.launchPending = true;
+      } else if (!manager && !began) scope.launchPending = true;
+      // A second bind must not reapply launch choices the handoff already settled.
+      began = true;
       const loaded = manager ? settings : await loadSettings(scope);
       // Concurrent binds can both reach the await. Only the first installs
       // observers, but every bind can replace the UI.
@@ -367,6 +370,7 @@ export default function piChild(pi: ExtensionAPI) {
     editing?.abort();
     if (reason === "reload" && !scope.launchPending) (ctx.sessionManager as Host)[handoff] = scope.overrides;
     scope.overrides = {};
+    began = false;
     return stop(reason === "reload");
   });
   pi.on("input", (event, ctx) => {

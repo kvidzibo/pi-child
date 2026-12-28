@@ -34,8 +34,7 @@ instead. Neither the reminder nor a retry extends the deadline.
 
 ## Command timeout
 
-Child Bash and PowerShell commands default to **60 seconds**, including
-commands called through `codemode`. Change **/pi-child → Stall detection →
+Child Bash commands default to **60 seconds**. Change **/pi-child → Stall detection →
 Default command timeout (seconds)** (`stalls.commandTimeout` in `pi-child.json`).
 Set **0** to disable the default. An explicit tool `timeout` always takes
 precedence. On timeout Pi stops the command and returns an error to the same
