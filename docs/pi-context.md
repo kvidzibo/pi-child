@@ -4,7 +4,7 @@ Use Pi Context presets to trim what children load.
 
 [Pi Context](https://github.com/kvidzibo/pi-context) is optional. With version
 0.36.0+ loaded in the parent, open **/pi-child → Pi Context** to choose a saved
-local copy of a preset such as **Bundled · Worker**. In the saved scope, Pi Child
+local copy of a preset such as **Bundled · Light Worker**. In the saved scope, Pi Child
 stores its exact name as `contextPreset` in `pi-child.json`. Choose **Default**
 to follow the child model's assignment, or use normal discovery if there is none.
 
@@ -18,11 +18,9 @@ the active tool definitions instead.
 automatic child reports, and for the worker’s execution budget and notices.
 It shares no message or prompt content. Explicit waits remain tool results.
 
-**Light Pi Context** is independent: the Light model, thinking level and
-optional preset are stored together in `light` as `model`, `thinking` and
-`contextPreset`. Light does not inherit Standard’s preset. Pi Child skips duplicate
-Light scope and reporting instructions when Pi Context advertises the matching
-bundled rules. Missing rules and older presets keep the built-in guidance.
+Pi Child skips its own scope and reporting instructions when Pi Context
+advertises the matching bundled **Light Worker** rules. Missing rules and older
+presets keep the built-in guidance.
 
 **Breaking change:** Update Pi Context to 0.36.0 or later and update all its
 consumers together. Old role assignments are ignored. Before launching any

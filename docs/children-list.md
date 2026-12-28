@@ -8,8 +8,7 @@ In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
 requests. Drag across the status to select text without toggling the list.
 Running and queued children appear first, followed by completed and
-failed children. Each heading shows the ID, status, tier (🤖 Standard or 🪶 Light),
-model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra  ·  high`.
+failed children. Each heading shows the ID, status, model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra  ·  high`.
 The model and reasoning are recorded when the child is accepted, even if it
 queues or you change settings later. Older entries omit unavailable details.
 
@@ -37,7 +36,7 @@ as you edit.
   children are visible out of seven on this branch.
 - **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)
   for prompts. Toggle model, reasoning, elapsed time, activity, tool calls,
-  context, tokens, cost and saved tokens independently. Child IDs, states, tier icons and
+  context, tokens, cost and saved tokens independently. Child IDs, states and
   controls remain visible.
 
 Click a choice or use ↑/↓ to select a row and ←/→ or Space to change it.

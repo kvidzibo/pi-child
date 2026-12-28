@@ -16,8 +16,7 @@ const models: Record<string, { model: string; thinking: string }> = {
   opus: { model: "claude-bridge/claude-opus-5-6", thinking: "low" },
 };
 const childSettings = {
-  model: "openai-codex/gpt-6.3-astra", thinking: "medium",
-  light: { model: "openai-codex/gpt-6.1-terra", thinking: "low" },
+  model: "openai-codex/gpt-6.1-terra", thinking: "low",
   concurrency: 5, launches: 90, timeoutMinutes: 10,
 };
 const system = "Work only in the current project. Do not commit, install, access the network or change settings. " +

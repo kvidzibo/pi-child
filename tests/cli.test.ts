@@ -22,16 +22,16 @@ test("the private CLI preserves argv and rejects invalid and nested requests bef
   t.after(cli.close);
   if (process.platform !== "win32") assert.equal(statSync(dirname(cli.address)).mode & 0o077, 0);
   const task = "--test 'quoted' \n $PATH; `literal` 🪶";
-  const { stdout } = await invoke("parent.test", ["run", "--cwd", "path with spaces", "--standard", "--", task]);
+  const { stdout } = await invoke("parent.test", ["run", "--cwd", "path with spaces", "--", task]);
   assert.equal(stdout, "accepted\n");
   await assert.rejects(invoke("parent.test", ["cancel", "42"]), { code: 1, stderr: "No active child #42\n" });
   for (const args of [[], ["run", " "], ["run", "a", "b"], ["run", "--cwd", ""], ["run", "--model", "model"],
-    ["run", "--standard", "--standard", "task"], ["wait", "extra"], ["cancel", "0"], ["cancel", "1x"], ["cancel", "9007199254740992"]]) {
+    ["run", "--standard", "task"], ["wait", "extra"], ["cancel", "0"], ["cancel", "1x"], ["cancel", "9007199254740992"]]) {
     await assert.rejects(invoke("parent.test", args), { code: 1, stderr: /Usage:/ });
   }
   await assert.rejects(invoke("parent.test", ["run", "nested"], "1"), { code: 1, stderr: /Nested Pi/ });
   assert.deepEqual(commands, [
-    { op: "run", standard: true, cwd: "path with spaces", task }, { op: "cancel", id: 42 },
+    { op: "run", cwd: "path with spaces", task }, { op: "cancel", id: 42 },
   ]);
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "@kvidzibo/pi-child",
-  "version": "0.48.4",
+  "version": "0.49.0",
   "description": "Delegate tasks to fresh Pi subagents with configurable models, concurrency limits and launch budgets.",
   "type": "module",
   "license": "MIT",
@@ -24,8 +24,7 @@
     "index.ts",
     "src",
     "bin",
-    "docs/*.md",
-    "docs/bottom-bar.svg"
+    "docs/*.md"
   ],
   "engines": {
     "node": ">=22.19.0"

@@ -10,7 +10,7 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
-import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { configured, defaults, launchOverrides, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -45,14 +45,19 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
   }
 });
 
-test("a malformed Light profile requires repair rather than silently defaulting to Standard", async t => {
+test("a former Light profile becomes the child profile, and a malformed one needs repair", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
-  for (const light of [null, false, {}, { model: "fixture/cheap" },
-    { model: "fixture/cheap", thinking: "low", contextPreset: "bad\nname" }]) {
-    await writeFile(file, JSON.stringify({ model: "fixture/worker", thinking: "high", light }));
-    await assert.rejects(loadSettings(), /Invalid Light/);
-  }
+  const load = async (light: unknown) => {
+    await writeFile(file, JSON.stringify({ model: "fixture/worker", thinking: "high", contextPreset: "Worker", light }));
+    const { model, thinking, contextPreset } = await loadSettings();
+    return { model, thinking, contextPreset };
+  };
+  const light = { model: "fixture/cheap", thinking: "low" };
+  assert.deepEqual(await load(light), { ...light, contextPreset: undefined });
+  assert.deepEqual(await load({ ...light, contextPreset: "Lean" }), { ...light, contextPreset: "Lean" });
+  for (const invalid of [null, false, {}]) await assert.rejects(load(invalid), /Invalid Light child settings/);
+  await assert.rejects(load({ ...light, contextPreset: "bad\nname" }), /Invalid Pi Context preset/);
 });
 
 test("stall settings default missing and invalid groups without undoing opt-outs", async t => {
@@ -647,7 +652,7 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
         const screen = picker.render(100).join("\n");
         assert.match(screen, /Model Name: child/);
         assert.doesNotMatch(screen, /extra/);
-        assert.match(hint?.[0] ?? "", /Standard child model/);
+        assert.match(hint?.[0] ?? "", /set the child model/);
         if (refreshCount === 2) {
           picker.handleInput("\t");
           picker.handleInput("extra");
@@ -715,7 +720,7 @@ test("scope switches persist only the preference and keep saved edits separate f
     },
     (screen, key) => {
       assert.match(screen(), /→ Apply changes to +This session only/);
-      key("j", "j", "j", "j", "j");
+      key("j", "j", "j", "j");
       assert.match(screen(), /→ Max concurrent children/);
       key("\r");
     },
@@ -741,7 +746,7 @@ test("scope switches persist only the preference and keep saved edits separate f
     },
     (screen, key) => {
       assert.match(screen(), /Max concurrent children +3 +\(session: 2\)/);
-      key("j", "j", "j", "j", "j", "j", "\r");
+      key("j", "j", "j", "j", "j", "\r");
     },
     (_, key) => key("\x1b"),
   ], "12");
@@ -752,7 +757,7 @@ test("scope switches persist only the preference and keep saved edits separate f
   assert.equal(saved.launches, 12);
   assert.equal(saved.view, undefined);
 
-  await open([(_, key) => key("j", "j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
+  await open([(_, key) => key("j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
   assert.equal(changes.at(-1)?.concurrency, 4);
   assert.deepEqual(session.overrides, { view: custom });
 });
@@ -779,24 +784,21 @@ test("explicit session values survive later saved changes even when the original
   assert.partialDeepStrictEqual(await loadSettings(), { concurrency: 8, agentInterface: "tools" });
 });
 
-test("session-only resets can mask saved profiles and stall settings without writing them", async t => {
+test("session-only resets can mask saved stall settings without writing them", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
-  const source = JSON.stringify({ settingsScope: "session", light: { model: "fixture/light", thinking: "off" },
-    stalls: { enabled: false } });
+  const source = JSON.stringify({ settingsScope: "session", stalls: { enabled: false } });
   await writeFile(file, source);
-  const choices = ["Remove Light", "Stall detection", "Restore defaults"];
+  const choices = ["Stall detection", "Restore defaults"];
   const ctx = { ui: {
     select(_title: string, rows: string[]) {
       const choice = choices.shift();
       return choice && rows.find(row => row.startsWith(choice));
     },
-    confirm: async () => true,
   } } as unknown as ExtensionCommandContext;
   const session = new SessionSettings();
   await menu(noContext, ctx, () => {}, () => [], undefined, undefined, undefined, session);
   const live = await loadSettings(session);
-  assert.equal(live.light, undefined);
   assert.equal(live.stalls, undefined);
   assert.equal(await readFile(file, "utf8"), source);
 });
@@ -814,9 +816,8 @@ test("guided Children list previews branch history and shares saved views with F
     assert.match(screen(), /Children list +Default/);
     assert.match(screen(), /Tasks this request +1/);
     assert.doesNotMatch(screen(), /Pi Context/);
-    assert.match(screen(), /Light model +Off/);
     assert.match(screen(), /Agent interface +CLI/);
-    for (let i = 0; i < 10; i++) key("j");
+    for (let i = 0; i < 9; i++) key("j");
     assert.match(screen(), /→ Children list/);
     key("\r");
   };
@@ -855,7 +856,7 @@ test("Children list works without tasks and repair stays staged until explicitly
       (screen, key) => {
         assert.match(screen(), /Repair mode/);
         assert.doesNotMatch(screen(), /Tasks this request/);
-        for (let i = 0; i < 10; i++) key("j");
+        for (let i = 0; i < 9; i++) key("j");
         key("\r");
       },
       (screen, key) => {
@@ -901,6 +902,9 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
   assert.equal(await saveView(defaultView, defaultView, controller.signal), false);
   controller.abort();
   assert.equal(await saveView(next, defaultView, controller.signal), false);
+  assert.deepEqual((await loadSettings()).view, next);
+  await rm(file);
+  assert.ok(await saveView(defaultView, next, new AbortController().signal), "a launcher can enable Pi Child without saved settings");
   assert.deepEqual((await loadSettings()).view, next);
   await writeFile(file, "{");
   assert.equal(await saveView(defaultView, next, new AbortController().signal), false);
@@ -948,4 +952,72 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     [{ ...layout[0], format: "invalid" }, ...layout.slice(1)]]) {
     assert.equal(await save(invalid), undefined);
   }
+});
+
+test("launch choices override only the model and thinking level", () => {
+  assert.deepEqual(launchOverrides(""), {});
+  assert.deepEqual(launchOverrides('{"thinking":"max","light":{"model":"b/tiny"}}'), { thinking: "max" });
+  for (const source of ["{", "null", "[]", '{"model":1}']) assert.throws(() => launchOverrides(source), /Invalid PI_CHILD_LAUNCH/);
+});
+
+test("launch choices combine with saved settings once and never replace later session edits", t => {
+  const previous = process.env.PI_CHILD_LAUNCH;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CHILD_LAUNCH;
+    else process.env.PI_CHILD_LAUNCH = previous;
+  });
+  process.env.PI_CHILD_LAUNCH = '{"model":"b/tiny"}';
+  const saved: Settings = { ...defaults, model: "a/large", thinking: "high" };
+  const session = new SessionSettings();
+  session.launchPending = true;
+  assert.deepEqual(session.applyLaunch(saved), { ...saved, model: "b/tiny" });
+  session.overrides.model = "a/large";
+  assert.equal(session.applyLaunch(saved).model, "a/large");
+});
+
+test("a session-only Light profile replaces the saved Standard one", () => {
+  const session = new SessionSettings();
+  session.overrides = migrateLight({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
+  const { model, thinking, contextPreset, launches } = session.effective(
+    { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" });
+  assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);
+});
+
+test("invalid launch choices keep Pi Child off through reloads and menu edits", async t => {
+  const file = join(agent, "pi-child.json");
+  const previous = process.env.PI_CHILD_LAUNCH;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CHILD_LAUNCH;
+    else process.env.PI_CHILD_LAUNCH = previous;
+    await rm(file, { force: true });
+  });
+  await writeFile(file, JSON.stringify({ model: "a/large", thinking: "high" }));
+  process.env.PI_CHILD_LAUNCH = "{";
+  const warnings: string[] = [];
+  const choices = ["Max concurrent"];
+  const ctx = { hasUI: true, sessionManager: {}, ui: {
+    notify: (message: string) => warnings.push(message),
+    input: () => "7",
+    select(_title: string, items: string[]) {
+      const choice = choices.shift();
+      return choice && items.find(item => item.startsWith(choice));
+    },
+  } } as unknown as ExtensionCommandContext;
+  const load = () => {
+    const handlers: Record<string, Function> = {};
+    let open!: Function;
+    registerParent({
+      events: noContext,
+      getActiveTools() { assert.fail("invalid launch choices must not enable the CLI"); },
+      on(name: string, fn: Function) { handlers[name] = fn; },
+      registerCommand(_name: string, command: { handler: Function }) { open = command.handler; },
+    } as unknown as ExtensionAPI);
+    return { handlers, open };
+  };
+  const first = load();
+  await first.handlers.session_start({ reason: "startup" }, ctx);
+  await first.open("", ctx);
+  await first.handlers.session_shutdown({ reason: "reload" }, ctx);
+  await load().handlers.session_start({ reason: "reload" }, ctx);
+  assert.deepEqual(warnings, Array(3).fill("Pi Child not enabled: Invalid PI_CHILD_LAUNCH."));
 });

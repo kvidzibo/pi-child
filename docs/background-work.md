@@ -4,10 +4,9 @@ How the parent starts children, gets results and stops them, and what each child
 
 ## Commands
 
-With **Direct tools**, the parent calls `pi_child({ task, cwd?, tier? })`.
-Supply the context the child needs. Omit `tier` for the default or choose
-`"standard"` or, when configured, `"light"`. The tool returns the task ID
-and tier immediately. `pi_child_wait({})` waits for results or a notice;
+With **Direct tools**, the parent calls `pi_child({ task, cwd? })`.
+Supply the context the child needs. The tool returns the task ID
+immediately. `pi_child_wait({})` waits for results or a notice;
 repeat after a notice. `pi_child_wait({ cancel: 4 })` stops child #4 without
 waiting for siblings or rolling back edits.
 
@@ -20,14 +19,14 @@ For example, with the install path in place of `<pi-child>`:
 
 ```sh
 node '<pi-child>/src/pi-child.cjs' run 'Run the unit tests and summarize failures'
-node '<pi-child>/src/pi-child.cjs' run --standard --cwd ../fix 'Debug the flaky test'
+node '<pi-child>/src/pi-child.cjs' run --cwd ../fix 'Find out why the login test is flaky'
 node '<pi-child>/src/pi-child.cjs' wait
 node '<pi-child>/src/pi-child.cjs' cancel 4
 ```
 
-- `run [--standard] [--cwd DIR] TASK` accepts one quoted task. Use `--` before a
-  task starting with a dash. The default is Light if configured, otherwise
-  Standard. The CLI returns a task ID and tier immediately, even if queued.
+- `run [--cwd DIR] TASK` accepts one quoted task. Use `--` before a
+  task starting with a dash. The CLI
+  returns a task ID immediately, even if queued.
   Supply context: the child doesn't see the parent conversation.
 - `wait` blocks until the outstanding children finish or an activity notice is
   ready. Pi puts the reports in the wait tool result. Wait again after a
@@ -94,12 +93,11 @@ the normal `/resume` list, even if the parent uses `--no-session`. The default p
 under the active Pi agent directory. Transcripts can contain prompts, file contents
 and command output. Successful results keep the session ID and absolute path in
 the automatic message’s `details` or the wait result’s `details.piChild` array,
-not in the parent’s prompt. Light workers are asked to give concise findings with
-`file:line` references or exact errors and aim for at most 1,600 characters.
-Parents are told to request Light reports under 3,000 characters. If an answer
-exceeds 5,000 characters for Light or 50,000 for Standard, the worker is asked once
-to rewrite it under 3,000 or 37,500 without tools. Pi Child skips this after a
-wrap-up request or with too little time left (2 minutes for Light, 6¼ for Standard).
+not in the parent’s prompt. Workers are asked to support findings
+with `file:line` references or exact errors and follow the requested length. If
+an answer exceeds 50,000 characters, the worker is asked once to rewrite it under
+37,500 without tools. Pi Child skips this after a wrap-up request or with under
+6¼ minutes left.
 If the rewrite fails, the original is used. An answer still over the limit is
 truncated with the path to the full transcript. The rewrite adds to the child’s
 time and cost.

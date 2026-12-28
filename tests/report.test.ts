@@ -8,7 +8,7 @@ test("the completion card keeps savings in the header and the Markdown report in
   initTheme("dark", false);
   const card = (estimatedContextSaved?: number) => new CustomMessageComponent({
     role: "custom", customType: "pi-child", display: true, timestamp: 0,
-    content: "Light Child #3 completed:\n**Checks passed**", details: { estimatedContextSaved },
+    content: "Child #3 completed:\n**Checks passed**", details: { estimatedContextSaved },
   }, renderReport as MessageRenderer);
   for (const missing of [undefined, NaN]) {
     assert.doesNotMatch(card(missing).render(80).map(stripTerminalSequences).join(" "), /saved|extra/);
