@@ -148,7 +148,7 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       if (/^PI_(CHILD_ENABLED|CONTEXT_PRESET|.*_(ROLE|FINGERPRINT))$/i.test(key)) delete env[key];
     }
     // Claude Code defaults to a 1-hour cache, which costs more to write. Children never pause long enough to need it.
-    env.CLAUDE_CODE_PROMPT_CACHE_TTL ??= "5m";
+    if (process.env.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_PROMPT_CACHE_TTL = "5m"; // Any casing on Windows.
     const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
     const captureLimit = outputLimit + captureMargin;
     const bundled = existsSync(cli);
