@@ -45,7 +45,7 @@ test("missing, invalid and overflowing timeouts retain the ten-minute default", 
   }
 });
 
-test("a former Light profile becomes the child profile, and a malformed one is never replaced by Standard", async t => {
+test("a former Light profile becomes the child profile, and a malformed one needs repair", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
   const load = async (light: unknown) => {
@@ -56,7 +56,7 @@ test("a former Light profile becomes the child profile, and a malformed one is n
   const light = { model: "fixture/cheap", thinking: "low" };
   assert.deepEqual(await load(light), { ...light, contextPreset: undefined });
   assert.deepEqual(await load({ ...light, contextPreset: "Lean" }), { ...light, contextPreset: "Lean" });
-  for (const invalid of [null, false, {}]) assert.equal((await load(invalid)).model, undefined);
+  for (const invalid of [null, false, {}]) await assert.rejects(load(invalid), /Invalid Light child settings/);
   await assert.rejects(load({ ...light, contextPreset: "bad\nname" }), /Invalid Pi Context preset/);
 });
 

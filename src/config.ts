@@ -69,8 +69,15 @@ function parseSettings(source: string | undefined) {
   } catch {
     // Malformed JSON and non-object documents both require explicit repair.
   }
-  if (raw) raw = migrateLight(raw);
   let repair = raw ? undefined : "Invalid pi-child.json.";
+  if (raw?.light !== undefined) {
+    const light = Object(raw.light);
+    if (validName(light.model) && validName(light.thinking)) raw = migrateLight(raw);
+    else {
+      raw = { ...raw, light: undefined };
+      repair = "Invalid Light child settings.";
+    }
+  }
   // Don't silently run unfiltered workers when upgrading from a custom launcher.
   if (raw?.launchArgsCommand !== undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";

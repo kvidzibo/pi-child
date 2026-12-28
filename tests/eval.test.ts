@@ -14,7 +14,7 @@ const stats = (tasks: object[]) => ({ type: "custom", customType: "pi-child-stat
 
 test("eval counts searches, not filters or delegated text", () => {
   assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run 'Look; rg foo'; rg -n bar src | head"), ["rg -n bar src "]);
-  assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run --cwd '/a b' -- '- Check; rg foo src'"), []);
+  assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run --cwd '/a b' --standard -- '- Check; rg foo src'"), []);
   assert.deepEqual(searches(`node '/tmp/x/pi-child.cjs' run 'Check the caller'"'"'s code; rg foo src'`), []);
   assert.deepEqual(searches("rg 'foo|spawnTask' src | head"), ["rg 'foo|spawnTask' src "]);
   assert.deepEqual(searches("npm test | grep fail"), []);
