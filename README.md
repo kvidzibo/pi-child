@@ -21,8 +21,8 @@ settings, use `pi -e git:github.com/kvidzibo/pi-child` instead.
 
 ## Usage
 
-Choosing a child model? [Compare pass rates, costs and estimated times by thinking level](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md)
-on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
+Choosing a child model? [Compare benchmark scores, costs and estimated times by thinking level](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md)
+on Terminal-Bench 4.1 and the Artificial Analysis Intelligence Index. These are benchmark results, not measured Pi runs.
 
 1. Open `/pi-child`. In the terminal, use ↑/↓ to see what each setting does and
    Enter to open it. Choose **Model (Standard)** and a supported **Thinking** level.
@@ -62,4 +62,4 @@ delegate trusted work. Cancellation does not roll back file changes.
 | [Children list](docs/children-list.md) | Prompts, reports, fields, wrap up, kill |
 | [Pi Context](docs/pi-context.md) | Child presets, breaking changes, upgrades |
 | [Development and publishing](docs/development.md) | Tests and releases |
-| [Model comparison](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md) | Benchmark pass rates, costs and times |
+| [Model comparison](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md) | Benchmark scores, costs and times |
