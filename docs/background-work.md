@@ -93,9 +93,9 @@ the normal `/resume` list, even if the parent uses `--no-session`. The default p
 under the active Pi agent directory. Transcripts can contain prompts, file contents
 and command output. Successful results keep the session ID and absolute path in
 the automatic message’s `details` or the wait result’s `details.piChild` array,
-not in the parent’s prompt. Workers are asked to support findings
-with `file:line` references or exact errors and follow the requested length. If
-an answer exceeds 50,000 characters, the worker is asked once to rewrite it under
+not in the parent’s prompt. Workers are asked to give a
+`path:line` reference for every finding, or the exact error, and follow the
+requested length. If an answer exceeds 50,000 characters, the worker is asked once to rewrite it under
 37,500 without tools. Pi Child skips this after a wrap-up request or with under
 6¼ minutes left.
 If the rewrite fails, the original is used. An answer still over the limit is
