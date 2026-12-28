@@ -114,12 +114,12 @@ and tier immediately. `pi_child_wait({})` waits for results or a notice;
 repeat after a notice. `pi_child_wait({ cancel: 4 })` stops child #4 without
 waiting for siblings or rolling back edits.
 
-With **CLI**, Pi Child gives the parent a session-specific command in its instructions.
-It uses a private local socket (a named pipe on Windows), not a global install
-or a change to `PATH`. The shell needs Node.js and access to Pi's local temp
+With **CLI**, Pi Child gives the parent a command in its instructions. The
+command is the same in every session; the shell’s environment leads it to the
+session’s private local socket (a named pipe on Windows). `PATH` is not changed. The shell needs Node.js and access to Pi's local temp
 directory. In Codemode, call the shell tool with the same command.
 
-For example, with the **current session’s path** in place of the sample path:
+For example, with the install path in place of `<pi-child>`:
 
 ```sh
 node '<pi-child>/src/pi-child.cjs' run 'Run the unit tests and summarize failures'

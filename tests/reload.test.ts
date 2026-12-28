@@ -105,6 +105,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
       entry.type === "custom" && entry.customType === "pi-child-stats" ? [entry.data] : []);
   }
 
+  const quoted = `node '${cliFile.replaceAll("'", "'\\''")}' run`;
   const shellEnv = (session: AgentSession) =>
     ({ env: { ...process.env, PI_SESSION_ID: session.sessionManager.getSessionId(), PI_SUBAGENT_DEPTH: "0" } });
 
@@ -122,7 +123,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
     const unsubscribe = session.subscribe(event => {
       if (event.type === "agent_start" && !start) {
         systemPrompt = session.systemPrompt;
-        cli = /node '([^'\n]+pi-child\.cjs)' run/.exec(systemPrompt)?.[1];
+        cli = systemPrompt.includes(quoted) ? cliFile : undefined;
         const manager = requests.mock.calls.at(-1)?.this as ChildManager | undefined;
         assert.ok(manager, "expected a child manager for the user prompt");
         start = { manager, totals: [manager.completed, manager.failed], lastId: manager.lastFinished?.taskId,
@@ -163,8 +164,9 @@ test("child session stats persist at settlement and survive reload, but not a fr
     id: "pi-child", name: "pi-child", path: startup[0].path,
     messages: { "pi-child": "Child report" }, sections: { child_cli: "CLI instructions" },
   }]);
-  assert.ok(startup[0].content.startsWith(`Delegate only via node '${cliFile}' run`));
-  assert.deepEqual(preview("powershell"), startup);
+  assert.ok(startup[0].content.startsWith(`Delegate only via ${quoted}`));
+  assert.deepEqual(preview("powershell"), [{ ...startup[0],
+    content: startup[0].content.replace(quoted, () => `node '${cliFile.replaceAll("'", "''")}' run`) }]);
   const first = await prompt(session, ["completed", "failed", "completed"]);
   assert.equal(startup[0].path, fileURLToPath(new URL("../index.ts", import.meta.url)));
   assert.deepEqual(preview("bash"), startup);
