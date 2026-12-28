@@ -70,7 +70,7 @@ act. Use **←/→** in the confirmation or **Esc** to cancel.
 - **Tokens** appear after completion when available. This cumulative count
   includes input, output, cache reads and cache writes across the child’s
   session, as in Pi’s `/session`.
-- **Saved tokens** shows the individual estimate beside the child’s context.
+- **Saved tokens** (e.g. `-32.4k`) shows the individual estimate beside the child’s context.
   The completion card also shows it in the header when available at delivery,
   without adding text to the model’s report. Older runs without estimates
   leave the field blank.

@@ -39,13 +39,13 @@ test("savings use signed totals across requests, the parent window and only fini
   });
   manager.accountParent(first, 100);
   await Promise.resolve();
-  assert.doesNotMatch(status()!, /saved/);
+  assert.doesNotMatch(status()!, /[-+]\d/);
   finish.resolve();
   await manager.collect(true);
   manager.accountParent(first, 200);
   const snapshot = await manager.snapshot();
   assert.equal(snapshot.tasks[0].estimatedContextSaved, 45700);
-  assert.match(status()!, /≈45\.7k saved/);
+  assert.match(status()!, /-45\.7k/);
   manager.newRequest();
   const second = manager.submit("lookup", undefined, async (_, record) => record(Promise.resolve({ workTokens: 0 })));
   await manager.collect(true);
@@ -61,11 +61,11 @@ test("savings use signed totals across requests, the parent window and only fini
   assert.equal(status(), "≈45.6k parent tokens saved (35.6%)");
   manager.restore(next);
   bar.setBar([{ id: "saved", format: "short" }]);
-  assert.equal(status(), "≈100 extra ⚠");
+  assert.equal(status(), "+100 ⚠");
   for (const estimatedContextSaved of [0, -2000, null, "45", 1.5]) {
     manager.restore({ ...snapshot, tasks: [{ ...snapshot.tasks[0], estimatedContextSaved }] });
     bar.paint();
-    assert.equal(status(), estimatedContextSaved === 0 ? "≈0 saved" : estimatedContextSaved === -2000 ? "≈2k extra" : undefined);
+    assert.equal(status(), estimatedContextSaved === 0 ? "0" : estimatedContextSaved === -2000 ? "+2k" : undefined);
   }
 });
 
@@ -77,12 +77,12 @@ test("cancellation before execution counts only the parent overhead, including q
     manager.accountParent(id, i * 10);
   }
   await manager.cancel("disabled");
-  assert.equal(status(), "≈60 extra");
+  assert.equal(status(), "+60");
   const snapshot = await manager.snapshot();
   assert.equal(snapshot.tasks[2].elapsed, null);
   manager.restore(snapshot);
   bar.paint();
-  assert.equal(status(), "≈60 extra");
+  assert.equal(status(), "+60");
 });
 
 test("live costs replace estimates and accumulate across requests, failures and branch restores", async t => {
@@ -167,7 +167,7 @@ test("cancellation before run starts leaves the known branch total complete afte
   assert.equal(saved.tasks[1].cost, 0);
   manager.restore(saved);
   bar.paint();
-  assert.match(status()!, /🤖 2\s+≈\$1\.284\s+≈40 extra ⚠\s+#2/);
+  assert.match(status()!, /🤖 2\s+≈\$1\.284\s+\+40 ⚠\s+#2/);
 });
 
 test("a rejected preset stays failed without making the footer partial; unknown timeouts still do", async t => {

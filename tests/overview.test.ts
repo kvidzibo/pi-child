@@ -999,13 +999,13 @@ test("saved tokens can be hidden in F3 without hiding the branch total or child 
   ] });
   bar.setBar([{ id: "saved", format: "short" }]);
   const full = stripTerminalSequences(bottom.render(width)[2]);
-  assert.match(full, /≈32\.4k saved ⚠/);
+  assert.match(full, /-32\.4k ⚠/);
   const small = visibleWidth(full) - 1;
   overview(small);
   assert.doesNotMatch(stripTerminalSequences(bottom.render(small)[2]), /32\.4|saved|⚠/);
   overview(width);
   click("32.4k");
-  assert.match(overview()[3], /ctx 46k\/256k \(18%\)  ·  ≈32\.4k saved/);
+  assert.match(overview()[3], /ctx 46k\/256k \(18%\)  ·  -32\.4k/);
   input(f3);
   input(up);
   assert.match(overview().join("\n"), /→ Saved tokens/);
@@ -1014,8 +1014,8 @@ test("saved tokens can be hidden in F3 without hiding the branch total or child 
   await Promise.resolve();
   assert.deepEqual(writes, [{ ...defaultView, saved: false }]);
   assert.match(overview()[3], /ctx 46k/);
-  assert.doesNotMatch(overview()[3], /saved/);
-  assert.match(stripTerminalSequences(statuses.get("pi-workers")!), /≈32\.4k saved/);
+  assert.doesNotMatch(overview()[3], /32\.4k/);
+  assert.match(stripTerminalSequences(statuses.get("pi-workers")!), /-32\.4k/);
 });
 
 test("live context resets after compaction and survives completion and restore beside cumulative tokens", async t => {

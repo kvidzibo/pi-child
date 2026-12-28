@@ -7,7 +7,7 @@ Read and customise Pi Child’s footer status.
 With the default bottom bar, the **Indicator** (`🤖`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
 While children run, the first slot doubles as the indicator. For example,
-`🤖🤖🤖 🤖 8  ≈$1.284  ≈45.6k saved  #5 1:23  ◕ 1  ✔ 3  ✘ 1` means eight
+`🤖🤖🤖 🤖 8  ≈$1.284  -45.6k  #5 1:23  ◕ 1  ✔ 3  ✘ 1` means eight
 children on the current session branch. Three are running at a limit
 of three, one is queued, three completed and one failed or was cancelled.
 Zero counts are hidden.
@@ -76,7 +76,7 @@ time doesn’t count. A ⚠ marks a subtotal when older history is missing child
 records. **Elapsed time** still shows just one child. All other rows start **Short**.
 
 **Saved tokens** estimates how much parent context delegation avoided across
-finished children on this branch. **Short** (the default) shows `≈45.6k saved`.
+finished children on this branch. **Short** (the default) shows `-45.6k`.
 **Long** shows `≈45.6k parent tokens saved (17.8%)` for a 256k parent window.
 This compares the cumulative estimate with the current window size, not free
 space, so it can exceed 100%. A ⚠ marks missing estimates. Existing custom
@@ -87,7 +87,8 @@ assistant text once each. It subtracts the direct tool call or a representative 
 acknowledgement, notices and the report sent to the parent. It excludes the
 child’s prompt, private reasoning, repeated inputs and final answer. Shell
 quoting, batching and separate wait commands aren’t tracked exactly. If the
-overhead outweighs the work, `≈400 extra` counts **against** the total. This
+overhead outweighs the work, `+400` (**Long**: `≈400 parent tokens extra`)
+counts **against** the total. This
 is an estimate of doing the same work inline, not a reduction in billed tokens.
 Even a rejected launch or a cancellation in the queue uses parent context.
 
