@@ -51,11 +51,12 @@ function compactTokens(tokens: number) {
 }
 
 export function formatSavings(theme: ExtensionUIContext["theme"], tokens: number, long = false, window?: number) {
+  const color = tokens < 0 ? "warning" : "success";
   const count = Math.abs(tokens);
-  const percent = long && window && window > 0 ? ` (${(100 * count / window).toFixed(1)}%)` : "";
-  const action = tokens < 0 ? "extra" : "saved";
-  return theme.fg(tokens < 0 ? "warning" : "success",
-    `≈${compactTokens(count)}${long ? " parent tokens" : ""} ${action}${percent}`);
+  // The short sign shows the change in parent context, so savings are negative.
+  if (!long) return theme.fg(color, (tokens > 0 ? "-" : tokens < 0 ? "+" : "") + compactTokens(count));
+  const percent = window && window > 0 ? ` (${(100 * count / window).toFixed(1)}%)` : "";
+  return theme.fg(color, `≈${compactTokens(count)} parent tokens ${tokens < 0 ? "extra" : "saved"}${percent}`);
 }
 
 // Keep buttons as separate pieces until placement so hit boxes follow the

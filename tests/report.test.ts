@@ -20,7 +20,7 @@ test("the completion card keeps savings in the header and the Markdown report in
   for (const width of [34, 21]) {
     const narrow = component.render(width);
     assert.ok(narrow.every(line => visibleWidth(line) <= width));
-    assert.match(narrow.map(stripTerminalSequences).join(" "), /≈32\.4k saved/);
+    assert.match(narrow.map(stripTerminalSequences).join(" "), /-32\.4k/);
   }
   assert.match(card(-50).render(80).map(stripTerminalSequences).join(" "), /≈50 parent tokens extra/);
 });

@@ -59,7 +59,7 @@ export const childIcon = "🤖";
 
 const samples = {
   warnings: "⚠ Tool: bash 1:05", indicator: "🤖", total: "🤖 7", cost: "≈$1.284", totalTime: "4:23", taskId: "#4",
-  saved: "≈45.6k saved", elapsed: "1:11", activity: "Tool: bash", running: "🤖🤖🤖", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1",
+  saved: "-45.6k", elapsed: "1:11", activity: "Tool: bash", running: "🤖🤖🤖", queued: "◕ 1", completed: "✔ 2", failed: "✘ 1",
 };
 const details: Partial<Record<BarId, string>> = { warnings: " (8m timeout)", activity: " 0:08", running: " 3/3" };
 

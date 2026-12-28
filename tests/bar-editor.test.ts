@@ -95,7 +95,7 @@ test("Total time starts off after Cost and previews both formats before moving",
 test("Saved tokens previews the default short label, window percentage and off state", async () => {
   const editor = open();
   editor.press(...Array(5).fill(keys.down));
-  assert(editor.plain(90).some(line => /→ Saved tokens.*≈45\.6k saved/.test(line)));
+  assert(editor.plain(90).some(line => /→ Saved tokens.*-45\.6k/.test(line)));
   editor.press(keys.right);
   assert(editor.plain(90).some(line => /→ Saved tokens.*≈45\.6k parent tokens saved \(17\.8%\)/.test(line)));
   editor.press(keys.left, keys.left, "\r");
