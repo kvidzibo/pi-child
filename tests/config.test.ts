@@ -10,7 +10,7 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
-import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { configured, defaults, launchOverrides, loadSettings, menu, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -948,4 +948,13 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     [{ ...layout[0], format: "invalid" }, ...layout.slice(1)]]) {
     assert.equal(await save(invalid), undefined);
   }
+});
+
+test("launch choices override saved models without dropping the Light preset", () => {
+  const saved: Settings = { ...defaults, model: "a/large", thinking: "high", light: { model: "a/small", thinking: "low", contextPreset: "Lean" } };
+  assert.deepEqual(launchOverrides(saved, undefined), {});
+  assert.deepEqual(launchOverrides(saved, '{"thinking":"max","light":{"model":"b/tiny"}}'),
+    { thinking: "max", light: { model: "b/tiny", thinking: "low", contextPreset: "Lean" } });
+  assert.throws(() => launchOverrides(defaults, '{"light":{"model":"b/tiny"}}'), /both a model and a thinking level/);
+  for (const source of ["{", "null", '{"model":1}', '{"light":null}']) assert.throws(() => launchOverrides(saved, source), /Invalid PI_CHILD_LAUNCH/);
 });

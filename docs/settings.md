@@ -50,6 +50,18 @@ scopes doesn't copy or discard overrides. For example, you can lower
 limit of 3. Editing the saved limit replaces its override without affecting
 other temporary settings.
 
+A launcher can choose child models for one Pi process with `PI_CHILD_LAUNCH`:
+
+```sh
+PI_CHILD_LAUNCH='{"model":"provider/large","thinking":"high","light":{"model":"provider/small","thinking":"low"}}' pi
+```
+
+Every key is optional; omitted ones use the saved settings. If Light is not set
+up, give both its model and thinking level. The choices act as session overrides
+and also apply after `/new`, `/resume` and forks in that process. An invalid value
+shows a warning and Pi Child does not start. A worker whose model or thinking
+level is unavailable fails when launched.
+
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.

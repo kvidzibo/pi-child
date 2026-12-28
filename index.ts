@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliFile, openCli, usage, type Command } from "./src/cli.ts";
-import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "./src/config.ts";
+import { configured, defaults, launchOverrides, loadSettings, menu, saveView, SessionSettings, type Settings } from "./src/config.ts";
 import { registerSources } from "./src/context.ts";
 import { Manager, tierLabel, type Outcome, type Tier } from "./src/manager.ts";
 import { lightRequestLimit, runChild } from "./src/runner.ts";
@@ -360,7 +360,12 @@ export default function piChild(pi: ExtensionAPI) {
         if (host[handoff]) scope.overrides = host[handoff];
         delete host[handoff];
       }
-      const loaded = manager ? settings : await loadSettings(scope);
+      let loaded = manager ? settings : await loadSettings(scope);
+      // A reload hands over the live overrides, including edits made since launch.
+      if (!manager && reason !== "reload") {
+        scope.overrides = launchOverrides(loaded);
+        loaded = scope.effective(loaded);
+      }
       // Concurrent binds can both reach the await. Only the first installs
       // observers, but every bind can replace the UI.
       if (!manager) {

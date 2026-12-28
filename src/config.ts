@@ -111,6 +111,37 @@ export async function loadSettings(session = new SessionSettings()): Promise<Set
   return session.effective(settings);
 }
 
+// A launcher can choose child models for one Pi process. The choices act as
+// session overrides, so /pi-child shows them and saved settings stay unchanged.
+export function launchOverrides(saved: Settings, source = process.env.PI_CHILD_LAUNCH): Partial<Settings> {
+  if (!source) return {};
+  let launch: { model?: unknown; thinking?: unknown; light?: { model?: unknown; thinking?: unknown } } | null = null;
+  try {
+    launch = JSON.parse(source);
+  } catch {
+    // Reported below with other invalid values.
+  }
+  const pick = (from: { model?: unknown; thinking?: unknown }) => {
+    const picked: Partial<Pick<Profile, "model" | "thinking">> = {};
+    for (const key of ["model", "thinking"] as const) {
+      const value = from[key];
+      if (value === undefined) continue;
+      if (!validName(value)) throw new Error("Invalid PI_CHILD_LAUNCH.");
+      picked[key] = value;
+    }
+    return picked;
+  };
+  if (!launch || typeof launch !== "object" || launch.light === null) throw new Error("Invalid PI_CHILD_LAUNCH.");
+  const overrides: Partial<Settings> = pick(launch);
+  const picked = pick(launch.light ?? {});
+  if (Object.keys(picked).length) {
+    const { model, thinking, ...rest } = { ...saved.light, ...picked };
+    if (!model || !thinking) throw new Error("Choose both a model and a thinking level for Light, or set up Light in /pi-child.");
+    overrides.light = { model, thinking, ...rest };
+  }
+  return overrides;
+}
+
 // The overview can stay open across many requests. Compare against the view
 // the user actually edited, but merge unrelated changes from other sessions.
 export async function saveView(base: View, view: View, signal: AbortSignal, session?: SessionSettings): Promise<boolean> {
