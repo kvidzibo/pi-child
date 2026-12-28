@@ -6,13 +6,9 @@ import { monotonicMs, StallMonitor, type Activity } from "./stalls.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
 type State = "queued" | "running" | "completed" | "failed";
-export type Tier = "light" | "standard";
-export const tierLabel = { light: "Light", standard: "Standard" };
 
-type ChildId = { taskId: number; tier?: Tier };
-export type Outcome<T> = ChildId & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
+export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
 export interface ChildControls {
-  tier?: Tier;
   deadline: number;
   commandTimeout: number;
   wrapUp: AbortSignal;
@@ -42,7 +38,8 @@ function readProfile(data: unknown): Profile | undefined {
   return { model, thinking };
 }
 
-interface Task<T> extends ChildUsage, ChildId {
+interface Task<T> extends ChildUsage {
+  taskId: number;
   profile?: Profile;
   parentTokens?: number;
   estimatedContextSaved?: number;
@@ -115,9 +112,9 @@ export class Manager<T = unknown> {
     await Promise.all(tasks.map(task => task.accounting));
     return {
       completed, failed, launches, lastId: lastFinished?.taskId,
-      tasks: tasks.map(({ taskId, tier, profile, name, state, output, startedAt, finishedAt, tokens, estimatedContextSaved,
+      tasks: tasks.map(({ taskId, profile, name, state, output, startedAt, finishedAt, tokens, estimatedContextSaved,
         cost, partial, context, toolCalls, wrapRequested, killed }) => ({
-        taskId, ...(tier && { tier }), name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
+        taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
         ...(profile && { profile }), ...(output && { output }),
         ...(toolCalls !== undefined && { toolCalls }), ...(wrapRequested && { wrapRequested }), ...(killed && { killed }),
         ...(cost !== undefined && { cost }), ...(partial && { partial }),
@@ -135,14 +132,13 @@ export class Manager<T = unknown> {
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
-      for (const { taskId, tier, profile, name, state, output, elapsed, tokens, estimatedContextSaved,
+      for (const { taskId, profile, name, state, output, elapsed, tokens, estimatedContextSaved,
         cost, partial, context, toolCalls, wrapRequested, killed } of snapshot?.tasks ?? []) {
         if (taskId >= this.nextId) continue;
         tasks.set(taskId, {
           taskId, name, state, ...(elapsed === null ? {} : { startedAt: 0, finishedAt: elapsed }),
           profile: readProfile(profile),
           output: typeof output === "string" ? output : undefined,
-          tier: tier === "light" || tier === "standard" ? tier : undefined,
           cost: validCost(cost) ? cost : undefined, partial: partial === true,
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
           estimatedContextSaved: Number.isSafeInteger(estimatedContextSaved) ? estimatedContextSaved : undefined,
@@ -260,7 +256,7 @@ export class Manager<T = unknown> {
       });
       for (const task of selected) {
         const notice = task.monitor?.take();
-        if (notice) results.push({ taskId: task.taskId, tier: task.tier, notice });
+        if (notice) results.push({ taskId: task.taskId, notice });
       }
       if (!joining || results.length) return results;
     }
@@ -279,7 +275,7 @@ export class Manager<T = unknown> {
     }
   }
 
-  submit(name: string, caller: AbortSignal | undefined, run: Run<T>, tier?: Tier, profile?: Profile) {
+  submit(name: string, caller: AbortSignal | undefined, run: Run<T>, profile?: Profile) {
     const controller = new AbortController();
     const signal = AbortSignal.any([this.lifetime.signal, controller.signal, ...(caller ? [caller] : [])]);
     signal.throwIfAborted();
@@ -289,7 +285,7 @@ export class Manager<T = unknown> {
     }
     this.launches++;
     const taskId = this.nextId++;
-    const task: Task<T> = { taskId, tier, profile: readProfile(profile), name, state: "queued", controller };
+    const task: Task<T> = { taskId, profile: readProfile(profile), name, state: "queued", controller };
     this.tasks.push(task);
     this.allTasks.push(task);
     task.result = this.execute(task, signal, run);
@@ -321,8 +317,7 @@ export class Manager<T = unknown> {
   private async execute(task: Task<T>, signal: AbortSignal, run: Run<T>): Promise<Outcome<T>> {
     // Keep the submitted timeout, but start its clock only after leaving the queue.
     const { timeoutMinutes, stalls = defaultStalls } = this.limits;
-    const { taskId, tier } = task;
-    const id = tier ? { taskId, tier } : { taskId };
+    const { taskId } = task;
     let cleanup: Disposable | undefined;
     try {
       const wrapUp = new AbortController();
@@ -371,7 +366,7 @@ export class Manager<T = unknown> {
         }
         this.update();
       }, task.monitor, {
-        tier, deadline, commandTimeout: stalls.commandTimeout,
+        deadline, commandTimeout: stalls.commandTimeout,
         wrapUp: wrapUp.signal,
         toolStarted: () => {
           task.toolCalls!++;
@@ -384,14 +379,14 @@ export class Manager<T = unknown> {
         task.output = value.text;
       }
       task.state = "completed";
-      return { ...id, value };
+      return { taskId, value };
     } catch (error) {
       let message = error instanceof Error ? error.message : String(error);
       if (error instanceof DOMException && error.name === "TimeoutError" && task.activity) {
         message += ` (last activity: ${task.activity.label}; ${task.monitor?.completed} tools completed)`;
       }
       task.output = message;
-      return { ...id, error: message, cancelled: signal.aborted && !task.killed };
+      return { taskId, error: message, cancelled: signal.aborted && !task.killed };
     } finally {
       cleanup?.[Symbol.dispose]();
       task.monitor?.stop();

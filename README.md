@@ -1,7 +1,7 @@
 # pi-child
 
 Delegate a task to a fresh [Pi](https://pi.dev) agent in the background.
-The parent can keep working while children read files, make changes or run
+The parent can keep working while children search, audit or run
 tests. Results come back automatically within the same request. Children
 don't receive the parent conversation.
 
@@ -38,7 +38,7 @@ on Terminal-Bench 4.1. These are benchmark results, not measured Pi runs.
 > Use a child to find the test command in this repository, run the tests and
 > summarize any failures. Do not edit files.
 
-**Light** children search, run checks and summarize. **Standard** children keep the usual tools for larger parallel work. Without a Light model, Standard is the default.
+Children get `read` and `bash`. They search, audit, run checks and report; the parent makes source edits.
 
 If the parent answers early, Pi waits for outstanding children and gives it another turn with their results. Aborting the parent cancels them. In fullscreen, click the status in the footer to see every child, read reports, or ask one to wrap up.
 
@@ -54,12 +54,12 @@ delegate trusted work. Cancellation does not roll back file changes.
 
 | Topic | Covers |
 | --- | --- |
-| [Tiers and settings](docs/settings.md) | Light and Standard, saved or session-only settings, CLI or direct tools |
+| [Settings](docs/settings.md) | What children do, saved or session-only settings, CLI or direct tools |
 | [Background work](docs/background-work.md) | `run`, `wait` and `cancel`, what children receive, reports, transcripts |
 | [Launch budget and timeouts](docs/limits.md) | Launches per request, queueing, child and command timeouts |
 | [Stall detection](docs/stall-detection.md) | Warnings, parent notices, automatic retry |
 | [Bottom bar](docs/bottom-bar.md) | Status fields, cost, saved tokens, layout |
 | [Children list](docs/children-list.md) | Prompts, reports, fields, wrap up, kill |
-| [Pi Context](docs/pi-context.md) | Presets for each tier, breaking changes, upgrades |
+| [Pi Context](docs/pi-context.md) | Child presets, breaking changes, upgrades |
 | [Development and publishing](docs/development.md) | Tests and releases |
 | [Model comparison](https://github.com/kvidzibo/pi-child/blob/main/MODEL-COMPARISON.md) | Benchmark pass rates, costs and times |

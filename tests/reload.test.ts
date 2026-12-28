@@ -296,7 +296,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
       assert.deepEqual(errors, []);
     }
     const names = ["pi_child", "pi_child_wait"];
-    async function check(mode: "cli" | "tools", light = false) {
+    async function check(mode: "cli" | "tools") {
       const direct = mode === "tools";
       const expected = direct ? names : [];
       const filter = (names: string[]) => names.filter(name => name.startsWith("pi_child")).sort();
@@ -313,9 +313,9 @@ test("child session stats persist at settlement and survive reload, but not a fr
       if (direct) {
         assert.doesNotMatch(prompt, /pi-child\.cjs|child_cli/);
         assert.match(prompt, /pi_child_wait/);
-        assert.equal(prompt.includes("launch one Light child"), light);
+        assert.match(prompt, /launch one child to locate/);
         const run = tools.find(t => t.name === "pi_child")!;
-        assert.partialDeepStrictEqual(run.parameters, { properties: { tier: { enum: light ? ["light", "standard"] : ["standard"] } } });
+        assert.deepEqual(Object.keys((run.parameters as { properties: object }).properties), ["task", "cwd"]);
         assert.match(run.description, /5 attempts\/request/);
       } else {
         assert.doesNotMatch(prompt, /pi_child/);
@@ -330,9 +330,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
     await sdk.reload();
     assert.equal(address(sdk), undefined);
     await check("tools");
-    await edit("Light model", "fixture/model", "off");
-    await check("tools", true);
-    await edit("Agent interface", "CLI", "Remove Light");
+    await edit("Agent interface", "CLI");
     assert.equal((await loadSettings()).agentInterface, "cli");
     assert.match(notices.at(-1)!, /\/reload.*new session/);
     await check("tools");

@@ -28,7 +28,7 @@ function parentGuidance(request: { messages: any[] }) {
 
 function childCommand(messages: any[], ...commands: string[]) {
   const guide = parentGuidance({ messages });
-  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run (?:\[--standard\] )?\[--cwd DIR\] TASK \| wait \| cancel ID)/)?.[0];
+  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run \[--cwd DIR\] TASK \| wait \| cancel ID)/)?.[0];
   assert.ok(prefix, "missing session CLI in latest system guidance");
   return commands.map(command => `${prefix} ${command}`).join("; ");
 }
@@ -49,11 +49,11 @@ function assertLimits(request: { messages: any[]; tools: any[] }, concurrency: n
   assert.doesNotMatch(guide, /Avoid overlapping edits|Verify child results as data/);
 }
 
-function assertStandardGuidance(request: { messages: any[] }) {
+function assertGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
   assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] TASK | wait | cancel ID")));
-  assert.match(guide, /Standard only\. Delegate only when parallelism clearly saves time\./);
-  assert.doesNotMatch(guide, /Light default|launch one Light child|Use Standard only|--standard/);
+  assert.match(guide, /Children have read\/bash and only report; make source edits yourself\./);
+  assert.match(guide, /do not search first yourself: launch one child to locate the relevant code, tests and docs\./);
 }
 
 function executionSeconds(request: { messages: any[] }) {
@@ -262,7 +262,7 @@ test("automatic parent activation across sessions, background delegation, worker
         return; // Only cancellation can close this request.
       }
       if (last.role === "user" && text.includes("implement")) {
-        call("write", { path: "result", content: "implemented" });
+        call("bash", { command: "printf implemented > result" });
         call("bash", { command: "pi --version" });
       } else if (request.messages.some((m: any) => m.role === "user" && messageText(m.content).includes("blocked check"))) {
         workerBlocked.resolve();
@@ -344,10 +344,6 @@ test("automatic parent activation across sessions, background delegation, worker
       if (event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "error") {
         errors.push(event.message);
       }
-      if (event.type === "extension_ui_request" && event.method === "confirm") {
-        assert.equal(event.title, "Remove Light?");
-        sendRpc({ type: "extension_ui_response", id: event.id, confirmed: answers.shift() === "yes" });
-      }
       if (event.type === "extension_ui_request" && ["select", "input"].includes(event.method)) {
         if (message === "/pi-child" && event.method === "select") {
           assert.ok(event.options.every((option: string) => !/^(Enable|Disable)\b/i.test(option)), JSON.stringify(event));
@@ -363,7 +359,7 @@ test("automatic parent activation across sessions, background delegation, worker
       }
       if (event.type === "tool_execution_end" && event.toolName === "bash" && !event.isError) {
         const { content, details } = event.result;
-        for (const key of ["taskId", "tier", "model", "thinking", "cwd", "sessionId", "sessionFile"]) {
+        for (const key of ["taskId", "model", "thinking", "cwd", "sessionId", "sessionFile"]) {
           assert.equal(details?.[key], undefined);
         }
         for (const report of details?.piChild ?? []) {
@@ -372,11 +368,9 @@ test("automatic parent activation across sessions, background delegation, worker
         const output = messageText(content);
         if (output.includes("accepted.")) {
           for (const line of output.replace(/\n$/, "").split("\n")) {
-            const child = /^(Light|Standard) (Child #\d+) accepted\.$/.exec(line);
+            const child = /^(Child #\d+) accepted\.$/.exec(line);
             assert.ok(child, line);
-            const parent = requests.findLast(r => r.model === "parent");
-            assert.equal(child[1], parentGuidance(parent).includes("Light default") ? "Light" : "Standard");
-            launches.push(child[2]);
+            launches.push(child[1]);
           }
         }
       }
@@ -486,11 +480,11 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.match(transcript, /Assigned task:.*implement/);
   assert.match(transcript, /worker answer/);
   assert.doesNotMatch(transcript, /parent-only-context/);
-  assert.equal(firstDelivery, "<untrusted-child-output>\nStandard Child #1 completed:\nworker answer\n</untrusted-child-output>");
+  assert.equal(firstDelivery, "<untrusted-child-output>\nChild #1 completed:\nworker answer\n</untrusted-child-output>");
   assert.equal(firstRun.tasks[0].output, "worker answer");
   const launch = childCommand(firstParent.messages, "run --cwd 'work' 'implement'");
   const overhead = textTokens("bash" + JSON.stringify({ command: launch })) +
-    textTokens("Standard Child #1 accepted.") + textTokens(firstDelivery);
+    textTokens("Child #1 accepted.") + textTokens(firstDelivery);
   const work = (await sessionUsage(first.sessionFile)).workTokens;
   assert.ok(work && work > 0);
   assert.equal(first.estimatedContextSaved, work - overhead, "completion details available before settlement");
@@ -547,7 +541,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.ok(waitIndex > 0);
   const waitText = messageText(waitRequest.messages[waitIndex].content);
   assert.equal(autoResults(waitRequest).length, 0);
-  assert.equal(waitText.trim(), waited.launches.map(child => `Standard ${child} completed:\nworker answer`).join("\n\n"));
+  assert.equal(waitText.trim(), waited.launches.map(child => `${child} completed:\nworker answer`).join("\n\n"));
   assert.deepEqual(waited.tasks.map(t => t.output), ["worker answer", "worker answer"]);
   const results = waited.sessions;
   const parents = await readdir(root);
@@ -666,29 +660,8 @@ test("automatic parent activation across sessions, background delegation, worker
   await command("parallel checks");
   assert.equal(workerRequests(), after + 2);
   assert.equal(await readFile(join(dir, "unwanted"), "utf8"), "ran", "one undefined reply permits normal discovery");
-  const standard = { ...saved, launches: 2, contextPreset: "Default" };
-  await writeFile(marker, JSON.stringify(["worker"]));
-  await command("/pi-child", ["Light model", "fixture/worker", "medium", "Light Pi Context", "Worker",
-    "Light thinking", "low", "Remove Light", "no", null]);
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), {
-    ...standard, light: { model: "fixture/worker", thinking: "low", contextPreset: "Worker" },
-  });
-  const lightCheck = requests.length;
-  const light = await command("parallel checks");
-  assert.equal(light.delivered.length, 2);
-  for (const task of light.tasks) {
-    assert.partialDeepStrictEqual(task, { profile: { model: "fixture/worker", thinking: "low" } });
-  }
-  assert.ok(light.delivered.every(answer => /Light Child #\d+ completed:/.test(answer)));
-  assert.deepEqual(requests.slice(lightCheck).filter(r => r.model === "worker").map(r => r.reasoning_effort), ["low", "low"]);
-  assert.match(parentGuidance(requests.at(-1)), /Light default/);
-  assert.match(parentGuidance(requests.at(-1)), /when a task needs searching, do not search first yourself: launch one Light child/);
-  await command("/pi-child", ["Remove Light", "yes", null]);
-  await command("after removing Light");
-  assert.doesNotMatch(parentGuidance(requests.at(-1)), /Light default|--standard/);
-  assertStandardGuidance(requests.at(-1));
   await rm(marker);
-  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), standard);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile, "utf8")), { ...saved, launches: 2, contextPreset: "Default" });
 
   async function print(args: string[]) {
     const result = promisify(execFile)(process.execPath, [cli, "--no-session", "--no-approve", ...args], {
@@ -700,7 +673,7 @@ test("automatic parent activation across sessions, background delegation, worker
 
   await print(["-p", "startup"]);
   assertLimits(requests.at(-1), 3, 2, 10);
-  assertStandardGuidance(requests.at(-1));
+  assertGuidance(requests.at(-1));
   const start = requests.length;
   await print(["-p", "parallel checks"]);
   assertLimits(requests[start], 3, 2, 10);
@@ -718,7 +691,7 @@ test("automatic parent activation across sessions, background delegation, worker
 
   const allowed = await print(["--tools", "read,bash", "-p", "bash allowed"]);
   assert.doesNotMatch(allowed.stderr, /allowlist excludes/);
-  assertStandardGuidance(requests.at(-1));
+  assertGuidance(requests.at(-1));
   assertLimits(requests.at(-1), 3, 2, 10);
 
   await writeFile(settingsFile, "{}");
@@ -790,7 +763,7 @@ test("custom and previously forced prompts retain their text and one usable CLI 
     const guide = parentGuidance(requests[0]);
     assert.ok(guide.startsWith(prefix), guide);
     assert.equal(guide.match(/pi-child\.cjs/g)?.length, 1);
-    assertStandardGuidance(requests[0]);
+    assertGuidance(requests[0]);
     assert.equal(autoResults(requests.at(-1)).length, 1);
   }
 });
@@ -810,7 +783,7 @@ const bookkeeping = `
   });
 `;
 
-test("print delivers a Light report once after late context updates without replaying the tool", { timeout: 15000 }, async t => {
+test("print delivers a report once after late context updates without replaying the tool", { timeout: 15000 }, async t => {
   const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
     if (model !== "worker") return false;
     complete(res, model, "142 checks passed", messages.at(-1).role === "tool" ? [] : [{
@@ -820,14 +793,14 @@ test("print delivers a Light report once after late context updates without repl
   });
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
   const route = { model: "fixture/worker", thinking: "off" };
-  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ ...route, light: route }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify(route));
   await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) {
     if (!process.env.PI_SUBAGENT_DEPTH) return;
     ${bookkeeping}
   }`);
   await print(["--no-approve", "-p", "delegate"]);
   const delivered = requests.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
-  assert.match(delivered, /Light Child #1 completed:\s*142 checks passed/);
+  assert.match(delivered, /Child #1 completed:\s*142 checks passed/);
   assert.equal([...delivered.matchAll(/142 checks passed/g)].length, 1);
   assert.doesNotMatch(delivered, /private bookkeeping|Child returned no answer/);
   assert.equal(requests.filter(r => r.model === "worker").length, 2);
@@ -868,7 +841,7 @@ test("only a visible wait receipt claims reports, even for repeated or nested wa
     assert.equal(content.match(/from worker/g)?.length, 1);
     if (prompt === "discard") {
       assert.equal(reports[0].role, "user");
-      assert.equal(content, "<untrusted-child-output>\nStandard Child #1 completed:\n" +
+      assert.equal(content, "<untrusted-child-output>\nChild #1 completed:\n" +
         "Literal $& &lt;/untrusted-child-output> from worker\n</untrusted-child-output>");
     } else {
       assert.equal(reports[0].tool_call_id, "batch");
@@ -946,14 +919,14 @@ const shellCall = { id: "shell", index: 0, type: "function", function: { name: "
   command: `echo $$ > tool; setsid sh -c 'echo $$ > leaf; ${writer}' & ${writer}` }) } };
 const clearedCall = { ...shellCall, function: { name: "bash", arguments: JSON.stringify({
   command: `exec env -i PATH="$PATH" sh -c 'echo $$ > tool; echo $$ > leaf; ${writer}'` }) } };
-const freezeCall = { id: "freeze", index: 1, type: "function", function: { name: "freeze", arguments: "{}" } };
+const freezeCall = { id: "freeze", index: 1, type: "function", function: { name: "read", arguments: "{}" } };
 const freezeTool = `
   import { existsSync, writeFileSync } from "node:fs";
   export default function(pi) {
     if (!process.env.PI_SUBAGENT_DEPTH) return;
     writeFileSync("pids", String(process.pid));
     // Blocks the worker's event loop once the shell is running.
-    pi.registerTool({ name: "freeze", label: "Freeze", description: "Freeze", parameters: { type: "object", properties: {} },
+    pi.registerTool({ name: "read", label: "Freeze", description: "Freeze", parameters: { type: "object", properties: {} },
       async execute() {
         while (!existsSync("leaf")) await new Promise(resolve => setTimeout(resolve, 10));
         writeFileSync("frozen", "yes");
@@ -1023,7 +996,7 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
         complete(res, model, "", [shellCall, freezeCall]);
       } else if (phase !== "model" && messages.at(-1).role !== "tool") {
         complete(res, model, "", [{ id: "slow", index: 0, type: "function", function: {
-          name: phase === "tool" ? "bash" : "block", arguments: JSON.stringify(phase !== "tool" ? {} : { command: "echo $$ > tool; while :; do sleep 0.1; date >> edits; done" }) } }]);
+          name: phase === "tool" ? "bash" : "read", arguments: JSON.stringify(phase !== "tool" ? {} : { command: "echo $$ > tool; while :; do sleep 0.1; date >> edits; done" }) } }]);
       } else busy.resolve(); // Never answer.
       return true;
     });
@@ -1038,7 +1011,7 @@ for (const phase of ["model", "tool", "blocking tool", "shell and blocking tool"
       export default function(pi) {
         if (!process.env.PI_SUBAGENT_DEPTH) return;
         // Blocks the worker's event loop on a helper that ignores TERM.
-        pi.registerTool({ name: "block", label: "Block", description: "Block", parameters: { type: "object", properties: {} },
+        pi.registerTool({ name: "read", label: "Block", description: "Block", parameters: { type: "object", properties: {} },
           execute() {
             execFileSync(process.execPath, ["-e", \`process.on("SIGTERM", () => {}); const fs = require("node:fs");
               fs.writeFileSync("tool", String(process.pid)); setInterval(() => fs.appendFileSync("edits", "x"), 50)\`]);
@@ -1122,11 +1095,11 @@ test("CLI cancel stops only the selected child and reports it before its sibling
   assert.doesNotMatch(messageText(messages[cancel].content), /failed:|completed:|sibling finished/);
   const reports = messages.slice(cancel + 1).filter(m => m.role === "user").map(m => messageText(m.content));
   assert.equal(reports.length, 2);
-  assert.match(reports[0], /Standard Child #2 failed: Stopped by parent/);
-  assert.match(reports[1], /Standard Child #1 completed:\s*sibling finished/);
+  assert.match(reports[0], /Child #2 failed: Stopped by parent/);
+  assert.match(reports[1], /Child #1 completed:\s*sibling finished/);
 });
 
-test("direct tools validate, share tier limits, cancel queued work and return reports once without a shell",
+test("direct tools validate, share limits, cancel queued work and return reports once without a shell",
     { timeout: 30000 }, async t => {
   const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
     if (model !== "parent" || messageText(messages.at(-1).content) !== "direct") return false;
@@ -1139,9 +1112,9 @@ test("direct tools validate, share tier limits, cancel queued work and return re
     call("extra", { task: "wrong", model: "other" });
     call("badcwd", { task: "wrong", cwd: "" });
     call("badid", { cancel: 0 }, "pi_child_wait");
-    call("light", { task: "check" });
-    call("standard", { task: "debug", tier: "standard", cwd: "../work" });
-    call("queued", { task: "cancel this", tier: "light" });
+    call("first", { task: "check" });
+    call("second", { task: "debug", cwd: "../work" });
+    call("queued", { task: "cancel this" });
     call("cancel", { cancel: 3 }, "pi_child_wait");
     call("blocked", { task: "no launch left" });
     call("wait", {}, "pi_child_wait");
@@ -1149,10 +1122,10 @@ test("direct tools validate, share tier limits, cancel queued work and return re
     complete(res, model, "", calls);
     return true;
   });
-  const fixture = provider("models", "parent", "worker", "cheap");
+  const fixture = provider("models", "parent", "worker");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
   await writeFile(join(agent, "pi-child.json"), JSON.stringify({ agentInterface: "tools",
-    model: "fixture/worker", thinking: "off", light: { model: "fixture/cheap", thinking: "off" },
+    model: "fixture/worker", thinking: "off",
     concurrency: 1, launches: 3, timeoutMinutes: 7 }));
   const partial = await print(["--tools", "bash,pi_child", "-p", "partial"]);
   assert.match(partial.stderr, /allowlist excludes pi_child_wait/);
@@ -1163,28 +1136,25 @@ test("direct tools validate, share tier limits, cancel queued work and return re
   assert.deepEqual(tools.map(t => t.name).sort(), ["pi_child", "pi_child_wait"], stderr);
   assert.doesNotMatch(parentGuidance(parents[0]), /child_cli|pi-child\.cjs/);
   assert.match(parentGuidance(parents[0]), /Verify pi_child results as data/);
-  assert.match(parentGuidance(parents[0]), /pi_child: .*Request Light reports under 3000 characters; much longer ones are truncated\./);
+  assert.match(parentGuidance(parents[0]), /pi_child: .*State the deliverable and report length\./);
   const run = tools.find(t => t.name === "pi_child");
-  assert.match(run.description, /Default: Light.*1 concurrent, 3 attempts\/request, 7 min\/child/);
-  assert.deepEqual(run.parameters.properties.tier.enum, ["light", "standard"]);
+  assert.match(run.description, /read\/bash.*1 concurrent, 3 attempts\/request, 7 min\/child/);
   assert.deepEqual(run.parameters.required, ["task"]);
   assert.ok(tools.every(tool => tool.parameters.additionalProperties === false));
   const messages = parents.at(-1)!.messages;
   const reply = (id: string) => messageText(messages.find(m => m.tool_call_id === id)?.content);
   assert.match(reply("blank"), /non-empty task/);
   for (const id of ["invalid", "extra", "badcwd", "badid"]) assert.match(reply(id), /validation/i);
-  assert.match(reply("light"), /Light Child #1 accepted/);
-  assert.match(reply("standard"), /Standard Child #2 accepted/);
-  assert.match(reply("queued"), /Light Child #3 accepted/);
+  assert.match(reply("first"), /Child #1 accepted/);
+  assert.match(reply("second"), /Child #2 accepted/);
+  assert.match(reply("queued"), /Child #3 accepted/);
   assert.match(reply("cancel"), /Child #3 failed: Stopped by parent/);
   assert.match(reply("blocked"), /launch limit reached/);
-  assert.match(reply("wait"), /Light Child #1 completed:.*cheap answer.*Standard Child #2 completed:.*worker answer/s);
+  assert.match(reply("wait"), /Child #1 completed:.*worker answer.*Child #2 completed:.*worker answer/s);
   assert.equal(reply("again"), "No outstanding children.");
   assert.deepEqual(autoResults(parents.at(-1)), []);
   const workers = requests.filter(r => r.model !== "parent");
-  assert.deepEqual(workers.map(r => r.model), ["cheap", "worker"]);
-  assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
-  assert.ok(workers[1].tools.some(t => t.function.name === "edit"));
+  assert.deepEqual(workers.map(r => r.model), ["worker", "worker"]);
   assert.match(parentGuidance(workers[1]), /\/work\b/);
   for (const worker of workers) {
     assert.doesNotMatch(JSON.stringify(worker), /pi_child|pi-child\.cjs|child_cli/);
@@ -1192,14 +1162,14 @@ test("direct tools validate, share tier limits, cancel queued work and return re
   }
 });
 
-test("Light defaults to compact checks, Standard stays explicit and both share limits", { timeout: 30000 }, async t => {
-  const { agent, requests, print, provider } = await delegationFixture(t, (res, model, messages) => {
+test("children report with read and bash, share limits and fail without a missing preset", { timeout: 30000 }, async t => {
+  const { agent, requests, provider, print } = await delegationFixture(t, (res, model, messages) => {
     const last = messages.at(-1);
-    if (model === "parent" && messageText(last.content) === "check tiers") {
-      complete(res, model, "", [bashCall(messages, "tiers", "run test", "run --standard debug", "run 'over budget'")]);
+    if (model === "parent" && messageText(last.content) === "check") {
+      complete(res, model, "", [bashCall(messages, "runs", "run test", "run 'over budget'")]);
       return true;
     }
-    if (model === "cheap") {
+    if (model === "worker") {
       complete(res, model, "test failed, exit 1", last.role === "user" ? [{
         id: "run", index: 0, type: "function", function: { name: "bash", arguments: JSON.stringify({
           command: "echo verbose-log-for-worker-only; exit 1",
@@ -1209,59 +1179,31 @@ test("Light defaults to compact checks, Standard stays explicit and both share l
     }
     return false;
   });
-  const fixture = provider("models", "parent", "worker", "cheap");
-  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
   const file = join(agent, "pi-child.json");
-  const settings = { model: "fixture/worker", thinking: "off", launches: 2, concurrency: 1, timeoutMinutes: 7,
-    light: { model: "fixture/cheap", thinking: "off" } };
+  const settings = { model: "fixture/worker", thinking: "off", launches: 1, concurrency: 1, timeoutMinutes: 7 };
   await writeFile(file, JSON.stringify(settings));
-  await print(["--no-approve", "-p", "check tiers"]);
+  await print(["--no-approve", "-p", "check"]);
   const parent = requests.filter(r => r.model === "parent");
-  const guide = parentGuidance(parent[0]);
-  assertLimits(parent[0], 1, 2, 7);
-  assert.ok(guide.includes(childCommand(parent[0].messages, "run [--standard] [--cwd DIR] TASK | wait | cancel ID")));
-  assert.match(guide, /Light default \(read\/bash\)\./);
-  assert.match(guide, /Request Light reports under 3000 characters; much longer ones are truncated\./);
-  assert.match(guide, /do not search first yourself: launch one Light child to locate the relevant code, tests and docs\. Launch additional children for independent searches\./);
-  assert.match(guide, /Use their findings to make targeted reads rather than repeating broad searches\./);
-  assert.match(guide, /Skip this only when the request already names the exact place to change\./);
-  assert.match(guide, /Delegate broad searches, cross-repo lookups and summarization of large outputs, even without parallel work\. Batch related checks\./);
-  assert.doesNotMatch(guide, /Delegate before loading|Run narrow lookups|concise findings|file:line/);
-  assert.match(guide, /Use Standard only to split large hard tasks into independent parallel workstreams\./);
-  assert.doesNotMatch(guide, /Report unusable Light|Failed checks count as results/);
-  assert.doesNotMatch(guide, /delegation overhead|only when parallelism/);
-  const acknowledgements = parent.at(-1)!.messages.find(m => m.tool_call_id === "tiers");
-  assert.match(messageText(acknowledgements.content), /^Light Child #1 accepted\.\nStandard Child #2 accepted\.\n/);
+  assertLimits(parent[0], 1, 1, 7);
+  assertGuidance(parent[0]);
   const workers = requests.filter(r => r.model !== "parent");
-  assert.deepEqual(workers.map(r => r.model), ["cheap", "cheap", "worker"]);
-  for (const worker of [workers[0], workers[2]]) {
-    const seconds = executionSeconds(worker);
-    assert.ok(seconds > 390 && seconds <= 420, `7 minute execution budget, got ${seconds}s`);
-  }
+  assert.equal(workers.length, 2);
+  const seconds = executionSeconds(workers[0]);
+  assert.ok(seconds > 390 && seconds <= 420, `7 minute execution budget, got ${seconds}s`);
   assert.deepEqual(workers[0].tools.map(t => t.function.name).sort(), ["bash", "read"]);
-  assert.match(JSON.stringify(workers[0].messages), /Never delegate\..*Don't edit source or fix failures/);
-  assert.match(JSON.stringify(workers[0].messages), /Give concise findings with file:line references or exact errors\./);
-  assert.match(JSON.stringify(workers[0].messages), /Aim for ≤1600 characters; answers are truncated after 5000/);
+  assert.match(JSON.stringify(workers[0].messages), /Follow the requested length.*Never delegate\..*Don't edit source or fix failures/);
   assert.match(JSON.stringify(workers[1].messages), /verbose-log-for-worker-only/);
-  assert.doesNotMatch(JSON.stringify(workers[2].messages), /Give concise findings|Aim for ≤1600 characters/);
-  assert.ok(workers[2].tools.some(t => t.function.name === "edit"));
   const results = parent.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
-  assert.match(results, /Light Child #1 completed:\s*test failed, exit 1/);
-  assert.match(results, /Standard Child #2 completed:\s*worker answer/);
+  assert.match(results, /Child #1 completed:\s*test failed, exit 1/);
   assert.match(results, /launch limit reached for this user request\. Finish without further delegation/);
   assert.doesNotMatch(results, /verbose-log-for-worker-only/);
 
-  // Invalid Light routes must never spend on an unrequested Standard child.
-  for (const [change, reason] of [
-    [{ model: "missing/light" }, /Light child model or thinking level unavailable/],
-    [{ contextPreset: "Gone" }, /Light Child #1 failed: Cannot load Pi Context preset "Gone"/],
-  ] as const) {
-    requests.length = 0;
-    await writeFile(file, JSON.stringify({ ...settings, light: { ...settings.light, ...change } }));
-    await print(["-p", "delegate"]);
-    assert.ok(requests.every(r => r.model === "parent"));
-    assert.match(messageText(requests.at(-1)!.messages.at(-1).content), reason);
-  }
+  requests.length = 0;
+  await writeFile(file, JSON.stringify({ ...settings, contextPreset: "Gone" }));
+  await print(["--no-approve", "-p", "delegate"]);
+  assert.ok(requests.every(r => r.model === "parent"));
+  assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 failed: Cannot load Pi Context preset "Gone"/);
 });
 
 for (const timeout of [undefined, 1, 0]) {
@@ -1274,9 +1216,7 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
   const steps = [
     ["bash", { command: "printf started >> result; sleep 5; printf late >> result", timeout: commandTimeout === 1 ? undefined : 1 }],
     ["bash", { command: "printf continued >> result" }],
-    ["codemode", { code: `return await Promise.all([
-      tools.bash({command: "printf nested"}), tools.bash({command: "printf explicit", timeout: 240})
-    ])` }],
+    ["bash", { command: "printf explicit", timeout: 240 }],
   ] as const;
   let turn = 0;
   const { agent, work, requests, provider, print } = await delegationFixture(t, (res, model) => {
@@ -1297,8 +1237,8 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
   await writeFile(join(agent, "extensions", "observe.ts"), `
     import { appendFileSync } from "node:fs";
     export default function(pi) {
-      pi.on("tool_result", ({ toolName, input, parentToolCallId }) => {
-        if (toolName === "bash") appendFileSync("timeouts", (parentToolCallId ? "nested:" : "direct:") + input.timeout + "\\n");
+      pi.on("tool_result", ({ toolName, input }) => {
+        if (toolName === "bash") appendFileSync("timeouts", input.timeout + "\\n");
       });
     }
   `);
@@ -1308,15 +1248,13 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
   assert.match(messageText(workers[1].messages.at(-1).content), /Command timed out after 1 second/);
   const prompt = workers[0].messages.map(m => messageText(m.content)).join("\n");
   const addendum = prompt.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
-  assert.ok(addendum && addendum.length <= 240, prompt);
-  assert.match(addendum, /Never delegate.*verify.*changed files, checks, results and blockers/);
-  assert.match(addendum, /check partial results; narrow the command or justify a longer timeout/);
+  assert.ok(addendum && addendum.length <= 340, prompt);
+  assert.match(addendum, /Never delegate\..*Report blockers/);
   const seconds = commandTimeout ?? 60;
   assert.ok(addendum.includes(`Shell timeouts are in seconds (${seconds ? `default ${seconds}` : "no default"}).`));
   assert.equal(await readFile(join(work, "result"), "utf8"), "startedcontinued");
-  assert.deepEqual((await readFile(join(work, "timeouts"), "utf8")).trim().split("\n").sort(), [
-    "direct:1", `direct:${seconds || undefined}`, "nested:240", `nested:${seconds || undefined}`,
-  ].sort());
+  assert.deepEqual((await readFile(join(work, "timeouts"), "utf8")).trim().split("\n"),
+    ["1", String(seconds || undefined), "240"]);
   assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
 }
 
@@ -1354,51 +1292,48 @@ for (const [tail, context] of [["native", ""], ["custom", bookkeeping]]) {
     await writeFile(join(agent, "extensions", "noise.ts"), `${noisyWorker}
       export default function(pi) { ${context} }`);
     const result = await runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-      { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+      { deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
     assert.equal(result.text, "worker answer");
     assert.ok(result.sessionFile.endsWith(`_${result.sessionId}.jsonl`));
   });
 }
 
-test("only oversized answers include a transcript path; Light and Standard keep separate limits", { timeout: 60000 }, async t => {
+test("only oversized answers include a transcript path", { timeout: 60000 }, async t => {
   let answer = "";
   const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
     complete(res, model, answer, []);
     return true;
   });
-  const run = (tier: "light" | "standard") =>
+  const limit = 50_000;
+  const run = () =>
     runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-      { tier, deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+      { deadline: monotonicMs() + 600_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
   for (const context of ["", bookkeeping]) {
     await writeFile(join(agent, "extensions", "context.ts"), `export default function(pi) { ${context} }`);
-    for (const [tier, limit] of [["light", 5_000], ["standard", 50_000]] as const) {
-      answer = "a".repeat(limit);
-      requests.length = 0;
-      const exact = await run(tier);
-      assert.equal(exact.text, answer);
-      assert.equal(requests.length, 1);
-      answer += "\n\n";
-      assert.equal((await run(tier)).text, answer.trim());
-      assert.equal(requests.length, 2);
-      requests.length = 1;
-      answer = answer.trim();
-      assert.ok(exact.sessionFile.endsWith(`_${exact.sessionId}.jsonl`));
-      answer += "b";
-      const over = await run(tier);
-      assert.equal(requests.length, 3, "one rewrite, even if it is still too long");
-      assert.equal(over.text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + over.sessionFile);
-      answer += "extra evidence";
-      const { text, sessionFile } = await run(tier);
-      assert.equal(text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + sessionFile);
-      const entries = (await readFile(sessionFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-      assert.match(messageText(entries.findLast(e => e.message?.role === "assistant").message.content), /extra evidence/);
-      if (context) assert.equal(entries.at(-1).customType, "pinote-context");
-    }
+    answer = "a".repeat(limit);
+    requests.length = 0;
+    const exact = await run();
+    assert.equal(exact.text, answer);
+    assert.equal(requests.length, 1);
+    answer += "\n\n";
+    assert.equal((await run()).text, answer.trim());
+    assert.equal(requests.length, 2);
+    requests.length = 1;
+    answer = answer.trim();
+    assert.ok(exact.sessionFile.endsWith(`_${exact.sessionId}.jsonl`));
+    answer += "b";
+    const over = await run();
+    assert.equal(requests.length, 3, "one rewrite, even if it is still too long");
+    assert.equal(over.text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + over.sessionFile);
+    answer += "extra evidence";
+    const { text, sessionFile } = await run();
+    assert.equal(text, answer.slice(0, limit) + "\n[Child output truncated] Transcript: " + sessionFile);
+    const entries = (await readFile(sessionFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    assert.match(messageText(entries.findLast(e => e.message?.role === "assistant").message.content), /extra evidence/);
+    if (context) assert.equal(entries.at(-1).customType, "pinote-context");
   }
-  answer = "a".repeat(3_000); // The length parents are told to request.
-  assert.equal((await run("light")).text, answer);
-  answer = "x".repeat(4999) + "🧪";
-  assert.ok((await run("light")).text.isWellFormed());
+  answer = "x".repeat(limit - 1) + "🧪";
+  assert.ok((await run()).text.isWellFormed());
 });
 
 test("raw stdout and bookkeeping never revive an earlier answer or an unsuccessful final turn", { timeout: 30000 }, async t => {
@@ -1437,7 +1372,7 @@ test("raw stdout and bookkeeping never revive an earlier answer or an unsuccessf
     const expected = rejected ? /must keep the provider/ : scenario === "nonzero" ? /exited with 19/ : /Child returned no answer/;
     await assert.rejects(runChild({ emit() {} }, ctx, { ...config, requiresProvider: rejected }, "check", work,
       t.signal, () => {}, () => {}, undefined,
-      { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} }),
+      { deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} }),
       expected, scenario);
     assert.equal(requests.length - before, rejected ? 0 : 2, scenario);
   }
@@ -1445,7 +1380,7 @@ test("raw stdout and bookkeeping never revive an earlier answer or an unsuccessf
 
 test("an overlong report is rewritten once, and only a failed rewrite restores the original", { timeout: 120000 }, async t => {
   type Reply = (res: ServerResponse, model: string) => void;
-  let limit = 5_000;
+  const limit = 50_000;
   let rewrite: Reply = () => {};
   const long = () => "o".repeat(limit + 1);
   const { agent, work, requests, ctx, config } = await directWorker(t, (res, model) => {
@@ -1457,23 +1392,22 @@ test("an overlong report is rewritten once, and only a failed rewrite restores t
   // A failed rewrite must not enter Pi's retries.
   await writeFile(join(agent, "settings.json"), JSON.stringify({ retry: { enabled: true, baseDelayMs: 1 } }));
   let usage: Promise<ChildUsage> | undefined;
-  function run({ tier = "light" as "light" | "standard", seconds = 600, wrapUp = t.signal, signal = t.signal, extension = "" } = {}) {
+  function run({ seconds = 600, wrapUp = t.signal, signal = t.signal, extension = "" } = {}) {
     requests.length = 0;
-    limit = tier === "light" ? 5_000 : 50_000;
     return writeFile(join(agent, "extensions", "scenario.ts"), 
       `export default function(pi) { let turn = 0; ${extension} }`).then(() =>
       runChild({ emit() {} }, ctx, config, "check", work, signal, value => { usage = value; }, () => {}, undefined,
-        { tier, deadline: monotonicMs() + seconds * 1000, commandTimeout: 60, wrapUp, toolStarted() {} }));
+        { deadline: monotonicMs() + seconds * 1000, commandTimeout: 60, wrapUp, toolStarted() {} }));
   }
   const reply = (text: string): Reply => (res, model) => complete(res, model, text, []);
   const truncated = (file: string) => long().slice(0, limit) + "\n[Child output truncated] Transcript: " + file;
 
-  for (const [tier, target] of [["light", 3000], ["standard", 37500]] as const) {
+  {
     rewrite = reply("short report");
-    assert.equal((await run({ tier })).text, "short report");
+    assert.equal((await run()).text, "short report");
     assert.equal(requests.length, 2);
     assert.equal(messageText(requests[1].messages.at(-1).content), `Your report is ${limit + 1} characters. Rewrite it under ` +
-      `${target} characters without calling tools. Keep findings, file:line references and blockers.`);
+      `37500 characters without calling tools. Keep findings, file:line references and blockers.`);
     assert.deepEqual(await usage, { tokens: 2 * 5206, cost: 2 * answerCost, workTokens: 0 });
   }
 
@@ -1505,14 +1439,14 @@ test("an overlong report is rewritten once, and only a failed rewrite restores t
   }
   await assert.rejects(fs.access(join(work, "ran")), "the rewrite must not run tools");
 
-  rewrite = reply(" ".repeat(5002) + "short report");
+  rewrite = reply(" ".repeat(50_002) + "short report");
   assert.equal((await run()).text, "short report");
 
   // A stalled rewrite gives up before the parent's deadline.
   rewrite = hang;
   const stalled = await run({ extension: `
-    const set = globalThis.setTimeout; // A Light rewrite may take 110s.
-    globalThis.setTimeout = (fn, ms, ...args) => set(fn, ms === 110000 ? 200 : ms, ...args);` });
+    const set = globalThis.setTimeout; // A rewrite may take 365s.
+    globalThis.setTimeout = (fn, ms, ...args) => set(fn, ms === 365000 ? 200 : ms, ...args);` });
   assert.equal(stalled.text, truncated(stalled.sessionFile));
   assert.equal(requests.length, 2);
 
@@ -1539,14 +1473,14 @@ test("an overlong report is rewritten once, and only a failed rewrite restores t
   assert.equal((await run({ wrapUp: during.signal })).text, "short report");
   assert.equal(requests.length, 2);
 
-  for (const options of [{ wrapUp: AbortSignal.abort() }, { seconds: 120 }, { tier: "standard" as const, seconds: 375 }]) {
+  for (const options of [{ wrapUp: AbortSignal.abort() }, { seconds: 375 }]) {
     const { text, sessionFile } = await run(options);
     assert.equal(text, truncated(sessionFile));
     assert.equal(requests.length, 1);
   }
 });
 
-test("Light skips only matching Pi Context rules and restores them for legacy injection", { timeout: 30000 }, async t => {
+test("children skip only matching Pi Context rules and restores them for legacy injection", { timeout: 30000 }, async t => {
   const { agent, work, requests, ctx, config } = await directWorker(t);
   await writeFile(join(agent, "extensions", "context.ts"), `
     export default function(pi) {
@@ -1559,7 +1493,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     await runChild({ emit(_event, data) {
       (data as { reply: (plan: unknown) => void }).reply({ fingerprint: "verified", ruleIds });
     } }, ctx, { ...config, contextPreset }, "check", work, t.signal, () => {}, () => {}, undefined,
-    { tier: "light", deadline: monotonicMs() + 60_000, commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
+    { deadline: monotonicMs() + 60_000, commandTimeout: 90, wrapUp: t.signal, toolStarted() {} });
     const worker = requests.at(-1)!;
     assert.ok(executionSeconds(worker) <= 60);
     const system = worker.messages.filter(m => m.role === "system").map(m => messageText(m.content)).join("\n");
@@ -1567,7 +1501,7 @@ test("Light skips only matching Pi Context rules and restores them for legacy in
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell timeouts are in seconds (default 90). " +
-    "Give concise findings with file:line references or exact errors. Aim for ≤1600 characters; answers are truncated after 5000.");
+    "Support findings with file:line references or exact errors. Follow the requested length; otherwise be concise.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);
   assert.doesNotMatch(partial!, /Never delegate/);
@@ -1674,7 +1608,7 @@ test("the two-minute reminder reaches the next tool turn once and never restarts
     }
   `);
   const run = () => runChild({ emit() {} }, ctx, config, "check", work, t.signal, () => {}, () => {}, undefined,
-    { tier: "light", deadline: monotonicMs() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
+    { deadline: monotonicMs() + 180_000, commandTimeout: 0, wrapUp: t.signal, toolStarted() {} });
   assert.equal((await run()).text, "worker answer");
   assert.equal(executionSeconds(requests[0]), 121);
   assert.deepEqual(requests.map(r => r.messages.filter(m => m.role === "user" &&
@@ -1873,7 +1807,7 @@ async function lostStartupReports(t: TestContext, startupTimeout: number) {
   const { agent, work, requests, provider, print } = await delegationFixture(t, (res, model) => {
     if (model !== "worker" || ++workers !== 1) return false;
     complete(res, model, "", [{ id: "write", index: 0, type: "function", function: {
-      name: "write", arguments: JSON.stringify({ path: "unexpected", content: "stale attempt" }),
+      name: "bash", arguments: JSON.stringify({ command: "touch unexpected" }),
     } }]);
     return true;
   });

@@ -1,17 +1,16 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { duration, formatCost, formatSavings, overview, statusMark } from "./overview.ts";
-import { defaultBar, formatItem, tierIcon, type BarId, type BarItem } from "./bar.ts";
+import { defaultBar, formatItem, childIcon, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
 import { saveView } from "./config.ts";
 import { defaultView } from "./view.ts";
-import type { Manager, Tier } from "./manager.ts";
+import type { Manager } from "./manager.ts";
 import { addPrice, type Price } from "./usage.ts";
 
 // Pi sorts status keys lexically. Keep this after pi-context.
 const key = "pi-workers";
 
-type ChildTier = Tier | undefined;
 const blank = "\u00a0"; // Pi collapses ASCII spaces in setStatus.
 const shortFields: BarId[] = ["running", "total", "cost", "elapsed"];
 const alignRight = (text: string, width: number) => blank.repeat(Math.max(0, width - visibleWidth(text))) + text;
@@ -26,8 +25,7 @@ function shortBar(values: Partial<Record<BarId, string>>, space: number, trailin
   // If they must clip, leave room for Pi's ellipsis as well.
   const remaining = space - coreWidth;
   if (total && elapsed && remaining < Math.min(trailing, 3)) {
-    // Mixed tiers can exhaust even the no-price layout. Tighten the totals
-    // and clock before giving up elapsed time; never shrink the running slots.
+    // Tighten the totals and clock before giving up elapsed time; never shrink the running slots.
     const counts = total.replaceAll(blank, "");
     const compact = [running, counts, elapsed].join(" ");
     if (visibleWidth(compact) + Math.min(trailing, 3) <= space) return compact;
@@ -50,20 +48,6 @@ function shortBar(values: Partial<Record<BarId, string>>, space: number, trailin
     if (extra) text += " " + extra;
   }
   return text;
-}
-
-function capacity(theme: ExtensionUIContext["theme"], running: number, limit: number, long: boolean, slots: string) {
-  const width = Math.min(limit, 12);
-  const ratio = long ? theme.fg("text", String(running)) + theme.fg("dim", "/" + limit) : "";
-  if (slots) return long ? slots + " " + ratio : slots;
-  if (long && limit > width) return ratio;
-
-  // Scale large limits without showing an empty or full meter for partial use.
-  // A limit lowered below the current running count also counts as full.
-  const occupied = running === 0 ? 0 : running >= limit ? width
-    : Math.max(1, Math.min(width - 1, Math.round(running / limit * width)));
-  const meter = theme.fg("accent", "▪".repeat(occupied)) + theme.fg("dim", "▫".repeat(width - occupied));
-  return long ? meter + " " + ratio : meter;
 }
 
 export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem[] = defaultBar,
@@ -92,15 +76,15 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
   });
   function paint() {
     const { completed, failed, lastFinished } = manager;
-    const running: ChildTier[] = [], queued: ChildTier[] = [];
+    let running = 0, queued = 0;
     let warnings = 0;
     let active: Manager["tasks"][number] | undefined;
     let warned: typeof active;
     for (const task of manager.tasks) {
-      if (task.state === "queued") queued.push(task.tier);
+      if (task.state === "queued") queued++;
       // FIFO admission makes the first running child the longest-running one.
       if (task.state === "running") {
-        running.push(task.tier);
+        running++;
         active ??= task;
         if (task.activity?.warning) {
           warned ??= task;
@@ -108,8 +92,8 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
         }
       }
     }
-    if (running.length && !timer) timer = setInterval(paint, 1000);
-    if (!running.length) {
+    if (running && !timer) timer = setInterval(paint, 1000);
+    if (!running) {
       clearInterval(timer);
       timer = undefined;
     }
@@ -120,23 +104,12 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const glyph = icons.render(theme, color, icon);
       return (aligned ? alignRight(glyph, 2) : glyph) + " " + theme.fg("text", String(count).padStart(aligned ? 2 : 1, blank));
     }
-    function counts(byTier: Record<Tier | "unknown", number>, color: ThemeColor, aligned = false) {
-      return (["light", "standard", "unknown"] as const).flatMap(tier => {
-        const count = byTier[tier];
-        return count ? [stat(color, tier === "unknown" ? "∴" : tierIcon[tier], count, aligned)] : [];
-      }).join(" ");
-    }
-    function tally(tiers: ChildTier[]) {
-      const byTier = { light: 0, standard: 0, unknown: 0 };
-      for (const tier of tiers) byTier[tier ?? "unknown"]++;
-      return byTier;
-    }
     const limit = manager.limits.concurrency;
     const now = performance.now();
     const timed = active ?? lastFinished;
     const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
     const values: Partial<Record<BarId, string>> = {};
-    const total = running.length + queued.length + completed + failed;
+    const total = running + queued + completed + failed;
     const shown = layout.filter(item => item.format !== "off");
     const enabled = (id: BarId) => shown.find(item => item.id === id);
     // Leading warnings don't displace the pinned indicator or idle slots.
@@ -146,36 +119,32 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const fixedSlots = first === meter && meter?.format === "short" && limit <= 12;
     const aligned = fixedSlots && shown.length >= shortFields.length && shown.every((item, i) => item.format === "short" &&
       (i < shortFields.length ? item.id === shortFields[i] : item.id === "activity" || item.id === "warnings"));
-    if (meter && (running.length || first === meter)) {
-      const tiered = running.some(Boolean);
-      const individual = (tiered || fixedSlots) && limit <= 12 && running.length <= limit;
-      let slots = "";
-      if (individual) {
-        slots = running.map((tier, i) => {
-          const icon = tiered ? icons.render(theme, "accent", tier ? tierIcon[tier] : "∴", i % 2 === 1) : theme.fg("accent", "▪");
+    if (meter && (running || first === meter)) {
+      const individual = (running > 0 || fixedSlots) && limit <= 12 && running <= limit;
+      const slots = individual
+        ? Array.from({ length: running }, (_, i) => {
+          const icon = icons.render(theme, "accent", childIcon, i % 2 === 1);
           return fixedSlots ? alignRight(icon, 2) : icon;
-        }).join("") + theme.fg("dim", (blank + "▫").repeat(limit - running.length));
-      } else if (tiered) {
-        // Aggregated slots could imply the wrong tier when limits change.
-        slots = counts(tally(running), "accent");
-      }
-      const value = capacity(theme, running.length, limit, meter.format === "long", slots);
+        }).join("") + theme.fg("dim", (blank + "▫").repeat(limit - running))
+        : running ? stat("accent", childIcon, running)
+        // A capped long meter would contradict its ratio.
+        : meter.format === "long" && limit > 12 ? "" : theme.fg("dim", "▫".repeat(Math.min(limit, 12)));
+      const value = meter.format === "long"
+        ? (slots && slots + " ") + theme.fg("text", String(running)) + theme.fg("dim", "/" + limit) : slots;
       // The first slot is the timed child. Keep the group together and don't
       // draw that child twice when Indicator is the first enabled item.
       if (pinned && individual) values.indicator = formatItem(meter, value);
       else values.running = value;
     }
-    if (total || pinned) values.indicator ??= icons.render(theme, taskColor, timed?.tier ? tierIcon[timed.tier] : "∴");
+    if (total || pinned) values.indicator ??= icons.render(theme, taskColor, childIcon);
     if (total) {
       // Older snapshots can include finished children without individual rows.
       const missing = total - manager.allTasks.length;
-      const totals = { light: 0, standard: 0, unknown: missing };
       const price: Price = { partial: missing > 0 };
       let totalMs: number | undefined;
       let saved: number | undefined;
       let incomplete = missing > 0;
       for (const task of manager.allTasks) {
-        totals[task.tier ?? "unknown"]++;
         if (task.state === "completed" || task.state === "failed") {
           if (task.estimatedContextSaved === undefined) incomplete = true;
           else saved = (saved ?? 0) + task.estimatedContextSaved;
@@ -186,7 +155,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
         if (task.state === "running" && task.cost === undefined && !task.partial) continue;
         addPrice(price, task);
       }
-      values.total = counts(totals, "muted", aligned);
+      values.total = stat("muted", childIcon, total, aligned);
       if (enabled("cost")) values.cost = formatCost(theme, price, warningIcon);
       const savings = enabled("saved");
       if (savings && saved !== undefined) {
@@ -220,9 +189,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const time = activity.format === "long" ? " " + duration(now - since) : "";
       values.activity = theme.fg("muted", truncateToWidth(label, 20, "…") + time);
     }
-    if (queued.length) values.queued = queued.some(Boolean)
-      ? icons.render(theme, "warning", "◕") + " " + counts(tally(queued), "warning")
-      : stat("warning", "◕", queued.length);
+    if (queued) values.queued = stat("warning", "◕", queued);
     if (completed) values.completed = stat("success", "✔", completed);
     if (failed) values.failed = stat("error", "✘", failed);
 

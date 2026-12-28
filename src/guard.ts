@@ -187,7 +187,7 @@ export default function guard(pi: ExtensionAPI) {
   let warned = false;
   pi.on("before_agent_start", (event, ctx) => {
     // With the legacy rule extension, Pi Context resolves the preset but skips rule injection.
-    const fallback = process.env.PI_CHILD_LIGHT_FALLBACK;
+    const fallback = process.env.PI_CHILD_RULE_FALLBACK;
     if (fallback && pi.getCommands().some(c => c.source === "extension" && c.name === "pi-model-rules")) {
       event.systemPromptOptions.appendSystemPrompt += " " + fallback;
     }

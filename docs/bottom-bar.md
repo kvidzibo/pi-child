@@ -4,24 +4,13 @@ Read and customise Pi Child’s footer status.
 
 ## What it shows
 
-With the default bottom bar, the **Indicator** (`∴`) is visible
+With the default bottom bar, the **Indicator** (`🤖`) is visible
 before the first child starts. Click it in fullscreen to open the empty list.
 While children run, the first slot doubles as the indicator. For example,
-`🪶🤖🪶 🪶 5 🤖 3  ≈$1.284  ≈45.6k saved  #5 1:23  ◕ 🤖 1  ✔ 3  ✘ 1` means five Light and three
-Standard children on the current session branch. Three are running at a limit
+`🤖🤖🤖 🤖 8  ≈$1.284  ≈45.6k saved  #5 1:23  ◕ 1  ✔ 3  ✘ 1` means eight
+children on the current session branch. Three are running at a limit
 of three, one is queued, three completed and one failed or was cancelled.
 Zero counts are hidden.
-
-<details>
-<summary>See the bottom bar in real Pi sessions</summary>
-
-These captures use a local test provider and shorter warning thresholds.
-The costs and timings are examples. In these older sessions, the footer
-shows `partial` instead of ⚠ and includes the child ID in stall warnings.
-
-![Pi Child bottom bar showing task progress, queues, outcomes, warnings, retries and layout options](bottom-bar.svg)
-
-</details>
 
 ## Cost
 
@@ -45,24 +34,22 @@ In a tight footer the gaps shrink before Pi clips the right edge.
 
 ## Running children and timer
 
-The indicator shows the timed child’s tier: 🪶 Light, 🤖 Standard or ∴ unknown.
 **Running → Short** shows one icon per running child in start order, then
-empty slots (`▫`). For example, `🪶🤖🪶▫▫` means two Light and one Standard child
+empty slots (`▫`). For example, `🤖🤖🤖▫▫` means three children
 are running with two slots free. Above 12 slots, or if you lower the limit
-below the number already running, the bar groups counts by tier instead.
+below the number already running, the bar shows a count instead.
 **Long** adds the exact ratio (`3/5 running`). When **Running** is the first
 enabled row, the meter stays visible while idle (`▫▫▫` or `▫▫▫ 0/3 running`).
 A pinned **Short** meter reserves two terminal cells per slot, empty or occupied,
 for limits up to 12. Click it in fullscreen to open the list, even before the first launch.
 Otherwise the meter hides while idle. Counts after the clock (`◕`) are
-waiting children grouped by tier.
+waiting children.
 
 Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime. The indicator, task ID and timer use the
 theme’s accent while running, then switch to the success or error colour for
-the last child to finish. The **Total** icons stay neutral and count each tier
-separately. `∴` counts children whose tier is unknown on older branches.
+the last child to finish. The **Total** icon stays neutral.
 Completed and failed counts accumulate across messages.
 
 After a run with children settles, Pi Child saves the totals, finished prompts,
@@ -77,7 +64,7 @@ In the terminal, open **/pi-child → Bottom bar** to customise the indicator,
 task ID, elapsed time, total time, activity, warnings, cost, saved tokens and
 each count. Select a row with
 ↑/↓ and use ←/→ to choose **Off**, **Short** or **Long**. For example,
-**Total** can appear as `🪶 5 🤖 3` or `🪶 5 🤖 3 total`. Use Alt+↑/↓ to move a row.
+**Total** can appear as `🤖 8` or `🤖 8 total`. Use Alt+↑/↓ to move a row.
 The list runs from left to right in the footer; hidden rows keep their place.
 
 ## Total time and saved tokens
@@ -113,7 +100,7 @@ separately and hide the idle icon. Turn **Running** off to keep
 just the timed child’s icon, or **Indicator** off to show only the slots.
 For an aligned bar, enable **Running → Total → Cost → Elapsed time** in that
 order, all **Short**, with optional **Activity** and **Warnings** after them.
-The bar aligns counts to two digits per tier and reserves five cells for time
+The bar aligns counts to two digits and reserves five cells for time
 and seven for cost, even before the first price arrives. In narrow panes it
 hides the price before sacrificing elapsed time; activity uses spare room
 after warnings. A subtotal and its ⚠ are shown together or not at all.

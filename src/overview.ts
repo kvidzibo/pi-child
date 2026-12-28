@@ -5,7 +5,7 @@ import {
   visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
-import { tierIcon } from "./bar.ts";
+import { childIcon } from "./bar.ts";
 import { validCost, type Price } from "./usage.ts";
 import { defaultView, type View } from "./view.ts";
 import { ViewEditor } from "./view-editor.ts";
@@ -555,7 +555,6 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
 
   // Keep a compact inline layout when profiles are hidden or absent on older branches.
   const profiles = (view.model || view.thinking) && tasks.some(task => task.profile);
-  const showTier = tasks.some(task => task.tier);
   const elapsedMs = (task: Task) =>
     task.startedAt === undefined ? undefined : (task.finishedAt ?? now) - task.startedAt;
   let statusWidth = 0, longest = 0, mostTokens = 0;
@@ -577,8 +576,6 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       task.tokens.toLocaleString("en-US").padStart(tokenWidth) + (width < 64 ? " tok" : " tokens");
     const { activity, context } = task;
     const stats: string[] = [];
-    const tier = task.tier ? tierIcon[task.tier] : "∴";
-    if (showTier && !profiles) stats.push(truncateToWidth(tier, 2, "", true));
     if (elapsed && (view.elapsed || activity?.warning)) stats.push(activity?.warning
       ? theme.fg("warning", `${elapsed}/${activity.timeoutMinutes}m`) : theme.fg("muted", elapsed));
     if (view.tokens && tokens) stats.push(theme.fg("muted", tokens));
@@ -599,7 +596,7 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     if (profiles) {
       const { profile } = task;
       // Configured IDs are provider/model. Keep slashes within the model ID.
-      let detail = tier;
+      let detail = childIcon;
       if (profile && view.model) detail += " " + muted(profile.model.slice(profile.model.indexOf("/") + 1));
       if (profile && view.thinking) detail += muted(separator) + theme.fg("accent", profile.thinking);
       const heading = truncateToWidth(id, statusWidth, "", true) + muted(separator) + detail;
@@ -613,9 +610,8 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   }
   // Keep counts and actions aligned even when phases and context lengths differ.
   const live = running.map(metadata);
-  const tierSpace = showTier ? 2 + separator.length : 0;
   const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
-    !profiles && view.context ? statusWidth + tierSpace + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
+    !profiles && view.context ? statusWidth + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
   let moreRows = false;
   for (const [i, task] of tasks.entries()) {
     // The editor pages through the preview, so look one page ahead. In the

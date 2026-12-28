@@ -210,7 +210,7 @@ test("F3 keeps its draft and owns Enter and Esc after the footer disappears", as
 
   for (const key of [escape, enter]) {
     const child = submit("Last running child");
-    click("▪");
+    click("🤖");
     assert.match(overview()[1], key === escape ? /Children  1 / : /Children  2 /);
     assert.equal(input(f3), true);
     assert.equal(input(right), true); // Hide completed children.
@@ -232,7 +232,7 @@ test("F3 keeps its draft and owns Enter and Esc after the footer disappears", as
   }
 
   const next = submit("Next child");
-  click("▪");
+  click("🤖");
   assert.match(overview()[1], /Children  1\/3/);
   next.resolve();
   await next.result;
@@ -244,7 +244,7 @@ test("a failed F3 save still reports the conflict if the footer vanishes while s
   const { bar, submit, click, input, overview, notifications } = setup(t, undefined, defaultView, () => pending.promise);
   bar.setBar([{ id: "queued", format: "short" }, { id: "running", format: "short" }]);
   const child = submit("Finishing");
-  click("▪");
+  click("🤖");
   for (const key of [f3, right, enter]) assert.equal(input(key), true);
   child.resolve();
   await child.result;
@@ -514,7 +514,7 @@ test("fullscreen output clicks stay inside the list; outside clicks dismiss it w
     if (button < 64) send(report + "m");
   }
   for (const outside of ["Transcript", "Example", "", "Editor", "Other widget", before]) {
-    hit("∴");
+    hit("🤖");
     hit("active child");
     hit("Transcript", 65);
     assert.match(overview().join("\n"), /active child/);
@@ -526,7 +526,7 @@ test("fullscreen output clicks stay inside the list; outside clicks dismiss it w
   assert.equal(openUrl.mock.callCount(), 1);
   assert.equal(editorClick.mock.callCount(), 1);
   assert.equal(widgetClick.mock.callCount(), 1);
-  hit("∴");
+  hit("🤖");
   hit("[ show output ]");
   hit("Report body");
   hit("[ hide output ]");
@@ -539,7 +539,7 @@ test("fullscreen output clicks stay inside the list; outside clicks dismiss it w
   hit("Transcript");
   assert.match(overview().join("\n"), /Preview/);
   assert.equal(input(escape), true);
-  hit("∴");
+  hit("🤖");
   assert.deepEqual(overview(), ["Other widget"]);
 });
 
@@ -650,27 +650,27 @@ test("wide child status rows expand the list only as needed and keep actions cli
   assert.equal(task.wrapRequested, true);
 });
 
-test("tier slots stay clickable next to neighboring statuses when the price no longer fits", async t => {
+test("running slots stay clickable next to neighboring statuses when the price no longer fits", async t => {
   const { manager, click, overview, bottom } = setup(t);
   manager.configure({ ...manager.limits, concurrency: 2 });
   const gate = Promise.withResolvers<void>();
-  for (const tier of ["light", "standard"] as const) {
-    manager.submit(tier, undefined, async (_, _record, report) => {
+  for (const name of ["a", "b"]) {
+    manager.submit(name, undefined, async (_, _record, report) => {
       report(undefined, { cost: 0.15 });
       await gate.promise;
-    }, tier);
+    });
   }
   await Promise.resolve();
   const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
   assert.match(line(120), /≈\$0\.300/);
-  const columns = visibleWidth(`${before} 🪶🤖 🪶 1 🤖 1 #1 0:00 ${after}`);
+  const columns = visibleWidth(`${before} 🤖🤖 🤖 2 #1 0:00 ${after}`);
   overview(columns + 4);
   assert.match(line(columns + 4), /≈\$0\.300/, "keep a complete price when only later fields clip");
   overview(columns);
   assert.doesNotMatch(line(columns), /\$/);
-  assert.ok(line(columns).includes("🪶🤖 🪶 1 🤖 1 #1 0:00"));
+  assert.ok(line(columns).includes("🤖🤖 🤖 2 #1 0:00"));
   assert.ok(line(columns).endsWith(after));
-  assert.ok(click("🪶🤖", 3, "click", columns)?.handled);
+  assert.ok(click("🤖🤖", 3, "click", columns)?.handled);
   assert.ok(overview(columns).length);
   gate.resolve();
   await manager.collect(true);
@@ -684,10 +684,10 @@ test("cost remains clickable and compacts around other footer statuses on resize
   await manager.collect(true);
   const line = (width: number) => stripTerminalSequences(bottom.render(width)[2]);
   const full = line(120);
-  assert.match(full, /∴ 1\u00a0{2}≈\$1\.284/);
+  assert.match(full, /🤖 1\u00a0{2}≈\$1\.284/);
   const columns = visibleWidth(full) - 3;
   overview(columns);
-  assert.match(line(columns), /∴ 1 ≈\$1\.284 0:00 ✔ 1/);
+  assert.match(line(columns), /🤖 1 ≈\$1\.284 0:00 ✔ 1/);
   assert.ok(line(columns).endsWith(after));
   click("$1.284", 5, "click", columns);
   assert.match(overview(columns).join(" "), /estimate/);
@@ -696,7 +696,7 @@ test("cost remains clickable and compacts around other footer statuses on resize
   assert.doesNotMatch(line(columns - 12), /\$/, "never display a truncated price");
   statuses.set("pi-context", before.repeat(3));
   assert.deepEqual(overview(120), []);
-  assert.match(line(120), /∴ 1\u00a0{2}≈\$1\.284/);
+  assert.match(line(120), /🤖 1\u00a0{2}≈\$1\.284/);
 });
 
 test("a narrow footer keeps total time and its missing-history warning together", t => {
@@ -763,11 +763,11 @@ test("short footer budgets from the rendered context at 66 and 50 columns, witho
     reported.resolve();
     await gate.promise;
     record(Promise.resolve({ cost: 0.125 }));
-  }, "light");
+  });
   manager.tasks[0].activity = { label: "A long activity label", warning: false, since: 0, timeoutMinutes: 10 };
   advance(9_000);
-  const meter = "🪶" + (nbsp + "▫").repeat(4);
-  const lead = `${meter} 🪶 ${nbsp}1`;
+  const meter = "🤖" + (nbsp + "▫").repeat(4);
+  const lead = `${meter} 🤖 ${nbsp}1`;
   const unpriced = rendered(66);
   assert.equal(visibleWidth(unpriced.preceding), 36);
   assert.equal(visibleWidth(unpriced.own), 30);
@@ -792,34 +792,34 @@ test("short footer budgets from the rendered context at 66 and 50 columns, witho
   assert.equal(rendered(66).own, `${lead} ≈$0.125 10:00`);
   gate.resolve();
   await manager.collect(true);
-  assert.equal(rendered(66).own, `${idleFive} 🪶 ${nbsp}1 ≈$0.125 10:00`);
+  assert.equal(rendered(66).own, `${idleFive} 🤖 ${nbsp}1 ≈$0.125 10:00`);
 });
 
-test("aligned short fields keep tier totals, full partial amounts and warnings ahead of activity", async t => {
+test("aligned short fields keep totals, full partial amounts and warnings ahead of activity", async t => {
   const { manager, bar, overview, bottom, statuses, advance } = setup(t);
   statuses.delete("pi-context");
   statuses.delete("zz-neighbor");
   manager.configure({ ...manager.limits, concurrency: 5, launches: 12 });
   bar.setBar(shortMeterBar);
   for (let i = 0; i < 8; i++) manager.submit("Earlier Light", undefined,
-    async (_, record) => record(Promise.resolve({ cost: 0 })), "light");
+    async (_, record) => record(Promise.resolve({ cost: 0 })));
   await manager.collect(true);
   manager.newRequest();
   const gate = Promise.withResolvers<void>();
-  for (const tier of ["light", "standard", "light"] as const) {
-    manager.submit(tier, undefined, async (_, record, report) => {
-      const price = { cost: 0.15, partial: tier === "standard" };
+  for (const name of ["a", "b", "c"]) {
+    manager.submit(name, undefined, async (_, record, report) => {
+      const price = { cost: 0.15, partial: name === "b" };
       report(undefined, price);
       await gate.promise;
       record(Promise.resolve(price));
-    }, tier);
+    });
   }
   await Promise.resolve();
   const [active, warned] = manager.tasks;
   active.activity = { label: "Model response", warning: false, since: 0, timeoutMinutes: 10 };
   warned.activity = { label: "Tool: bash", warning: true, since: 0, timeoutMinutes: 10 };
   advance(71_000);
-  const lead = `🪶🤖🪶${(nbsp + "▫").repeat(2)} 🪶 10 🤖 ${nbsp}1`;
+  const lead = `🤖🤖🤖${(nbsp + "▫").repeat(2)} 🤖 11`;
   const core = `${lead} ≈$0.450 ⚠ ${nbsp}1:11`;
   const alert = "⚠ Tool: bash 1:11";
   function rendered(columns: number) {
@@ -832,11 +832,9 @@ test("aligned short fields keep tier totals, full partial amounts and warnings a
   assert.equal(rendered(visibleWidth(`${core} ${alert}`)), `${core} ${alert}`);
   assert.equal(rendered(visibleWidth(core)), core);
   assert.equal(rendered(visibleWidth(core) - 1), `${lead} ${nbsp.repeat(7)} ${nbsp}1:11`, "don't clip the subtotal icon");
-  const slots = "🪶🤖🪶" + (nbsp + "▫").repeat(2);
-  for (const columns of [27, 26]) {
-    assert.equal(rendered(columns), `${slots} 🪶 10 🤖 1 1:11`, "drop padding before clipping elapsed time");
-  }
-  assert.equal(rendered(23), `${slots} 🪶10🤖1 1:11`);
+  const slots = "🤖🤖🤖" + (nbsp + "▫").repeat(2);
+  assert.equal(rendered(21), `${slots} 🤖 11 1:11`, "drop padding before clipping elapsed time");
+  assert.equal(rendered(20), `${slots} 🤖11 1:11`);
   assert.equal(rendered(100), `${core} Model response ${alert}`);
   gate.resolve();
   await manager.collect(true);
@@ -858,36 +856,18 @@ test("inline stats align running and completed times without dangling separators
   assert.equal(lines[6], " #1  ✓ completed  ·  0:31  ·  53,183 tokens  ·  0 tool calls");
 });
 
-test("Light, Standard and legacy rows align elapsed times and tokens", async t => {
-  const { manager, click, overview } = setup(t);
-  for (const tier of [undefined, "standard", "light"] as const) {
-    manager.submit("check", undefined, async (_, record) => record(Promise.resolve({ tokens: 123 })), tier);
-  }
-  await manager.collect(true);
-  manager.restore(await manager.snapshot());
-  click("🪶 1 🤖 1 ∴ 1");
-  const lines = overview().filter(line => line.includes("123 tokens"));
-  assert.equal(lines.length, 3);
-  for (const [i, label] of ["🪶", "🤖", "∴"].entries()) {
-    assert.ok(lines[i].includes(label));
-    for (const value of ["0:00", "123 tokens"]) {
-      assert.equal(visibleWidth(lines[i].split(value)[0]), visibleWidth(lines[0].split(value)[0]));
-    }
-  }
-});
-
 test("profile headings follow each child through queue, narrow action rows and restored history", async t => {
   const { manager, tui, click, overview, target } = setup(t);
   tui.terminal.rows = 80;
   const gate = Promise.withResolvers<void>();
-  manager.submit("Investigate.", undefined, () => gate.promise, "standard", { model: "fixture/astra", thinking: "high" });
-  manager.submit("Run tests.", undefined, async () => {}, "light", { model: "fixture/org/terra", thinking: "off" });
+  manager.submit("Investigate.", undefined, () => gate.promise, { model: "fixture/astra", thinking: "high" });
+  manager.submit("Run tests.", undefined, async () => {}, { model: "fixture/org/terra", thinking: "off" });
   click("🤖");
   const rows = overview().slice(3);
   assert.match(rows[0], /^ #1  ● running  ·  🤖 astra  ·  high$/);
   assert.match(rows[1], /0:00 +· +0 tool calls +\[ Ask to wrap up \]/);
   assert.equal(rows[2], " Investigate.");
-  assert.match(rows[4], /^ #2  ○ queued +·  🪶 org\/terra  ·  off$/);
+  assert.match(rows[4], /^ #2  ○ queued +·  🤖 org\/terra  ·  off$/);
   assert.equal(rows[5], " Run tests.");
   const narrow = overview(26);
   assert.ok(narrow.every(line => visibleWidth(line) <= 26));
@@ -900,33 +880,33 @@ test("profile headings follow each child through queue, narrow action rows and r
   manager.restore(JSON.parse(JSON.stringify(await manager.snapshot())));
   const restored = overview().join("\n");
   assert.match(restored, /completed +·  🤖 astra  ·  high\n +0:00 +·  Wrapped up/);
-  assert.match(restored, /completed +·  🪶 org\/terra  ·  off/);
+  assert.match(restored, /completed +·  🤖 org\/terra  ·  off/);
   assert.doesNotMatch(restored, /fixture|Light|Standard/);
 });
 
-test("F3 independently previews and saves model and reasoning visibility without hiding the tier", async t => {
+test("F3 independently previews and saves model and reasoning visibility", async t => {
   const writes: View[] = [];
   const { manager, tui, click, overview, input } = setup(t, undefined, defaultView,
     async (_, view) => { writes.push(view); return true; });
   tui.terminal.rows = 80;
-  manager.submit("Check.", undefined, async () => {}, "light", { model: "fixture/terra", thinking: "medium" });
+  manager.submit("Check.", undefined, async () => {}, { model: "fixture/terra", thinking: "medium" });
   await manager.collect(true);
-  click("🪶");
+  click("🤖");
   for (const key of [f3, down, down, down, down]) input(key);
   assert.match(overview().join("\n"), /→ Model/);
   input(" ");
-  assert.match(overview()[2], /🪶  ·  medium/);
+  assert.match(overview()[2], /🤖  ·  medium/);
   input(down);
   assert.match(overview().join("\n"), /→ Reasoning/);
   input(" ");
-  assert.match(overview()[2], /🪶 +·  0:00/);
+  assert.match(overview()[2], /completed  ·  0:00/);
   input(up);
   input(" ");
-  assert.match(overview()[2], /🪶 terra$/);
+  assert.match(overview()[2], /🤖 terra$/);
   input(enter);
   await Promise.resolve();
   assert.deepEqual(writes, [{ ...defaultView, thinking: false }]);
-  assert.match(overview()[3], /🪶 terra$/);
+  assert.match(overview()[3], /🤖 terra$/);
 });
 
 test("each child shows its own known cost live, after failure and on restore", async t => {
@@ -987,7 +967,7 @@ test("F3 previews and saves Cost independently of tokens and the bottom bar", as
     async (_, view) => { writes.push(view); return true; });
   tui.terminal.rows = 80;
   manager.submit("Check", undefined, async (_, record) => record(Promise.resolve({ tokens: 123, cost: 0.42 })),
-    "light", { model: "fixture/terra", thinking: "medium" });
+    { model: "fixture/terra", thinking: "medium" });
   await manager.collect(true);
   click("≈$0.420");
   input(f3);

@@ -148,10 +148,10 @@ function writeLogs(dir: string) {
       const tasks = children.map(({ state, cost, overlap }) => {
         const taskId = ++id;
         const output = state === "completed" ? `Module ${taskId} loads its options twice.\n` + matches("Loader") : "Provider error.";
-        bash(`${cli} run 'Find where module ${taskId} loads options'`, `Light Child #${taskId} accepted.`);
+        bash(`${cli} run 'Find where module ${taskId} loads options'`, `Child #${taskId} accepted.`);
         bash(overlap ? "grep -rn loadOptions src" : "git status --short", overlap ? matches("loadOptions") : " M src/module-1.ts");
-        bash(`${cli} wait`, `Light Child #${taskId} ${state}:\n${output}`);
-        return { taskId, tier: "light", name: `Find where module ${taskId} loads options`, state, elapsed: 30000, output, cost };
+        bash(`${cli} wait`, `Child #${taskId} ${state}:\n${output}`);
+        return { taskId, name: `Find where module ${taskId} loads options`, state, elapsed: 30000, output, cost };
       });
       bash("sed -n 1,80p src/module-1.ts", matches("Reader"));
       message("assistant", [text("Done.")]);

@@ -10,7 +10,7 @@ export interface Row {
   cost: number; partialCost: boolean; damaged: boolean; childCost: number; contextGrowth: number;
 }
 
-const task = /pi-child\.cjs['"]?\s+run\s+(?:(?:--standard|--cwd\s+(?:'[^']*'|"[^"]*"|\S+)|--)\s+)*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.)+/g;
+const task = /pi-child\.cjs['"]?\s+run\s+(?:(?:--cwd\s+(?:'[^']*'|"[^"]*"|\S+)|--)\s+)*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.)+/g;
 const search = /(?:^|\n|;|&&|\|\|)\s*(?:git grep|rg|grep|find)\b(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\n;&|'"\\])*/g;
 
 // Search commands only, not output filtered through grep or words in a task.

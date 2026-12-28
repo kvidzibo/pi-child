@@ -7,15 +7,13 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { onExit } from "signal-exit";
 
-export type Command = { op: "run"; task: string; standard: boolean; cwd?: string } |
+export type Command = { op: "run"; task: string; cwd?: string } |
   { op: "wait" } | { op: "cancel"; id: number };
 
-export function usage(light: boolean) {
-  return `run ${light ? "[--standard] " : ""}[--cwd DIR] TASK | wait | cancel ID`;
-}
+export const usage = "run [--cwd DIR] TASK | wait | cancel ID";
 
 function parse(argv: unknown): Command {
-  const invalid = new Error("Usage: pi-child " + usage(true));
+  const invalid = new Error("Usage: pi-child " + usage);
   if (!Array.isArray(argv) || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) throw invalid;
   const [op, ...args] = argv;
   if (op === "wait" && !args.length) return { op };
@@ -23,16 +21,15 @@ function parse(argv: unknown): Command {
     return { op, id: +args[0] };
   }
   if (op !== "run") throw invalid;
-  let standard = false, cwd: string | undefined;
+  let cwd: string | undefined;
   while (args[0]?.startsWith("-")) {
     const option = args.shift();
     if (option === "--") break;
-    if (option === "--standard" && !standard) standard = true;
-    else if (option === "--cwd" && cwd === undefined && args[0] && !args[0].startsWith("--")) cwd = args.shift();
+    if (option === "--cwd" && cwd === undefined && args[0] && !args[0].startsWith("--")) cwd = args.shift();
     else throw invalid;
   }
   if (args.length !== 1 || !args[0].trim()) throw invalid;
-  return { op, standard, cwd, task: args[0] };
+  return { op, cwd, task: args[0] };
 }
 
 // One request per connection. A shell timeout releases its wait, never the

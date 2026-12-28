@@ -15,27 +15,21 @@ import { addPrice, UsageCounter, validCost, type ChildUsage, type Price } from "
 import { answerFd, spawnTask, waitForTask } from "./process.ts";
 import type { StallMonitor } from "./stalls.ts";
 
-// Light often slightly overshoots the length parents request, so cut later than that.
-export const lightRequestLimit = 3_000;
-const lightOutputLimit = 5_000;
+const outputLimit = 50_000;
+const captureLimit = outputLimit + captureMargin;
 
-function instructions({ commandTimeout, tier }: ChildControls, ruleIds: string[] = []) {
+function instructions({ commandTimeout }: ChildControls, ruleIds: string[] = []) {
   const timeout = `Shell timeouts are in seconds (${commandTimeout ? `default ${commandTimeout}` : "no default"}).`;
-  if (tier === "light") {
-    // Match enabled, visible rule IDs, never a preset name (local copies can be edited).
-    const rules = [
-      ["worker/implementation-only", "Never delegate."],
-      ["worker/report-results/light", "Only run assigned checks or gather facts. Don't edit source or fix failures. " +
-        "Report blockers and, for checks, commands and exit status."],
-    ];
-    const budget = "Give concise findings with file:line references or exact errors. " +
-      `Aim for ≤1600 characters; answers are truncated after ${lightOutputLimit}.`;
-    const prompt = [timeout, budget], fallback: string[] = [];
-    for (const [id, text] of rules) (ruleIds.includes(id) ? fallback : prompt).push(text);
-    return { prompt: prompt.join(" "), fallback: fallback.join(" ") || undefined };
-  }
-  return { prompt: "Never delegate. Complete and verify the task. Report changed files, checks, results and blockers briefly. " +
-    timeout + " On timeout check partial results; narrow the command or justify a longer timeout." };
+  // Match enabled, visible rule IDs, never a preset name (local copies can be edited).
+  const rules = [
+    ["worker/implementation-only", "Never delegate."],
+    ["worker/report-results/light", "Research, analyze or run checks as assigned. Don't edit source or fix failures. " +
+      "Report blockers and, for checks, commands and exit status."],
+  ];
+  const report = "Support findings with file:line references or exact errors. Follow the requested length; otherwise be concise.";
+  const prompt = [timeout, report], fallback: string[] = [];
+  for (const [id, text] of rules) (ruleIds.includes(id) ? fallback : prompt).push(text);
+  return { prompt: prompt.join(" "), fallback: fallback.join(" ") || undefined };
 }
 
 const guard = fileURLToPath(new URL("./guard.ts", import.meta.url));
@@ -137,10 +131,9 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     const args = [
       "--print", "--session-dir", sessionDir, "--session-id", sessionId,
       "--model", config.model, "--thinking", config.thinking,
-      "-e", guard,
+      "-e", guard, "--tools", "read,bash",
       "--append-system-prompt", prompt,
     ];
-    if (controls.tier === "light") args.push("--tools", "read,bash");
     if (plan?.extensions) args.push("--no-extensions", ...plan.extensions.flatMap(path => ["-e", path]));
     // Do not pass the parent's role or preset verification token to a fresh worker.
     const env = { ...process.env };
@@ -149,8 +142,6 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
     }
     // Claude Code defaults to a 1-hour cache, which costs more to write. Children never pause long enough to need it.
     if (process.env.CLAUDE_CODE_PROMPT_CACHE_TTL === undefined) env.CLAUDE_CODE_PROMPT_CACHE_TTL = "5m"; // Any casing on Windows.
-    const outputLimit = controls.tier === "light" ? lightOutputLimit : 50_000;
-    const captureLimit = outputLimit + captureMargin;
     const bundled = existsSync(cli);
     startupSafe = false;
     const child = await spawnTask(bundled ? process.execPath : "pi", bundled ? [cli, ...args] : args, {
@@ -158,8 +149,8 @@ export async function runChild(events: Events, ctx: ExtensionContext, config: Co
       env: { ...env, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT_DEPTH: "1",
         PI_CONTEXT_PRESET: plan?.preset, PI_CONTEXT_FINGERPRINT: plan?.fingerprint,
         PI_CHILD_DEADLINE_MS: String(controls.deadline), PI_CHILD_CAPTURE_LIMIT: String(captureLimit),
-        PI_CHILD_REWRITE_TARGET: String(controls.tier === "light" ? lightRequestLimit : 37_500),
-        PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_LIGHT_FALLBACK: fallback,
+        PI_CHILD_REWRITE_TARGET: "37500",
+        PI_CHILD_COMMAND_TIMEOUT: String(controls.commandTimeout), PI_CHILD_RULE_FALLBACK: fallback,
         PI_CHILD_MONITOR: monitor ? "1" : undefined,
         PI_CHILD_RETRY_MS: monitor?.settings.retry ? String(monitor.settings.modelRetry * 1000) : undefined,
         PI_CHILD_MODEL: config.model, PI_CHILD_THINKING: config.thinking,

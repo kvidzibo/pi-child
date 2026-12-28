@@ -14,7 +14,7 @@ const stats = (tasks: object[]) => ({ type: "custom", customType: "pi-child-stat
 
 test("eval counts searches, not filters or delegated text", () => {
   assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run 'Look; rg foo'; rg -n bar src | head"), ["rg -n bar src "]);
-  assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run --cwd '/a b' --standard -- '- Check; rg foo src'"), []);
+  assert.deepEqual(searches("node '/tmp/x/pi-child.cjs' run --cwd '/a b' -- '- Check; rg foo src'"), []);
   assert.deepEqual(searches(`node '/tmp/x/pi-child.cjs' run 'Check the caller'"'"'s code; rg foo src'`), []);
   assert.deepEqual(searches("rg 'foo|spawnTask' src | head"), ["rg 'foo|spawnTask' src "]);
   assert.deepEqual(searches("npm test | grep fail"), []);
@@ -37,7 +37,7 @@ test("eval reads every stats entry and compares parent searches with its childre
   assert.equal(measure("search", [parent[0], parent[4]], [children[0], children[0]]).launches, 1);
   // A killed parent leaves no stats, only the CLI's reply and the transcripts.
   const reply = { type: "message", id: "r", parentId: null, timestamp: at(11), message: { role: "toolResult", toolCallId: "c", toolName: "bash",
-    content: [{ type: "text", text: "Light Child #1 accepted.\nLight Child #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
+    content: [{ type: "text", text: "Child #1 accepted.\nChild #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
   const killed = measure("search", [parent[1], reply], children);
   assert.deepEqual([killed.launches, killed.childCost], [2, 1.5]);
   assert.equal(measure("known", [parent[1]], children).needless, true);
