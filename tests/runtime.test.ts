@@ -1113,7 +1113,7 @@ test("direct tools validate, share limits, cancel queued work and return reports
     call("badcwd", { task: "wrong", cwd: "" });
     call("badid", { cancel: 0 }, "pi_child_wait");
     call("first", { task: "check" });
-    call("second", { task: "debug", cwd: "../work" });
+    call("second", { task: "debug", cwd: "../work", model: "fixture/helper" });
     call("queued", { task: "cancel this" });
     call("cancel", { cancel: 3 }, "pi_child_wait");
     call("blocked", { task: "no launch left" });
@@ -1122,7 +1122,7 @@ test("direct tools validate, share limits, cancel queued work and return reports
     complete(res, model, "", calls);
     return true;
   });
-  const fixture = provider("models", "parent", "worker");
+  const fixture = provider("models", "parent", "worker", "helper");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
   await writeFile(join(agent, "pi-child.json"), JSON.stringify({ agentInterface: "tools",
     model: "fixture/worker", thinking: "off",
@@ -1144,17 +1144,18 @@ test("direct tools validate, share limits, cancel queued work and return reports
   const messages = parents.at(-1)!.messages;
   const reply = (id: string) => messageText(messages.find(m => m.tool_call_id === id)?.content);
   assert.match(reply("blank"), /non-empty task/);
-  for (const id of ["invalid", "extra", "badcwd", "badid"]) assert.match(reply(id), /validation/i);
+  for (const id of ["invalid", "badcwd", "badid"]) assert.match(reply(id), /validation/i);
+  assert.match(reply("extra"), /Child model "other" unavailable/);
   assert.match(reply("first"), /Child #1 accepted/);
   assert.match(reply("second"), /Child #2 accepted/);
   assert.match(reply("queued"), /Child #3 accepted/);
   assert.match(reply("cancel"), /Child #3 failed: Stopped by parent/);
   assert.match(reply("blocked"), /launch limit reached/);
-  assert.match(reply("wait"), /Child #1 completed:.*worker answer.*Child #2 completed:.*worker answer/s);
+  assert.match(reply("wait"), /Child #1 completed:.*worker answer.*Child #2 completed:.*helper answer/s);
   assert.equal(reply("again"), "No outstanding children.");
   assert.deepEqual(autoResults(parents.at(-1)), []);
   const workers = requests.filter(r => r.model !== "parent");
-  assert.deepEqual(workers.map(r => r.model), ["worker", "worker"]);
+  assert.deepEqual(workers.map(r => r.model), ["worker", "helper"]);
   assert.match(parentGuidance(workers[1]), /\/work\b/);
   for (const worker of workers) {
     assert.doesNotMatch(JSON.stringify(worker), /pi_child|pi-child\.cjs|child_cli/);

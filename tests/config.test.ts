@@ -954,6 +954,21 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
   }
 });
 
+test("a model chosen for one child uses the closest supported thinking level", () => {
+  const base = { provider: "fixture", api: "openai-completions", baseUrl: "http://localhost" };
+  const models = [{ ...base, id: "large", reasoning: true }, { ...base, id: "plain", reasoning: false }];
+  const ctx = { modelRegistry: { getAvailable: () => models, getRegisteredProviderIds: () => [] } } as unknown as ExtensionContext;
+  const settings: Settings = { ...defaults, model: "fixture/large", thinking: "high" };
+  const pick = (model?: string) => {
+    const config = configured(ctx, settings, model);
+    return config && [config.model, config.thinking];
+  };
+  assert.deepEqual(pick(), ["fixture/large", "high"]);
+  assert.deepEqual(pick("fixture/plain"), ["fixture/plain", "off"]);
+  assert.equal(pick("fixture/missing"), undefined);
+  assert.equal(configured(ctx, { ...settings, model: "fixture/plain" }), undefined);
+});
+
 test("launch choices override only the model and thinking level", () => {
   assert.deepEqual(launchOverrides(""), {});
   assert.deepEqual(launchOverrides('{"thinking":"max","light":{"model":"b/tiny"}}'), { thinking: "max" });

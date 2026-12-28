@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
+import { clampThinkingLevel, getSupportedThinkingLevels, type ModelThinkingLevel } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, ModelSelectorComponent, type ExtensionCommandContext, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readBar, type BarItem } from "./bar.ts";
 import { defaultView, readView, type View } from "./view.ts";
@@ -211,13 +211,16 @@ function childModel(ctx: ExtensionContext, id: string | undefined) {
 
 export type Configured = NonNullable<ReturnType<typeof configured>>;
 
-export function configured(ctx: ExtensionContext, settings: Partial<Profile>) {
+export function configured(ctx: ExtensionContext, settings: Partial<Profile>, override?: string) {
   if (!settings.thinking) return;
-  const { model, levels } = childModel(ctx, settings.model);
-  if (!model || !levels.includes(settings.thinking)) return;
+  const { model, levels } = childModel(ctx, override ?? settings.model);
+  if (!model) return;
+  // The saved level was chosen for the saved model. Use the closest one an override supports.
+  const thinking = override ? clampThinkingLevel(model, settings.thinking as ModelThinkingLevel) : settings.thinking;
+  if (!levels.includes(thinking)) return;
   // Snapshot the selected child's route at submission, before the task can queue.
   const { provider, api, baseUrl } = model;
-  return { model: modelId(model), thinking: settings.thinking, provider, api, baseUrl,
+  return { model: modelId(model), thinking, provider, api, baseUrl,
     ...(settings.contextPreset && { contextPreset: settings.contextPreset }),
     requiresProvider: ctx.modelRegistry.getRegisteredProviderIds().includes(provider) };
 }

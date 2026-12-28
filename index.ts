@@ -88,11 +88,12 @@ export default function piChild(pi: ExtensionAPI) {
       current.tasks.some(task => task.taskId === result.taskId && task.controller));
   }
 
-  function launch(ctx: ExtensionContext, { task, cwd }: { task: string; cwd?: string }, call: string) {
+  function launch(ctx: ExtensionContext, { task, cwd, model }: { task: string; cwd?: string; model?: string }, call: string) {
     if (!manager) throw new Error("Pi Child is disabled.");
     if (!task.trim() || task.includes("\0")) throw new Error("Provide a non-empty task without NUL characters.");
     if (cwd !== undefined && (!cwd || cwd.includes("\0"))) throw new Error("Invalid child working directory.");
-    const config = configured(ctx, settings);
+    const config = configured(ctx, settings, model);
+    if (!config && model) throw new Error(`Child model ${JSON.stringify(model)} unavailable. Use provider/id from pi --list-models.`);
     if (!config) throw new Error("Child model or thinking level unavailable. Check /pi-child.");
     const directory = resolve(ctx.cwd, cwd ?? ".");
     const taskId = manager.submit(task, ctx.signal, (...args) =>
@@ -149,6 +150,7 @@ export default function piChild(pi: ExtensionAPI) {
       parameters: Type.Object({
         task: Type.String({ minLength: 1, description: "Task, limits, deliverable." }),
         cwd: Type.Optional(Type.String({ minLength: 1, description: "Absolute or parent-relative." })),
+        model: Type.Optional(Type.String({ minLength: 1 })),
       }, { additionalProperties: false }),
       async execute(_id, args, signal, _update, ctx) {
         // A nested tool's signal can expire when its codemode script returns.
