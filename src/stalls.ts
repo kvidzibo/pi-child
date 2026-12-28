@@ -28,7 +28,16 @@ export function toolLabel(name: string, args: unknown) {
 // A single next-deadline timer per child, independent of UI refreshes and
 // streaming traffic. Claim notices at delivery, not when the threshold fires:
 // a slow parent may never need to hear about a transient incident.
+export interface Retry {
+  cause: "startup" | "model";
+  /** Time from leaving the queue until the replacement started. */
+  elapsedMs: number;
+  /** Absent if the first attempt stalled before a worker was launched. */
+  firstSessionId?: string;
+}
+
 export class StallMonitor {
+  retry?: Retry;
   readonly settings: StallSettings;
   private start: number;
   private minutes: number;

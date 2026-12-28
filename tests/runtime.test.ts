@@ -737,7 +737,7 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
     defaultProvider: "fixture", defaultModel: "parent", retry: { enabled: false },
   }));
   function print(args: string[], cwd = parent, agentDir = agent, extra: NodeJS.ProcessEnv = {}) {
-    const result = promisify(execFile)(process.execPath, [cli, "--no-session", ...args], {
+    const result = promisify(execFile)(process.execPath, [cli, ...(args.includes("--session-dir") ? [] : ["--no-session"]), ...args], {
       cwd, signal: t.signal, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...extra },
     });
     result.child.stdin?.end();
@@ -1776,6 +1776,23 @@ test("a guard rejection stays free through startup and execution deadlines durin
   assert.equal(await readFile(join(work, "attempts"), "utf8"), "xx", "neither rejection should retry");
 });
 
+// Retry details belong in the saved parent session, never in the model's input.
+async function assertRetry(agent: string, sessions: string, parentRequests: unknown[], cause: string, minMs: number) {
+  const [file] = await readdir(sessions);
+  const entries = (await readFile(join(sessions, file), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const reports = entries.flatMap(entry => entry.type === "custom_message" ? [entry.details] : entry.message?.details?.piChild ?? []);
+  const { retry, sessionId } = reports.find(details => details?.retry) ?? assert.fail("no retry details in the parent session");
+  assert.equal(retry.cause, cause);
+  assert.ok(retry.elapsedMs >= minMs && retry.elapsedMs < 30_000, String(retry.elapsedMs));
+  assert.match(retry.firstSessionId, /^[0-9a-f-]{36}$/);
+  assert.notEqual(retry.firstSessionId, sessionId);
+  assert.ok(!JSON.stringify(parentRequests).includes(retry.firstSessionId));
+  if (cause === "model") {
+    const transcripts = await readdir(join(agent, "pi-child", "sessions", entries[0].id));
+    assert.ok(transcripts.some(name => name.endsWith(`_${retry.firstSessionId}.jsonl`)), "the first transcript is traceable");
+  }
+}
+
 for (const recover of [true, false]) {
   test(`startup watchdog ${recover ? "recovers" : "fails explicitly"} within one launch`, { timeout: 30000 }, async t => {
     const { agent, work, requests, provider, print } = await delegationFixture(t);
@@ -1793,9 +1810,11 @@ for (const recover of [true, false]) {
         });
       }
     `);
-    const { stderr } = await print(["--no-approve", "-p", "delegate"]);
+    const sessions = join(work, "sessions");
+    const { stderr } = await print(["--session-dir", sessions, "--no-approve", "-p", "delegate"]);
     const result = messageText(requests.filter(r => r.model === "parent").at(-1)!.messages.at(-1).content);
     assert.equal(await readFile(join(work, "attempts"), "utf8"), "xx", result + stderr);
+    await assertRetry(agent, sessions, requests.filter(r => r.model === "parent"), "startup", 3000);
     assert.equal(requests.filter(r => r.model === "worker").length, recover ? 1 : 0);
     assert.match(result, recover ? /Child #1 completed:.*worker answer/s : /Child #1 failed:.*startup on retry timed out after 3s/s);
   });
@@ -1951,10 +1970,14 @@ async function stalledDelegation(t: TestContext, scenario: "recover" | "exhaust"
   }
   await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off", launches: 1,
     stalls: { ...defaultStalls, modelWarn: 0, modelRetry: 2, retryNotify: 1, toolWarn: 0, toolNotify: 1 } }));
-  const { stderr } = await print(["--no-approve", "-p", "delegate"]);
+  const sessions = join(work, "sessions");
+  const { stderr } = await print(["--session-dir", sessions, "--no-approve", "-p", "delegate"]);
   const parent = requests.filter(r => r.model === "parent").at(-1)!;
   const result = messageText(parent.messages.at(-1).content);
   assert.equal(workerRequests, 2, result + stderr);
+  if (scenario !== "after tool") {
+    await assertRetry(agent, sessions, requests.filter(r => r.model === "parent"), "model", 2000);
+  }
   assert.ok(parent.messages.some(m => m.tool_call_id === "wait"), "parent must exercise CLI wait");
   const workers = requests.filter(r => r.model === "worker");
   if (scenario === "exhaust") {

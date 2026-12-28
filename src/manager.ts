@@ -2,12 +2,13 @@ import { addAbortListener } from "node:events";
 import type { Configured, Settings } from "./config.ts";
 import { validCost, type ChildUsage } from "./usage.ts";
 import { defaultStalls } from "./stall-settings.ts";
-import { monotonicMs, StallMonitor, type Activity } from "./stalls.ts";
+import { monotonicMs, StallMonitor, type Activity, type Retry } from "./stalls.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
 type State = "queued" | "running" | "completed" | "failed";
 
-export type Outcome<T> = { taskId: number } & ({ value: T } | { error: string; cancelled: boolean } | { notice: string });
+export type Outcome<T> = { taskId: number } & (
+  ({ value: T } | { error: string; cancelled: boolean }) & { retry?: Retry } | { notice: string });
 export interface ChildControls {
   deadline: number;
   commandTimeout: number;
@@ -379,14 +380,15 @@ export class Manager<T = unknown> {
         task.output = value.text;
       }
       task.state = "completed";
-      return { taskId, value };
+      return { taskId, value, ...(task.monitor?.retry && { retry: task.monitor.retry }) };
     } catch (error) {
       let message = error instanceof Error ? error.message : String(error);
       if (error instanceof DOMException && error.name === "TimeoutError" && task.activity) {
         message += ` (last activity: ${task.activity.label}; ${task.monitor?.completed} tools completed)`;
       }
       task.output = message;
-      return { taskId, error: message, cancelled: signal.aborted && !task.killed };
+      return { taskId, error: message, cancelled: signal.aborted && !task.killed,
+        ...(task.monitor?.retry && { retry: task.monitor.retry }) };
     } finally {
       cleanup?.[Symbol.dispose]();
       task.monitor?.stop();
