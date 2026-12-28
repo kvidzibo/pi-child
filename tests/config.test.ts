@@ -952,9 +952,48 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
 
 test("launch choices override saved models without dropping the Light preset", () => {
   const saved: Settings = { ...defaults, model: "a/large", thinking: "high", light: { model: "a/small", thinking: "low", contextPreset: "Lean" } };
-  assert.deepEqual(launchOverrides(saved, undefined), {});
+  assert.deepEqual(launchOverrides(saved, ""), {});
   assert.deepEqual(launchOverrides(saved, '{"thinking":"max","light":{"model":"b/tiny"}}'),
     { thinking: "max", light: { model: "b/tiny", thinking: "low", contextPreset: "Lean" } });
   assert.throws(() => launchOverrides(defaults, '{"light":{"model":"b/tiny"}}'), /both a model and a thinking level/);
-  for (const source of ["{", "null", '{"model":1}', '{"light":null}']) assert.throws(() => launchOverrides(saved, source), /Invalid PI_CHILD_LAUNCH/);
+  for (const source of ["{", "null", "[]", '{"model":1}', '{"light":null}', '{"light":"b/tiny"}', '{"light":[]}']) assert.throws(() => launchOverrides(saved, source), /Invalid PI_CHILD_LAUNCH/);
+});
+
+test("invalid launch choices keep Pi Child off through reloads and menu edits", async t => {
+  const file = join(agent, "pi-child.json");
+  const previous = process.env.PI_CHILD_LAUNCH;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CHILD_LAUNCH;
+    else process.env.PI_CHILD_LAUNCH = previous;
+    await rm(file, { force: true });
+  });
+  await writeFile(file, JSON.stringify({ model: "a/large", thinking: "high" }));
+  process.env.PI_CHILD_LAUNCH = "{";
+  const warnings: string[] = [];
+  const choices = ["Max concurrent"];
+  const ctx = { hasUI: true, sessionManager: {}, ui: {
+    notify: (message: string) => warnings.push(message),
+    input: () => "7",
+    select(_title: string, items: string[]) {
+      const choice = choices.shift();
+      return choice && items.find(item => item.startsWith(choice));
+    },
+  } } as unknown as ExtensionCommandContext;
+  const load = () => {
+    const handlers: Record<string, Function> = {};
+    let open!: Function;
+    registerParent({
+      events: noContext,
+      getActiveTools() { assert.fail("invalid launch choices must not enable the CLI"); },
+      on(name: string, fn: Function) { handlers[name] = fn; },
+      registerCommand(_name: string, command: { handler: Function }) { open = command.handler; },
+    } as unknown as ExtensionAPI);
+    return { handlers, open };
+  };
+  const first = load();
+  await first.handlers.session_start({ reason: "startup" }, ctx);
+  await first.open("", ctx);
+  await first.handlers.session_shutdown({ reason: "reload" }, ctx);
+  await load().handlers.session_start({ reason: "reload" }, ctx);
+  assert.deepEqual(warnings, Array(3).fill("Pi Child not enabled: Invalid PI_CHILD_LAUNCH."));
 });

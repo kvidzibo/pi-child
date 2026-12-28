@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliFile, openCli, usage, type Command } from "./src/cli.ts";
-import { configured, defaults, launchOverrides, loadSettings, menu, saveView, SessionSettings, type Settings } from "./src/config.ts";
+import { configured, defaults, loadSettings, menu, saveView, SessionSettings, type Settings } from "./src/config.ts";
 import { registerSources } from "./src/context.ts";
 import { Manager, tierLabel, type Outcome, type Tier } from "./src/manager.ts";
 import { lightRequestLimit, runChild } from "./src/runner.ts";
@@ -355,21 +355,17 @@ export default function piChild(pi: ExtensionAPI) {
   type Host = { [handoff]?: Partial<Settings> };
   pi.on("session_start", async ({ reason }, ctx) => {
     try {
-      if (reason === "reload") {
-        const host = ctx.sessionManager as Host;
-        if (host[handoff]) scope.overrides = host[handoff];
+      const host = ctx.sessionManager as Host;
+      if (reason === "reload" && host[handoff]) {
+        // Includes the launch choices and any edits made since.
+        scope.overrides = host[handoff];
         delete host[handoff];
-      }
-      let loaded = manager ? settings : await loadSettings(scope);
-      // A reload hands over the live overrides, including edits made since launch.
-      if (!manager && reason !== "reload") {
-        scope.overrides = launchOverrides(loaded);
-        loaded = scope.effective(loaded);
-      }
+      } else if (!manager) scope.launchPending = true;
+      const loaded = manager ? settings : await loadSettings(scope);
       // Concurrent binds can both reach the await. Only the first installs
       // observers, but every bind can replace the UI.
       if (!manager) {
-        settings = loaded;
+        settings = scope.applyLaunch(loaded);
         if (!ready(ctx)) throw new Error("Select an available model and thinking level in /pi-child.");
         start(ctx);
       }
@@ -382,7 +378,7 @@ export default function piChild(pi: ExtensionAPI) {
   let editing: AbortController | undefined;
   pi.on("session_shutdown", ({ reason }, ctx) => {
     editing?.abort();
-    if (reason === "reload") (ctx.sessionManager as Host)[handoff] = scope.overrides;
+    if (reason === "reload" && !scope.launchPending) (ctx.sessionManager as Host)[handoff] = scope.overrides;
     scope.overrides = {};
     return stop(reason === "reload");
   });
@@ -617,6 +613,12 @@ export default function piChild(pi: ExtensionAPI) {
                 "Agent interface saved. Use /reload or start a new session to switch.", "info");
           }
           if (!manager) {
+            try {
+              settings = scope.applyLaunch(next);
+            } catch (error) {
+              warnUnavailable(ctx, (error as Error).message);
+              return;
+            }
             if (ready(ctx)) {
               start(ctx);
               bindStatus(ctx);

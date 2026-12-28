@@ -58,9 +58,10 @@ PI_CHILD_LAUNCH='{"model":"provider/large","thinking":"high","light":{"model":"p
 
 Every key is optional; omitted ones use the saved settings. If Light is not set
 up, give both its model and thinking level. The choices act as session overrides
-and also apply after `/new`, `/resume` and forks in that process. An invalid value
-shows a warning and Pi Child does not start. A worker whose model or thinking
-level is unavailable fails when launched.
+and also apply after `/new`, `/resume` and forks in that process. With an invalid value,
+Pi Child warns and does not start until you relaunch Pi without it. A worker
+whose model or thinking level is unavailable can't be used; if neither worker is
+usable, Pi Child does not start.
 
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit

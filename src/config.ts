@@ -98,9 +98,19 @@ function parseSettings(source: string | undefined) {
 export class SessionSettings {
   sessionOnly = false;
   overrides: Partial<Settings> = {};
+  // Launch choices wait for readable saved settings, and stay pending while invalid.
+  launchPending = false;
 
   effective(saved: Settings): Settings {
     return { ...saved, ...this.overrides };
+  }
+
+  applyLaunch(saved: Settings): Settings {
+    if (this.launchPending) {
+      this.overrides = { ...launchOverrides(saved), ...this.overrides };
+      this.launchPending = false;
+    }
+    return this.effective(saved);
   }
 }
 
@@ -115,25 +125,28 @@ export async function loadSettings(session = new SessionSettings()): Promise<Set
 // session overrides, so /pi-child shows them and saved settings stay unchanged.
 export function launchOverrides(saved: Settings, source = process.env.PI_CHILD_LAUNCH): Partial<Settings> {
   if (!source) return {};
-  let launch: { model?: unknown; thinking?: unknown; light?: { model?: unknown; thinking?: unknown } } | null = null;
+  let launch: unknown;
   try {
     launch = JSON.parse(source);
   } catch {
     // Reported below with other invalid values.
   }
-  const pick = (from: { model?: unknown; thinking?: unknown }) => {
+  const invalid = "Invalid PI_CHILD_LAUNCH.";
+  const pick = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(invalid);
+    const from = value as Record<string, unknown>;
     const picked: Partial<Pick<Profile, "model" | "thinking">> = {};
     for (const key of ["model", "thinking"] as const) {
       const value = from[key];
       if (value === undefined) continue;
-      if (!validName(value)) throw new Error("Invalid PI_CHILD_LAUNCH.");
+      if (!validName(value)) throw new Error(invalid);
       picked[key] = value;
     }
     return picked;
   };
-  if (!launch || typeof launch !== "object" || launch.light === null) throw new Error("Invalid PI_CHILD_LAUNCH.");
   const overrides: Partial<Settings> = pick(launch);
-  const picked = pick(launch.light ?? {});
+  const { light = {} } = launch as { light?: unknown };
+  const picked = pick(light);
   if (Object.keys(picked).length) {
     const { model, thinking, ...rest } = { ...saved.light, ...picked };
     if (!model || !thinking) throw new Error("Choose both a model and a thinking level for Light, or set up Light in /pi-child.");
