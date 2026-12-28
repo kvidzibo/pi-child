@@ -20,19 +20,19 @@ For example, with the install path in place of `<pi-child>`:
 ```sh
 node '<pi-child>/src/pi-child.cjs' run 'Run the unit tests and summarize failures'
 node '<pi-child>/src/pi-child.cjs' run --cwd ../fix 'Find out why the login test is flaky'
-node '<pi-child>/src/pi-child.cjs' run --model provider/large 'Audit the lock handling'
+node '<pi-child>/src/pi-child.cjs' run --model opus 'Audit the lock handling'
 node '<pi-child>/src/pi-child.cjs' wait
 node '<pi-child>/src/pi-child.cjs' cancel 4
 ```
 
-- `run [--cwd DIR] [--model PROVIDER/ID] TASK` accepts one quoted task. Use `--` before a
+- `run [--cwd DIR] [--model NAME] TASK` accepts one quoted task. Use `--` before a
   task starting with a dash. The CLI
   returns a task ID immediately, even if queued.
   Supply context: the child doesn't see the parent conversation.
-- `--model` (or `model` with Direct tools) uses another available model for that
-  child only. List IDs with `pi --list-models`. It keeps the configured thinking
-  level, or the closest one the model supports, and the Pi Context preset. An
-  unavailable model is rejected without using a launch.
+- `--model` (or `model` with Direct tools) uses one of your
+  [named models](settings.md#named-models) for that child. Without it, the child
+  uses the default model. An unknown name or unavailable model is rejected
+  without using a launch.
 - `wait` blocks until the outstanding children finish or an activity notice is
   ready. Pi puts the reports in the wait tool result. Wait again after a
   notice before relying on unfinished work. The parent is told to give `wait` a

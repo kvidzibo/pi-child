@@ -61,6 +61,19 @@ Once you save a valid model and thinking level, Pi Child starts immediately
 and automatically in every parent session, including after `/new`, `/resume`,
 forks and reloads. Child sessions get neither delegation interface nor the menu.
 
+## Named models
+
+The **Model** and **Thinking** settings are the default for every child. Under
+**/pi-child → Named models**, add names such as `opus`, each with its own model
+and thinking level. Then ask for one: "Use an opus child to review the locking".
+Named models use the same Pi Context preset as the default.
+
+They are saved under `models` in `pi-child.json`:
+
+```json
+{ "models": { "opus": { "model": "provider/large", "thinking": "high" } } }
+```
+
 ## Agent interface
 
 Choose **/pi-child → Agent interface** to change how the parent delegates.

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliFile, openCli, usage, type Command } from "./src/cli.ts";
-import { configured, defaults, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "./src/config.ts";
+import { configured, defaults, loadSettings, menu, migrateLight, namedModel, saveView, SessionSettings, type Settings } from "./src/config.ts";
 import { registerSources } from "./src/context.ts";
 import { Manager, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
@@ -92,9 +92,8 @@ export default function piChild(pi: ExtensionAPI) {
     if (!manager) throw new Error("Pi Child is disabled.");
     if (!task.trim() || task.includes("\0")) throw new Error("Provide a non-empty task without NUL characters.");
     if (cwd !== undefined && (!cwd || cwd.includes("\0"))) throw new Error("Invalid child working directory.");
-    const config = configured(ctx, settings, model);
-    if (!config && model) throw new Error(`Child model ${JSON.stringify(model)} unavailable. Use provider/id from pi --list-models.`);
-    if (!config) throw new Error("Child model or thinking level unavailable. Check /pi-child.");
+    const config = configured(ctx, model ? namedModel(settings, model) : settings);
+    if (!config) throw new Error(`Child model ${model ? model + " " : ""}or thinking level unavailable. Check /pi-child.`);
     const directory = resolve(ctx.cwd, cwd ?? ".");
     const taskId = manager.submit(task, ctx.signal, (...args) =>
       runChild(pi.events, ctx, config, task, directory, ...args), config);
