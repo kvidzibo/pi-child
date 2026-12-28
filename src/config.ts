@@ -22,7 +22,10 @@ interface Profile {
   contextPreset?: string;
 }
 
+type NamedModels = Record<string, Pick<Profile, "model" | "thinking">>;
+
 export interface Settings extends Partial<Profile> {
+  models?: NamedModels;
   agentInterface: "cli" | "tools";
   bottomBar?: BarItem[];
   view?: View;
@@ -52,6 +55,20 @@ async function readSource(file: string) {
 
 function validName(name: unknown): name is string {
   return typeof name === "string" && !!name.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(name);
+}
+
+// Names go into shell commands and error messages, so keep them to one plain word.
+function validAlias(name: string) {
+  return /^[a-z0-9][\w.-]*$/i.test(name);
+}
+
+function readModels(raw: unknown): NamedModels | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const entries = Object.entries(raw).flatMap(([name, value]) => {
+    const { model, thinking } = Object(value);
+    return validAlias(name) && validName(model) && validName(thinking) ? [[name, { model, thinking }] as const] : [];
+  });
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 // Light used to be the default child type, so its profile replaces the Standard one.
@@ -87,11 +104,13 @@ function parseSettings(source: string | undefined) {
   const bottomBar = readBar(raw?.bottomBar);
   const view = readView(raw?.view);
   const stalls = readStalls(raw?.stalls);
+  const models = readModels(raw?.models);
   const settings: Settings = {
     agentInterface: raw?.agentInterface === "tools" ? "tools" : defaults.agentInterface,
     ...(bottomBar && { bottomBar }),
     ...(view && { view }),
     ...(stalls && { stalls }),
+    ...(models && { models }),
     contextPreset,
     model: typeof raw?.model === "string" ? raw.model : undefined,
     thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
@@ -211,6 +230,13 @@ function childModel(ctx: ExtensionContext, id: string | undefined) {
 
 export type Configured = NonNullable<ReturnType<typeof configured>>;
 
+// A named model replaces the default model and thinking level for one child.
+export function namedModel(settings: Settings, name: string): Settings {
+  const models = settings.models ?? {};
+  if (Object.hasOwn(models, name)) return { ...settings, ...models[name] };
+  throw new Error(`Unknown child model ${JSON.stringify(name)}. Named models in /pi-child: ${Object.keys(models).join(", ") || "none"}.`);
+}
+
 export function configured(ctx: ExtensionContext, settings: Partial<Profile>) {
   if (!settings.thinking) return;
   const { model, levels } = childModel(ctx, settings.model);
@@ -255,6 +281,55 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   } finally {
     ui.setWidget("pi-child-model", undefined);
   }
+}
+
+async function selectProfile(ctx: ExtensionContext, current: string | undefined, pick: boolean) {
+  const model = pick ? await selectModel(ctx, current) : current;
+  if (pick && !model) return;
+  const { levels } = childModel(ctx, model);
+  if (!model || !levels.length) {
+    ctx.ui.notify("Select an available child model first.", "warning");
+    return;
+  }
+  const thinking = await ctx.ui.select("Thinking  ·  " + model, levels);
+  return thinking ? { model, thinking } : undefined;
+}
+
+async function editModels(ctx: ExtensionContext, initial: NamedModels | undefined, signal: AbortSignal,
+  save: (models: NamedModels | undefined) => Promise<boolean>) {
+  const { ui } = ctx;
+  const add = "Add a model";
+  let models = initial ?? {};
+  while (!signal.aborted) {
+    const names = Object.keys(models);
+    const rows = names.map(name => `${name.padEnd(15)} ${models[name].model}  ·  ${models[name].thinking}`);
+    const choice = await ui.select("Named models", [...rows, add], { signal });
+    if (!choice || signal.aborted) break;
+    let name: string | undefined = names[rows.indexOf(choice)];
+    const next = { ...models };
+    let action = "Change model";
+    if (name) {
+      const selected = await ui.select(name, [action, "Remove"], { signal });
+      if (!selected) continue;
+      action = selected;
+    } else {
+      name = (await ui.input("Name, such as opus", "", { signal }))?.trim();
+      if (name === undefined) continue;
+      if (!validAlias(name) || Object.hasOwn(models, name)) {
+        ui.notify("Enter a new name using letters, digits, dots, dashes or underscores.", "warning");
+        continue;
+      }
+    }
+    if (action === "Remove") delete next[name];
+    else {
+      const profile = await selectProfile(ctx, models[name]?.model, true);
+      if (!profile) continue;
+      next[name] = profile;
+    }
+    if (!await save(Object.keys(next).length ? next : undefined)) return false;
+    models = next;
+  }
+  return true;
 }
 
 interface TaskSummary {
@@ -340,6 +415,8 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       : "Select an available child model first.", settings.model ? "open" : "select");
     const preset = settings.contextPreset ?? (names ? "Default" : undefined);
     if (preset !== undefined) add("contextPreset", "Pi Context", preset, "Choose the child preset, such as a saved copy of Bundled · Light Worker.");
+    add("models", "Named models", Object.keys(settings.models ?? {}).join(", ") || "None",
+      "Name models, such as opus, so you can ask for one by name. Other children use the default above.");
     add("agentInterface", "Agent interface", interfaces[settings.agentInterface],
       "Choose CLI or direct tools. Use /reload to switch a running parent.", "open", true);
     add("concurrency", "Max concurrent children", settings.concurrency,
@@ -401,6 +478,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!await editStalls(ui, settings.stalls, signal, stalls => apply({ stalls }))) return;
       continue;
     }
+    if (field === "models") {
+      if (!await editModels(ctx, settings.models, signal, models => apply({ models }))) return;
+      continue;
+    }
     if (field === "tasks") {
       const current = activity();
       if (!current.length) continue;
@@ -426,20 +507,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (selected === undefined || !choices.includes(selected)) continue;
       patch.contextPreset = selected;
     } else if (field === "model" || field === "thinking") {
-      let model = settings.model;
-      if (field === "model") {
-        model = await selectModel(ctx, model);
-        if (!model) continue;
-      }
-      const { levels } = childModel(ctx, model);
-      if (!model || !levels.length) {
-        ui.notify("Select an available child model first.", "warning");
-        continue;
-      }
-      const thinking = await ui.select("Thinking  ·  " + model, levels);
-      if (!thinking) continue;
+      const profile = await selectProfile(ctx, settings.model, field === "model");
+      if (!profile) continue;
       // Always check model and thinking together for concurrent edits.
-      Object.assign(patch, { model, thinking });
+      Object.assign(patch, profile);
     } else if (field === "view") {
       const view = await editView(ui, settings.view ?? defaultView, history, signal);
       if (!view) continue;

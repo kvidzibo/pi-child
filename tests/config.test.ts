@@ -10,7 +10,7 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
-import { configured, defaults, launchOverrides, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { configured, defaults, launchOverrides, loadSettings, menu, migrateLight, namedModel, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -720,7 +720,7 @@ test("scope switches persist only the preference and keep saved edits separate f
     },
     (screen, key) => {
       assert.match(screen(), /→ Apply changes to +This session only/);
-      key("j", "j", "j", "j");
+      key("j", "j", "j", "j", "j");
       assert.match(screen(), /→ Max concurrent children/);
       key("\r");
     },
@@ -746,7 +746,7 @@ test("scope switches persist only the preference and keep saved edits separate f
     },
     (screen, key) => {
       assert.match(screen(), /Max concurrent children +3 +\(session: 2\)/);
-      key("j", "j", "j", "j", "j", "\r");
+      key("j", "j", "j", "j", "j", "j", "\r");
     },
     (_, key) => key("\x1b"),
   ], "12");
@@ -757,7 +757,7 @@ test("scope switches persist only the preference and keep saved edits separate f
   assert.equal(saved.launches, 12);
   assert.equal(saved.view, undefined);
 
-  await open([(_, key) => key("j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
+  await open([(_, key) => key("j", "j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
   assert.equal(changes.at(-1)?.concurrency, 4);
   assert.deepEqual(session.overrides, { view: custom });
 });
@@ -817,7 +817,7 @@ test("guided Children list previews branch history and shares saved views with F
     assert.match(screen(), /Tasks this request +1/);
     assert.doesNotMatch(screen(), /Pi Context/);
     assert.match(screen(), /Agent interface +CLI/);
-    for (let i = 0; i < 9; i++) key("j");
+    for (let i = 0; i < 10; i++) key("j");
     assert.match(screen(), /→ Children list/);
     key("\r");
   };
@@ -856,7 +856,7 @@ test("Children list works without tasks and repair stays staged until explicitly
       (screen, key) => {
         assert.match(screen(), /Repair mode/);
         assert.doesNotMatch(screen(), /Tasks this request/);
-        for (let i = 0; i < 9; i++) key("j");
+        for (let i = 0; i < 10; i++) key("j");
         key("\r");
       },
       (screen, key) => {
@@ -952,6 +952,45 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
     [{ ...layout[0], format: "invalid" }, ...layout.slice(1)]]) {
     assert.equal(await save(invalid), undefined);
   }
+});
+
+test("named models are added, changed and removed in the menu and never replace the default", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const original = { ...defaults, model: "fixture/large", thinking: "high" };
+  await writeFile(file, JSON.stringify(original));
+  const base = { provider: "fixture", api: "openai-completions", baseUrl: "http://localhost" };
+  const models = [{ ...base, id: "large", reasoning: true }, { ...base, id: "plain", reasoning: false }];
+  const warnings: string[] = [];
+  const inputs = ["bad name", "opus", "opus"];
+  let choices: string[] = [];
+  const ctx = { mode: "rpc", modelRegistry: { getAvailable: () => models, getRegisteredProviderIds: () => [] }, ui: {
+    select(_title: string, rows: string[]) {
+      const choice = choices.shift();
+      if (!choice) return;
+      const row = rows.find(row => row.startsWith(choice));
+      assert.ok(row, choice);
+      return row;
+    },
+    input: () => inputs.shift(),
+    notify: (message: string) => warnings.push(message),
+  } } as unknown as ExtensionCommandContext;
+  const edit = async (...next: string[]) => {
+    choices = next;
+    await menu(noContext, ctx, () => {}, () => []);
+    assert.deepEqual(choices, []);
+    return loadSettings();
+  };
+  let settings = await edit("Named models", "Add", "Add", "fixture/plain", "off", "Add");
+  assert.equal(warnings.length, 2, "invalid and duplicate names are refused");
+  assert.deepEqual(settings.models, { opus: { model: "fixture/plain", thinking: "off" } });
+  assert.partialDeepStrictEqual(configured(ctx, settings), { model: "fixture/large", thinking: "high" });
+  assert.partialDeepStrictEqual(configured(ctx, namedModel(settings, "opus")), { model: "fixture/plain", thinking: "off" });
+  for (const name of ["constructor", "fixture/plain"]) assert.throws(() => namedModel(settings, name), /Unknown child model .* opus\./);
+  settings = await edit("Named models", "opus", "Change", "fixture/large", "low");
+  assert.deepEqual(settings.models, { opus: { model: "fixture/large", thinking: "low" } });
+  await edit("Named models", "opus", "Remove");
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
 });
 
 test("launch choices override only the model and thinking level", () => {

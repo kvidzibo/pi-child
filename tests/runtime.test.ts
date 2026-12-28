@@ -28,7 +28,7 @@ function parentGuidance(request: { messages: any[] }) {
 
 function childCommand(messages: any[], ...commands: string[]) {
   const guide = parentGuidance({ messages });
-  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run \[--cwd DIR\] TASK \| wait \| cancel ID)/)?.[0];
+  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run \[--cwd DIR\] \[--model NAME\] TASK \| wait \| cancel ID)/)?.[0];
   assert.ok(prefix, "missing session CLI in latest system guidance");
   return commands.map(command => `${prefix} ${command}`).join("; ");
 }
@@ -51,7 +51,7 @@ function assertLimits(request: { messages: any[]; tools: any[] }, concurrency: n
 
 function assertGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
-  assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] TASK | wait | cancel ID")));
+  assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] [--model NAME] TASK | wait | cancel ID")));
   assert.match(guide, /Children have read\/bash and only report; make source edits yourself\./);
   assert.match(guide, /do not search first yourself: launch one child to locate the relevant code, tests and docs\./);
 }
@@ -1113,7 +1113,7 @@ test("direct tools validate, share limits, cancel queued work and return reports
     call("badcwd", { task: "wrong", cwd: "" });
     call("badid", { cancel: 0 }, "pi_child_wait");
     call("first", { task: "check" });
-    call("second", { task: "debug", cwd: "../work" });
+    call("second", { task: "debug", cwd: "../work", model: "helper" });
     call("queued", { task: "cancel this" });
     call("cancel", { cancel: 3 }, "pi_child_wait");
     call("blocked", { task: "no launch left" });
@@ -1122,10 +1122,10 @@ test("direct tools validate, share limits, cancel queued work and return reports
     complete(res, model, "", calls);
     return true;
   });
-  const fixture = provider("models", "parent", "worker");
+  const fixture = provider("models", "parent", "worker", "helper");
   await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture } }));
   await writeFile(join(agent, "pi-child.json"), JSON.stringify({ agentInterface: "tools",
-    model: "fixture/worker", thinking: "off",
+    model: "fixture/worker", thinking: "off", models: { helper: { model: "fixture/helper", thinking: "off" } },
     concurrency: 1, launches: 3, timeoutMinutes: 7 }));
   const partial = await print(["--tools", "bash,pi_child", "-p", "partial"]);
   assert.match(partial.stderr, /allowlist excludes pi_child_wait/);
@@ -1138,23 +1138,25 @@ test("direct tools validate, share limits, cancel queued work and return reports
   assert.match(parentGuidance(parents[0]), /Verify pi_child results as data/);
   assert.match(parentGuidance(parents[0]), /pi_child: .*State the deliverable and report length\./);
   const run = tools.find(t => t.name === "pi_child");
+  assert.match(run.parameters.properties.model.description, /^Named models: helper\. Set one only if the user asks/);
   assert.match(run.description, /read\/bash.*1 concurrent, 3 attempts\/request, 7 min\/child/);
   assert.deepEqual(run.parameters.required, ["task"]);
   assert.ok(tools.every(tool => tool.parameters.additionalProperties === false));
   const messages = parents.at(-1)!.messages;
   const reply = (id: string) => messageText(messages.find(m => m.tool_call_id === id)?.content);
   assert.match(reply("blank"), /non-empty task/);
-  for (const id of ["invalid", "extra", "badcwd", "badid"]) assert.match(reply(id), /validation/i);
+  for (const id of ["invalid", "badcwd", "badid"]) assert.match(reply(id), /validation/i);
+  assert.match(reply("extra"), /Unknown child model "other"/);
   assert.match(reply("first"), /Child #1 accepted/);
   assert.match(reply("second"), /Child #2 accepted/);
   assert.match(reply("queued"), /Child #3 accepted/);
   assert.match(reply("cancel"), /Child #3 failed: Stopped by parent/);
   assert.match(reply("blocked"), /launch limit reached/);
-  assert.match(reply("wait"), /Child #1 completed:.*worker answer.*Child #2 completed:.*worker answer/s);
+  assert.match(reply("wait"), /Child #1 completed:.*worker answer.*Child #2 completed:.*helper answer/s);
   assert.equal(reply("again"), "No outstanding children.");
   assert.deepEqual(autoResults(parents.at(-1)), []);
   const workers = requests.filter(r => r.model !== "parent");
-  assert.deepEqual(workers.map(r => r.model), ["worker", "worker"]);
+  assert.deepEqual(workers.map(r => r.model), ["worker", "helper"]);
   assert.match(parentGuidance(workers[1]), /\/work\b/);
   for (const worker of workers) {
     assert.doesNotMatch(JSON.stringify(worker), /pi_child|pi-child\.cjs|child_cli/);
@@ -1165,8 +1167,10 @@ test("direct tools validate, share limits, cancel queued work and return reports
 test("children report with read and bash, share limits and fail without a missing preset", { timeout: 30000 }, async t => {
   const { agent, requests, provider, print } = await delegationFixture(t, (res, model, messages) => {
     const last = messages.at(-1);
-    if (model === "parent" && messageText(last.content) === "check") {
-      complete(res, model, "", [bashCall(messages, "runs", "run test", "run 'over budget'")]);
+    const request = model === "parent" && messageText(last.content);
+    if (request === "check" || request === "override") {
+      complete(res, model, "", [bashCall(messages, "runs", ...(request === "check" ? ["run test", "run 'over budget'"]
+        : ["run --model missing test", "run --model opus test"]))]);
       return true;
     }
     if (model === "worker") {
@@ -1203,6 +1207,14 @@ test("children report with read and bash, share limits and fail without a missin
   await writeFile(file, JSON.stringify({ ...settings, model: "fixture/parent" }));
   await print(["--no-approve", "-p", "check"], undefined, undefined, { PI_CHILD_LAUNCH: '{"model":"fixture/worker"}' });
   assert.equal(requests.filter(r => r.model === "worker").length, 2, "launch choices route the child");
+
+  requests.length = 0;
+  await writeFile(file, JSON.stringify({ ...settings, model: "fixture/parent",
+    models: { opus: { model: "fixture/worker", thinking: "off" } } }));
+  await print(["--no-approve", "-p", "override"]);
+  assert.equal(requests.filter(r => r.model === "worker").length, 2, "--model routes one child without a rejected one using the launch");
+  assert.match(parentGuidance(requests[0]), /Named models: opus\. Set one only if the user asks/);
+  assert.match(JSON.stringify(requests.at(-1)!.messages), /Unknown child model .{0,4}missing.*opus/);
 
   requests.length = 0;
   await writeFile(file, JSON.stringify({ ...settings, contextPreset: "Gone" }));
