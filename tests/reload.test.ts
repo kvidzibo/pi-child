@@ -1,6 +1,6 @@
+import { cliFile } from "../src/cli.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,6 +105,12 @@ test("child session stats persist at settlement and survive reload, but not a fr
       entry.type === "custom" && entry.customType === "pi-child-stats" ? [entry.data] : []);
   }
 
+  const shellEnv = (session: AgentSession) =>
+    ({ env: { ...process.env, PI_SESSION_ID: session.sessionManager.getSessionId(), PI_SUBAGENT_DEPTH: "0" } });
+
+  const address = (session: AgentSession) =>
+    process.env["PI_CHILD_CLI_" + Buffer.from(session.sessionManager.getSessionId()).toString("hex")];
+
   type ChildManager = Manager<Awaited<ReturnType<typeof runChild>>>;
   async function prompt(session: AgentSession, outcomes: ("completed" | "failed" | "running")[], usage?: Promise<number>) {
     requests.mock.resetCalls();
@@ -143,7 +149,8 @@ test("child session stats persist at settlement and survive reload, but not a fr
     assert.ok(start);
     assert.ok(beforeSettled);
     assert.ok(settled);
-    assert.ok(cli && existsSync(cli));
+    assert.equal(cli, cliFile);
+    assert.ok(address(session));
     return { ...start, beforeSettled, settled, cli, systemPrompt };
   }
 
@@ -156,13 +163,12 @@ test("child session stats persist at settlement and survive reload, but not a fr
     id: "pi-child", name: "pi-child", path: startup[0].path,
     messages: { "pi-child": "Child report" }, sections: { child_cli: "CLI instructions" },
   }]);
-  const placeholder = "<session-dir>/pi-child.cjs";
-  assert.ok(startup[0].content.startsWith(`Delegate only via node '${placeholder}' run`));
+  assert.ok(startup[0].content.startsWith(`Delegate only via node '${cliFile}' run`));
   assert.deepEqual(preview("powershell"), startup);
   const first = await prompt(session, ["completed", "failed", "completed"]);
-  const content = startup[0].content.replace(placeholder, () => first.cli);
-  assert.deepEqual(preview("bash"), [{ path: fileURLToPath(new URL("../index.ts", import.meta.url)), section: "child_cli", content }]);
-  assert.ok(first.systemPrompt.includes(content));
+  assert.equal(startup[0].path, fileURLToPath(new URL("../index.ts", import.meta.url)));
+  assert.deepEqual(preview("bash"), startup);
+  assert.ok(first.systemPrompt.includes(startup[0].content));
   assert.deepEqual(sources(events), parentSources);
   assert.deepEqual(first.ids, [1, 2, 3]);
   assert.deepEqual(first.beforeSettled, []);
@@ -174,13 +180,13 @@ test("child session stats persist at settlement and survive reload, but not a fr
 
   const answer = session.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant");
   assert.ok(answer);
-  await assert.rejects(promisify(execFile)(process.execPath, [first.cli, "wait"]), /No active Pi Child turn/);
+  await assert.rejects(promisify(execFile)(process.execPath, [first.cli, "wait"], shellEnv(session)), /No active Pi Child turn/);
   await session.reload();
-  assert.equal(existsSync(first.cli), false);
+  await assert.rejects(promisify(execFile)(process.execPath, [first.cli, "wait"], shellEnv(session)), /session unavailable/);
   assert.deepEqual(preview("bash"), startup);
   assert.deepEqual(sources(events), parentSources);
   const reloaded = await prompt(session, ["completed"]);
-  assert.notEqual(reloaded.cli, first.cli);
+  assert.equal(reloaded.systemPrompt, first.systemPrompt, "a reload keeps the prompt cache");
   assert.notEqual(reloaded.manager, first.manager);
   assert.deepEqual(reloaded.totals, [2, 1]);
   assert.equal(reloaded.lastId, 3);
@@ -266,8 +272,8 @@ test("child session stats persist at settlement and survive reload, but not a fr
   assert.equal(afterStall.manager.lastFinished?.partial, true);
   assert.equal(afterStall.manager.lastFinished?.cost, undefined);
   fresh.dispose();
-  assert.equal(existsSync(afterStall.cli), false);
-  assert.ok(existsSync(resumed.cli), "disposing a second session must not close the first CLI");
+  assert.equal(address(fresh), undefined);
+  assert.ok(address(session), "disposing a second session must not close the first CLI");
 
   await t.test("switching interfaces keeps the prompt, preview and callable schemas in sync across reloads", async () => {
     const choices: string[] = [];
@@ -315,13 +321,12 @@ test("child session stats persist at settlement and survive reload, but not a fr
       }
     }
     await check("cli");
-    const oldCli = /node '([^']+)' run/.exec(preview("bash")[0].content)![1];
     await edit("Agent interface", "Direct tools", "Max launches");
     assert.equal((await loadSettings()).agentInterface, "tools");
     assert.match(notices.at(-1)!, /\/reload.*new session/);
     await check("cli");
     await sdk.reload();
-    assert.equal(existsSync(oldCli), false);
+    assert.equal(address(sdk), undefined);
     await check("tools");
     await edit("Light model", "fixture/model", "off");
     await check("tools", true);

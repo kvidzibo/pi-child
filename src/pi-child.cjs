@@ -1,6 +1,7 @@
-// Copied into the owning session's private directory. No install or PATH changes.
-const { basename, join } = require("node:path");
+// Pi gives shell commands their session ID and the address of its private socket.
 const { connect } = require("node:net");
+
+const address = process.env["PI_CHILD_CLI_" + Buffer.from(process.env.PI_SESSION_ID ?? "").toString("hex")];
 
 function fail(message) {
   console.error(message);
@@ -9,8 +10,9 @@ function fail(message) {
 
 if (Number(process.env.PI_SUBAGENT_DEPTH) >= 1) {
   fail("Nested Pi launches are disabled in a child.");
+} else if (!address) {
+  fail("Pi Child session unavailable. Use Pi's shell tool; after an update, run /reload.");
 } else {
-  const address = process.platform === "win32" ? "\\\\.\\pipe\\" + basename(__dirname) : join(__dirname, "ipc");
   const socket = connect(address, () => socket.write(JSON.stringify(process.argv.slice(2)) + "\n"));
   let response = "";
   socket.setEncoding("utf8");

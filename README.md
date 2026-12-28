@@ -122,10 +122,10 @@ directory. In Codemode, call the shell tool with the same command.
 For example, with the **current session’s path** in place of the sample path:
 
 ```sh
-node '/tmp/pi-child-ABC123/pi-child.cjs' run 'Run the unit tests and summarize failures'
-node '/tmp/pi-child-ABC123/pi-child.cjs' run --standard --cwd ../fix 'Debug the flaky test'
-node '/tmp/pi-child-ABC123/pi-child.cjs' wait
-node '/tmp/pi-child-ABC123/pi-child.cjs' cancel 4
+node '<pi-child>/src/pi-child.cjs' run 'Run the unit tests and summarize failures'
+node '<pi-child>/src/pi-child.cjs' run --standard --cwd ../fix 'Debug the flaky test'
+node '<pi-child>/src/pi-child.cjs' wait
+node '<pi-child>/src/pi-child.cjs' cancel 4
 ```
 
 - `run [--standard] [--cwd DIR] TASK` accepts one quoted task. Use `--` before a
@@ -494,8 +494,8 @@ to follow the child model's assignment, or use normal discovery if there is none
 
 In CLI mode Pi Child shares the parent’s delegation instructions through the
 `system-prompt:preview-v1` event. Pi Context 0.48.0+ uses it at startup.
-The preview shows `<session-dir>/pi-child.cjs` until the first run creates the
-session CLI, then shows its actual path. In Direct tools mode Pi Context uses
+The command never changes for an installation, so reloading or resuming a session
+keeps the prompt cache. In Direct tools mode Pi Context uses
 the active tool definitions instead.
 
 `context:sources-v1` supplies UI labels for the parent’s CLI instructions and
