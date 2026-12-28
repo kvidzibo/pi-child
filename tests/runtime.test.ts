@@ -1166,8 +1166,10 @@ test("direct tools validate, share limits, cancel queued work and return reports
 test("children report with read and bash, share limits and fail without a missing preset", { timeout: 30000 }, async t => {
   const { agent, requests, provider, print } = await delegationFixture(t, (res, model, messages) => {
     const last = messages.at(-1);
-    if (model === "parent" && messageText(last.content) === "check") {
-      complete(res, model, "", [bashCall(messages, "runs", "run test", "run 'over budget'")]);
+    const request = model === "parent" && messageText(last.content);
+    if (request === "check" || request === "override") {
+      complete(res, model, "", [bashCall(messages, "runs", ...(request === "check" ? ["run test", "run 'over budget'"]
+        : ["run --model fixture/missing test", "run --model fixture/worker test"]))]);
       return true;
     }
     if (model === "worker") {
@@ -1204,6 +1206,11 @@ test("children report with read and bash, share limits and fail without a missin
   await writeFile(file, JSON.stringify({ ...settings, model: "fixture/parent" }));
   await print(["--no-approve", "-p", "check"], undefined, undefined, { PI_CHILD_LAUNCH: '{"model":"fixture/worker"}' });
   assert.equal(requests.filter(r => r.model === "worker").length, 2, "launch choices route the child");
+
+  requests.length = 0;
+  await print(["--no-approve", "-p", "override"]);
+  assert.equal(requests.filter(r => r.model === "worker").length, 2, "--model routes one child without a rejected one using the launch");
+  assert.match(JSON.stringify(requests.at(-1)!.messages), /Child model .{0,4}fixture\/missing.{0,4} unavailable/);
 
   requests.length = 0;
   await writeFile(file, JSON.stringify({ ...settings, contextPreset: "Gone" }));

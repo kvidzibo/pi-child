@@ -119,11 +119,11 @@ export default function piChild(pi: ExtensionAPI) {
       await manager.cancelTask(command.id, signal);
       return `Stopped child #${command.id}. Check for partial edits.`;
     }
-    const { task, cwd } = command;
+    const { task, cwd, model } = command;
     // The CLI receives parsed argv, not the original shell quoting or batching.
     const line = `node '${cliFile}' run` +
-      (cwd ? ` --cwd '${cwd}'` : "") + ` '${task}'`;
-    return launch(ctx, { task, cwd }, tool + JSON.stringify({ command: line })).accepted;
+      (cwd ? ` --cwd '${cwd}'` : "") + (model ? ` --model '${model}'` : "") + ` '${task}'`;
+    return launch(ctx, { task, cwd, model }, tool + JSON.stringify({ command: line })).accepted;
   }
 
   function limits() {
