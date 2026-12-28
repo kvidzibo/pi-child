@@ -10,8 +10,8 @@ to follow the child model's assignment, or use normal discovery if there is none
 
 In CLI mode Pi Child shares the parent’s delegation instructions through the
 `system-prompt:preview-v1` event. Pi Context 0.48.0+ uses it at startup.
-The preview shows `<session-dir>/pi-child.cjs` until the first run creates the
-session CLI, then shows its actual path. In Direct tools mode Pi Context uses
+The command never changes for an installation, so reloading or resuming a session
+keeps the prompt cache. In Direct tools mode Pi Context uses
 the active tool definitions instead.
 
 `context:sources-v1` supplies UI labels for the parent’s CLI instructions and

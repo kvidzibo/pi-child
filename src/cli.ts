@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { onExit } from "signal-exit";
 
 export type Command = { op: "run"; task: string; standard: boolean; cwd?: string } |
@@ -36,14 +37,19 @@ function parse(argv: unknown): Command {
 
 // One request per connection. A shell timeout releases its wait, never the
 // running child, whose lifetime belongs to the parent agent instead.
-export async function openCli(execute: (command: Command, signal: AbortSignal) => Promise<string>) {
+//
+// The prompt only names this packaged script, so it stays identical across
+// reloads and resumes. Shell commands inherit the private address instead.
+export const cliFile = fileURLToPath(new URL("./pi-child.cjs", import.meta.url));
+
+export async function openCli(sessionId: string, execute: (command: Command, signal: AbortSignal) => Promise<string>) {
   const windows = process.platform === "win32";
   const base = resolve(tmpdir());
   // Unix socket paths are limited to 103 bytes on macOS. Use a short root
   // when the configured temp directory is too long for the private socket.
   const root = !windows && Buffer.byteLength(base) > 80 ? "/tmp" : base;
   const dir = mkdtempSync(join(root, windows ? `pi-child-${randomUUID()}-` : "pi-child-"));
-  const file = join(dir, "pi-child.cjs");
+  const variable = "PI_CHILD_CLI_" + Buffer.from(sessionId).toString("hex");
   const address = windows ? "\\\\.\\pipe\\" + basename(dir) : join(dir, "ipc");
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
@@ -74,17 +80,18 @@ export async function openCli(execute: (command: Command, signal: AbortSignal) =
   const untrack = onExit(close);
   function close() {
     untrack();
+    if (process.env[variable] === address) delete process.env[variable];
     server.close();
     for (const socket of sockets) socket.destroy();
     // A busy temp file must not prevent cancellation of the parent's workers.
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
   }
   try {
-    copyFileSync(new URL("./pi-child.cjs", import.meta.url), file);
     server.listen(address);
     await once(server, "listening");
     server.unref();
-    return { file, close };
+    process.env[variable] = address;
+    return { address, close };
   } catch (error) {
     close();
     throw error;

@@ -28,7 +28,7 @@ function parentGuidance(request: { messages: any[] }) {
 
 function childCommand(messages: any[], ...commands: string[]) {
   const guide = parentGuidance({ messages });
-  const prefix = guide.match(/node '[^'\n]+\/pi-child\.cjs'(?= run (?:\[--standard\] )?\[--cwd DIR\] TASK \| wait \| cancel ID)/)?.[0];
+  const prefix = guide.match(/node '(?:[^'\n]|'\\'')+\/pi-child\.cjs'(?= run (?:\[--standard\] )?\[--cwd DIR\] TASK \| wait \| cancel ID)/)?.[0];
   assert.ok(prefix, "missing session CLI in latest system guidance");
   return commands.map(command => `${prefix} ${command}`).join("; ");
 }
