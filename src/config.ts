@@ -22,10 +22,12 @@ interface Profile {
   contextPreset?: string;
 }
 
-type NamedModels = Record<string, Pick<Profile, "model" | "thinking">>;
+type Roles = Record<string, Profile>;
 
 export interface Settings extends Partial<Profile> {
-  models?: NamedModels;
+  roles?: Roles;
+  // Unset means the model, thinking level and preset above.
+  defaultRole?: string;
   agentInterface: "cli" | "tools";
   bottomBar?: BarItem[];
   view?: View;
@@ -35,6 +37,8 @@ export interface Settings extends Partial<Profile> {
   timeoutMinutes: number;
 }
 
+// Role names have no spaces, so this can't clash with one.
+const noRole = "No role";
 const interfaces = { cli: "CLI", tools: "Direct tools" };
 export const defaults: Settings = { agentInterface: "cli", concurrency: 3, launches: 8, timeoutMinutes: 10 };
 
@@ -62,20 +66,31 @@ function validAlias(name: string) {
   return /^[a-z0-9][\w.-]*$/i.test(name);
 }
 
-function readModels(raw: unknown): NamedModels | undefined {
+function readRoles(raw: unknown): Roles | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   const entries = Object.entries(raw).flatMap(([name, value]) => {
-    const { model, thinking } = Object(value);
-    return validAlias(name) && validName(model) && validName(thinking) ? [[name, { model, thinking }] as const] : [];
+    const { model, thinking, contextPreset } = Object(value);
+    // Drop a role with a bad preset instead of running it unfiltered.
+    return validAlias(name) && validName(model) && validName(thinking) && (contextPreset === undefined || validName(contextPreset))
+      ? [[name, { model, thinking, ...(contextPreset && { contextPreset }) }] as const] : [];
   });
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 // Light used to be the default child type, so its profile replaces the Standard one.
-export function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
+function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
   if (raw.light === undefined) return raw;
   const { model, thinking, contextPreset } = Object(raw.light);
   return { ...raw, light: undefined, model, thinking, contextPreset };
+}
+
+// Roles replaced named models, which had no preset of their own.
+function migrateModels<T extends object>(raw: T & { models?: unknown; roles?: unknown }): T {
+  return raw.models === undefined ? raw : { ...raw, models: undefined, roles: raw.roles ?? raw.models };
+}
+
+export function migrate<T extends object>(raw: T): T {
+  return migrateModels(migrateLight(raw));
 }
 
 function parseSettings(source: string | undefined) {
@@ -95,6 +110,7 @@ function parseSettings(source: string | undefined) {
       repair = "Invalid Light child settings.";
     }
   }
+  if (raw) raw = migrateModels(raw);
   // Don't silently run unfiltered workers when upgrading from a custom launcher.
   if (raw?.launchArgsCommand !== undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
@@ -104,13 +120,14 @@ function parseSettings(source: string | undefined) {
   const bottomBar = readBar(raw?.bottomBar);
   const view = readView(raw?.view);
   const stalls = readStalls(raw?.stalls);
-  const models = readModels(raw?.models);
+  const roles = readRoles(raw?.roles);
   const settings: Settings = {
     agentInterface: raw?.agentInterface === "tools" ? "tools" : defaults.agentInterface,
     ...(bottomBar && { bottomBar }),
     ...(view && { view }),
     ...(stalls && { stalls }),
-    ...(models && { models }),
+    ...(roles && { roles }),
+    ...(validName(raw?.defaultRole) && { defaultRole: raw.defaultRole }),
     contextPreset,
     model: typeof raw?.model === "string" ? raw.model : undefined,
     thinking: typeof raw?.thinking === "string" ? raw.thinking : undefined,
@@ -135,7 +152,12 @@ export class SessionSettings {
 
   applyLaunch(saved: Settings): Settings {
     if (this.launchPending) {
-      this.overrides = { ...launchOverrides(), ...this.overrides };
+      const launch = launchOverrides();
+      if (saved.defaultRole && Object.keys(launch).length) {
+        // Launch choices adjust the default role for this process.
+        const { model, thinking, contextPreset } = childProfile(saved);
+        this.overrides = { model, thinking, contextPreset, ...launch, defaultRole: undefined, ...this.overrides };
+      } else this.overrides = { ...launch, ...this.overrides };
       this.launchPending = false;
     }
     return this.effective(saved);
@@ -230,11 +252,13 @@ function childModel(ctx: ExtensionContext, id: string | undefined) {
 
 export type Configured = NonNullable<ReturnType<typeof configured>>;
 
-// A named model replaces the default model and thinking level for one child.
-export function namedModel(settings: Settings, name: string): Settings {
-  const models = settings.models ?? {};
-  if (Object.hasOwn(models, name)) return { ...settings, ...models[name] };
-  throw new Error(`Unknown child model ${JSON.stringify(name)}. Named models in /pi-child: ${Object.keys(models).join(", ") || "none"}.`);
+// A role replaces the model, thinking level and preset for one child. A role
+// without a preset uses the general one.
+export function childProfile(settings: Settings, name = settings.defaultRole): Settings {
+  if (name === undefined) return settings;
+  const roles = settings.roles ?? {};
+  if (Object.hasOwn(roles, name)) return { ...settings, ...roles[name] };
+  throw new Error(`Unknown child role ${JSON.stringify(name)}. Roles in /pi-child: ${Object.keys(roles).join(", ") || "none"}.`);
 }
 
 export function configured(ctx: ExtensionContext, settings: Partial<Profile>) {
@@ -295,39 +319,60 @@ async function selectProfile(ctx: ExtensionContext, current: string | undefined,
   return thinking ? { model, thinking } : undefined;
 }
 
-async function editModels(ctx: ExtensionContext, initial: NamedModels | undefined, signal: AbortSignal,
-  save: (models: NamedModels | undefined) => Promise<boolean>) {
+async function selectPreset(ui: ExtensionContext["ui"], names: string[] | undefined, current: string | undefined, signal: AbortSignal) {
+  const choices = names ? [...names] : ["Default"];
+  const index = choices.indexOf(current ?? "Default");
+  if (index > 0) choices.unshift(...choices.splice(index, 1));
+  const selected = await ui.select("Pi Context", choices, { signal });
+  return selected !== undefined && choices.includes(selected) ? selected : undefined;
+}
+
+async function editRoles(ctx: ExtensionContext, { roles: initial, defaultRole, contextPreset }: Settings,
+  presetNames: string[] | undefined, signal: AbortSignal, save: (patch: Partial<Settings>) => Promise<boolean>) {
   const { ui } = ctx;
-  const add = "Add a model";
-  let models = initial ?? {};
+  const add = "Add a role";
+  let roles = initial ?? {};
   while (!signal.aborted) {
-    const names = Object.keys(models);
-    const rows = names.map(name => `${name.padEnd(15)} ${models[name].model}  ·  ${models[name].thinking}`);
-    const choice = await ui.select("Named models", [...rows, add], { signal });
+    const names = Object.keys(roles);
+    const rows = names.map(name => {
+      const { model, thinking, contextPreset } = roles[name];
+      return `${name.padEnd(15)} ${[model, thinking, contextPreset].filter(Boolean).join("  ·  ")}`;
+    });
+    const choice = await ui.select("Roles", [...rows, add], { signal });
     if (!choice || signal.aborted) break;
     let name: string | undefined = names[rows.indexOf(choice)];
-    const next = { ...models };
-    let action = "Change model";
+    const patch: Partial<Settings> = {};
+    const next = { ...roles };
+    let action: string | undefined;
     if (name) {
-      const selected = await ui.select(name, [action, "Remove"], { signal });
-      if (!selected) continue;
-      action = selected;
+      action = await ui.select(name, ["Change model", ...(presetNames ? ["Change Pi Context"] : []), "Remove"], { signal });
+      if (!action) continue;
     } else {
-      name = (await ui.input("Name, such as opus", "", { signal }))?.trim();
+      name = (await ui.input("Name, such as reviewer", "", { signal }))?.trim();
       if (name === undefined) continue;
-      if (!validAlias(name) || Object.hasOwn(models, name)) {
+      if (!validAlias(name) || Object.hasOwn(roles, name)) {
         ui.notify("Enter a new name using letters, digits, dots, dashes or underscores.", "warning");
         continue;
       }
     }
-    if (action === "Remove") delete next[name];
-    else {
-      const profile = await selectProfile(ctx, models[name]?.model, true);
-      if (!profile) continue;
-      next[name] = profile;
+    if (action === "Remove") {
+      delete next[name];
+      if (name === defaultRole) patch.defaultRole = defaultRole = undefined;
+    } else {
+      if (action !== "Change Pi Context") {
+        const profile = await selectProfile(ctx, roles[name]?.model, true);
+        if (!profile) continue;
+        next[name] = { ...roles[name], ...profile };
+      }
+      if (action !== "Change model" && presetNames) {
+        const preset = await selectPreset(ui, presetNames, roles[name]?.contextPreset ?? contextPreset, signal);
+        if (!preset) continue;
+        next[name] = { ...next[name], contextPreset: preset };
+      }
     }
-    if (!await save(Object.keys(next).length ? next : undefined)) return false;
-    models = next;
+    patch.roles = Object.keys(next).length ? next : undefined;
+    if (!await save(patch)) return false;
+    roles = next;
   }
   return true;
 }
@@ -407,16 +452,23 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     else add("scope", "Apply changes to", session.sessionOnly ? "This session only" : "Saved settings",
       session.sessionOnly ? "Changes apply only to this session. Saved settings stay unchanged."
         : "Changes are saved in pi-child.json. Press Enter to edit only this session.", "switch");
-    add("model", "Model", settings.model ?? "Not set", base.repair
-      ? "Choose a model and thinking level before saving the repair."
-      : "For research, audits and checks. Children use read and bash, not a sandbox.", "open", true);
-    add("thinking", "Thinking", settings.thinking ?? "Not set", settings.model
-      ? "Available thinking levels depend on the child model."
-      : "Select an available child model first.", settings.model ? "open" : "select");
-    const preset = settings.contextPreset ?? (names ? "Default" : undefined);
-    if (preset !== undefined) add("contextPreset", "Pi Context", preset, "Choose the child preset, such as a saved copy of Bundled · Light Worker.");
-    add("models", "Named models", Object.keys(settings.models ?? {}).join(", ") || "None",
-      "Name models, such as opus, so you can ask for one by name. Other children use the default above.");
+    const roles = Object.keys(settings.roles ?? {});
+    const { defaultRole } = settings;
+    if (defaultRole || roles.length) add("defaultRole", "Default role", defaultRole ?? noRole,
+      "Children use this role unless you ask for another. " + noRole + " uses a separate model and thinking level.", "open", true);
+    // The default role supplies these, so only show them when they apply.
+    if (!defaultRole) {
+      add("model", "Model", settings.model ?? "Not set", base.repair
+        ? "Choose a model and thinking level before saving the repair."
+        : "For research, audits and checks. Children use read and bash, not a sandbox.", "open", !roles.length);
+      add("thinking", "Thinking", settings.thinking ?? "Not set", settings.model
+        ? "Available thinking levels depend on the child model."
+        : "Select an available child model first.", settings.model ? "open" : "select");
+      const preset = settings.contextPreset ?? (names ? "Default" : undefined);
+      if (preset !== undefined) add("contextPreset", "Pi Context", preset, "Choose the child preset, such as a saved copy of Bundled · Light Worker.");
+    }
+    add("roles", "Roles", roles.join(", ") || "None",
+      "Name a model, thinking level and Pi Context preset, such as reviewer, then ask for that role or make it the default.");
     add("agentInterface", "Agent interface", interfaces[settings.agentInterface],
       "Choose CLI or direct tools. Use /reload to switch a running parent.", "open", true);
     add("concurrency", "Max concurrent children", settings.concurrency,
@@ -478,8 +530,8 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!await editStalls(ui, settings.stalls, signal, stalls => apply({ stalls }))) return;
       continue;
     }
-    if (field === "models") {
-      if (!await editModels(ctx, settings.models, signal, models => apply({ models }))) return;
+    if (field === "roles") {
+      if (!await editRoles(ctx, settings, names, signal, apply)) return;
       continue;
     }
     if (field === "tasks") {
@@ -500,12 +552,16 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       patch.agentInterface = selected === interfaces.tools ? "tools" : "cli";
       if (!session.sessionOnly && !session.overrides.agentInterface && patch.agentInterface === settings.agentInterface) continue;
     } else if (field === "contextPreset") {
-      const choices = names ? [...names] : ["Default"];
-      const current = choices.indexOf(settings.contextPreset ?? "Default");
+      const selected = await selectPreset(ui, names, settings.contextPreset, signal);
+      if (!selected) continue;
+      patch.contextPreset = selected;
+    } else if (field === "defaultRole") {
+      const choices = [...Object.keys(settings.roles ?? {}), noRole];
+      const current = choices.indexOf(settings.defaultRole ?? noRole);
       if (current > 0) choices.unshift(...choices.splice(current, 1));
       const selected = await ui.select(label, choices, { signal });
-      if (selected === undefined || !choices.includes(selected)) continue;
-      patch.contextPreset = selected;
+      if (!selected || !choices.includes(selected)) continue;
+      patch.defaultRole = selected === noRole ? undefined : selected;
     } else if (field === "model" || field === "thinking") {
       const profile = await selectProfile(ctx, settings.model, field === "model");
       if (!profile) continue;

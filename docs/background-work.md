@@ -25,13 +25,13 @@ node '<pi-child>/src/pi-child.cjs' wait
 node '<pi-child>/src/pi-child.cjs' cancel 4
 ```
 
-- `run [--cwd DIR] [--model NAME] TASK` accepts one quoted task. Use `--` before a
+- `run [--cwd DIR] [--role NAME] TASK` accepts one quoted task. Use `--` before a
   task starting with a dash. The CLI
   returns a task ID immediately, even if queued.
   Supply context: the child doesn't see the parent conversation.
-- `--model` (or `model` with Direct tools) uses one of your
-  [named models](settings.md#named-models) for that child. Without it, the child
-  uses the default model. An unknown name or unavailable model is rejected
+- `--role` (or `role` with Direct tools) uses one of your
+  [roles](settings.md#roles) for that child. Without it, the child uses the
+  default role. An unknown role or unavailable model is rejected
   without using a launch.
 - `wait` blocks until the outstanding children finish or an activity notice is
   ready. Pi puts the reports in the wait tool result. Wait again after a

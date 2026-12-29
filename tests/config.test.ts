@@ -10,7 +10,8 @@ import piChild from "../index.ts";
 import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
-import { configured, defaults, launchOverrides, loadSettings, menu, migrateLight, namedModel, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import type { Events } from "../src/context.ts";
+import { childProfile, configured, defaults, launchOverrides, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -954,7 +955,7 @@ test("bottom bar preferences round trip and invalid layouts don't break other se
   }
 });
 
-test("named models are added, changed and removed in the menu and never replace the default", async t => {
+test("roles are added, changed, made the default and removed in the menu", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
   const original = { ...defaults, model: "fixture/large", thinking: "high" };
@@ -975,22 +976,38 @@ test("named models are added, changed and removed in the menu and never replace 
     input: () => inputs.shift(),
     notify: (message: string) => warnings.push(message),
   } } as unknown as ExtensionCommandContext;
+  const events: Events = { emit: (channel, data) => {
+    if (channel === "pi-context:presets-v1") (data as { reply(names: Promise<string[]>): void }).reply(Promise.resolve(["Default", "Review"]));
+  } };
   const edit = async (...next: string[]) => {
     choices = next;
-    await menu(noContext, ctx, () => {}, () => []);
+    await menu(events, ctx, () => {}, () => []);
     assert.deepEqual(choices, []);
     return loadSettings();
   };
-  let settings = await edit("Named models", "Add", "Add", "fixture/plain", "off", "Add");
+  let settings = await edit("Roles", "Add", "Add", "fixture/plain", "off", "Review", "Add");
   assert.equal(warnings.length, 2, "invalid and duplicate names are refused");
-  assert.deepEqual(settings.models, { opus: { model: "fixture/plain", thinking: "off" } });
-  assert.partialDeepStrictEqual(configured(ctx, settings), { model: "fixture/large", thinking: "high" });
-  assert.partialDeepStrictEqual(configured(ctx, namedModel(settings, "opus")), { model: "fixture/plain", thinking: "off" });
-  for (const name of ["constructor", "fixture/plain"]) assert.throws(() => namedModel(settings, name), /Unknown child model .* opus\./);
-  settings = await edit("Named models", "opus", "Change", "fixture/large", "low");
-  assert.deepEqual(settings.models, { opus: { model: "fixture/large", thinking: "low" } });
-  await edit("Named models", "opus", "Remove");
+  assert.deepEqual(settings.roles, { opus: { model: "fixture/plain", thinking: "off", contextPreset: "Review" } });
+  assert.partialDeepStrictEqual(configured(ctx, childProfile(settings)), { model: "fixture/large", thinking: "high" });
+  assert.partialDeepStrictEqual(configured(ctx, childProfile(settings, "opus")),
+    { model: "fixture/plain", thinking: "off", contextPreset: "Review" });
+  for (const name of ["constructor", "fixture/plain"]) assert.throws(() => childProfile(settings, name), /Unknown child role .* opus\./);
+  settings = await edit("Roles", "opus", "Change model", "fixture/large", "low");
+  settings = await edit("Roles", "opus", "Change Pi Context", "Default");
+  assert.deepEqual(settings.roles, { opus: { model: "fixture/large", thinking: "low", contextPreset: "Default" } });
+  settings = await edit("Default role", "opus");
+  assert.partialDeepStrictEqual(childProfile(settings), { model: "fixture/large", thinking: "low", contextPreset: "Default" });
+  await edit("Roles", "opus", "Remove");
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
+});
+
+test("saved named models become roles", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker",
+    models: { opus: { model: "b/tiny", thinking: "low" } } }));
+  assert.partialDeepStrictEqual(childProfile(await loadSettings(), "opus"),
+    { model: "b/tiny", thinking: "low", contextPreset: "Worker" });
 });
 
 test("launch choices override only the model and thinking level", () => {
@@ -1012,11 +1029,17 @@ test("launch choices combine with saved settings once and never replace later se
   assert.deepEqual(session.applyLaunch(saved), { ...saved, model: "b/tiny" });
   session.overrides.model = "a/large";
   assert.equal(session.applyLaunch(saved).model, "a/large");
+
+  const adjusted = new SessionSettings();
+  adjusted.launchPending = true;
+  const settings = adjusted.applyLaunch({ ...saved, defaultRole: "review",
+    roles: { review: { model: "a/medium", thinking: "low", contextPreset: "Review" } } });
+  assert.partialDeepStrictEqual(childProfile(settings), { model: "b/tiny", thinking: "low", contextPreset: "Review" });
 });
 
 test("a session-only Light profile replaces the saved Standard one", () => {
   const session = new SessionSettings();
-  session.overrides = migrateLight({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
+  session.overrides = migrate({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
   const { model, thinking, contextPreset, launches } = session.effective(
     { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" });
   assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);
