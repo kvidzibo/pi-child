@@ -1031,6 +1031,14 @@ test("role edits never leave a default role that doesn't exist", async t => {
   assert.equal(live?.roles?.spare.contextPreset, "Default");
   assert.equal(live?.defaultRole, undefined, "a session default without its role is dropped");
 
+  // Editing one saved role keeps this session's default and its launcher choices.
+  session.overrides = { defaultRole: "scout", launch: { model: "b/tiny" } };
+  await edit("Roles", "spare", "Change Pi Context", "Default");
+  assert.partialDeepStrictEqual(live, { defaultRole: "scout", launch: { model: "b/tiny" } });
+  await edit("Roles", "scout", "Change Pi Context", "Default");
+  assert.equal(live?.defaultRole, "scout");
+  assert.equal(live?.launch, undefined);
+
   // Choosing a default role replaces launcher choices for the previous one.
   session.overrides = { launch: { model: "b/tiny" } };
   await edit("Default role", "scout");

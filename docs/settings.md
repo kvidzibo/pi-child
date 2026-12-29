@@ -50,7 +50,7 @@ PI_CHILD_LAUNCH='{"model":"provider/large","thinking":"high"}' pi
 
 Both keys are optional; an omitted one uses the default role or saved setting.
 With a default role, they apply only to children launched without a role, until
-you change that role or choose another default. The choices act
+you change that role or choose a default in this Pi's `/pi-child`. The choices act
 as session overrides and also apply after `/new`, `/resume` and forks in that
 process. With an invalid value, Pi Child warns and does not start until you
 relaunch Pi without it. It also does not start if the model or thinking level is

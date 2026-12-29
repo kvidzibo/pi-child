@@ -90,7 +90,11 @@ function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
 function migrateModels<T extends object>(raw: T & { models?: unknown; roles?: unknown }): T {
   if (!("models" in raw)) return raw;
   const { models, ...rest } = raw;
-  return { ...rest, roles: raw.roles ?? models } as unknown as T;
+  const roles = models && Object.fromEntries(Object.entries(models).map(([name, value]) => {
+    const { model, thinking } = Object(value);
+    return [name, { model, thinking }];
+  }));
+  return { ...rest, roles: raw.roles ?? roles } as unknown as T;
 }
 
 export function migrate<T extends object>(raw: T): T {
@@ -354,8 +358,7 @@ async function editRoles(ctx: ExtensionContext, { roles: initial, defaultRole, c
     const choice = await ui.select("Roles", [...rows, add], { signal });
     if (!choice || signal.aborted) break;
     let name: string | undefined = names[rows.indexOf(choice)];
-    // Changing the default role also replaces launcher choices for it.
-    const patch: Partial<Settings> = name && name === defaultRole ? { defaultRole } : {};
+    const patch: Partial<Settings> = {};
     const next = { ...roles };
     let action: string | undefined;
     if (name) {
@@ -436,6 +439,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       settings = { ...settings, ...patch };
       return true;
     }
+    const before = session.effective(base.settings);
     if (session.sessionOnly) {
       // An explicit choice stays local even if it matches today's saved value.
       Object.assign(session.overrides, patch);
@@ -443,7 +447,9 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!await save(patch)) return false;
       for (const key of Object.keys(patch) as (keyof Settings)[]) delete session.overrides[key];
     }
-    if ("defaultRole" in patch) delete session.overrides.launch;
+    // Choosing or changing the default role replaces launcher choices for it.
+    if ("defaultRole" in patch || (before.defaultRole && patch.roles &&
+        !isDeepStrictEqual(patch.roles[before.defaultRole], before.roles?.[before.defaultRole]))) delete session.overrides.launch;
     change(session.effective(base.settings));
     return true;
   }
