@@ -74,7 +74,8 @@ of `child.ts`: Luna low with the old and new runner, Luna medium and Terra low.
 
 `review` and `bugs` have two and four planted regressions. Put private cases in
 the ignored `eval/cases.local.json`, in the same format as `child-cases.ts` with
-`repo` set to a local repository. Set `history` if the task needs Git history.
+`repo` set to a local repository. Set `history` if the task needs Git
+history, with a full commit ID as `ref`.
 
 Package the Pi setup first. Then write `plan.json` in a new folder, with full
 commit IDs for `old` and `new`:

@@ -1,7 +1,7 @@
 // Child-quality eval: does a child finish its task, or give up early? See README.md.
 // A Pi extension, so children start through the real runner and preset. No parent model turn.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { configured } from "../src/config.ts";
@@ -93,7 +93,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
   const cases: Record<string, ChildCase> = { ...childCases, ...(existsSync(local) && JSON.parse(read(local))) };
   // Names become folders that are deleted and rebuilt.
   for (const name of plan.cases) {
-    if (!/^[a-z0-9][a-z0-9-]*$/i.test(name) || !Object.hasOwn(cases, name)) throw new Error("Unknown or invalid case: " + name);
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(name) || !Object.hasOwn(cases, name)) throw new Error("Unknown or invalid case: " + name);
   }
   if (new Set(plan.cases).size !== plan.cases.length) throw new Error("plan.json lists a case twice.");
   const runners = {} as Record<"old" | "new", typeof import("../src/runner.ts")>;
@@ -113,7 +113,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
     results.push(result);
   };
   const manager = new Manager<Awaited<ReturnType<typeof runners.old.runChild>>>(
-    { concurrency: 3, launches: 1000, timeoutMinutes: 10, stalls: defaultStalls }, () => {});
+    { concurrency: 3, launches: Number.MAX_SAFE_INTEGER, timeoutMinutes: 10, stalls: defaultStalls }, () => {});
 
   const savedPath = (name: string, variant: Variant, rep: number) => join(out, "results", [name, variant, rep].join("-") + ".json");
 
@@ -126,7 +126,11 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
     const config = configured(ctx, { ...profile, contextPreset: "Light Worker" });
     if (!config) throw new Error(profile.model + " is unavailable.");
     const result: Result = { case: name, variant, rep, seconds: 0, cost: 0, calls: 0, partial: true };
-    const save = () => writeFileSync(savedPath(name, variant, rep), JSON.stringify(result, null, 2));
+    const save = () => {
+      const path = savedPath(name, variant, rep);
+      writeFileSync(path + ".tmp", JSON.stringify(result, null, 2));
+      renameSync(path + ".tmp", path);
+    };
     // If the eval is interrupted, this run may still have cost something. Keep it as an error with an unknown bill.
     result.error = "Interrupted";
     save();
