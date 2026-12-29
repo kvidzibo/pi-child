@@ -86,11 +86,12 @@ Roles are saved in `pi-child.json`:
 }
 ```
 
-A role without `contextPreset` uses the general **Pi Context** setting. If the
+A role without `contextPreset` uses **Default**, not the separate **Pi Context**
+setting. If the
 default role is missing, Pi Child refuses to launch children without a role.
 
-**Upgrading to 0.52:** Named models are now roles. Saved ones are kept and use
-the general preset. `--model` and the `model` parameter are now `--role` and `role`.
+**Upgrading to 0.52:** Named models are now roles. Saved ones are kept with
+the preset they used. `--model` and the `model` parameter are now `--role` and `role`.
 
 ## Agent interface
 

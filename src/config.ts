@@ -78,19 +78,18 @@ function readRoles(raw: unknown): Roles | undefined {
 }
 
 // Light used to be the default child type, so its profile replaces the Standard one.
-function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
+export function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
   if (raw.light === undefined) return raw;
   const { model, thinking, contextPreset } = Object(raw.light);
   return { ...raw, light: undefined, model, thinking, contextPreset };
 }
 
-// Roles replaced named models, which had no preset of their own.
-function migrateModels<T extends object>(raw: T & { models?: unknown; roles?: unknown }): T {
-  return raw.models === undefined ? raw : { ...raw, models: undefined, roles: raw.roles ?? raw.models };
-}
-
-export function migrate<T extends object>(raw: T): T {
-  return migrateModels(migrateLight(raw));
+// Roles replaced named models, which all used the general preset.
+function migrateModels(raw: Record<string, unknown>): Record<string, unknown> {
+  if (raw.models === undefined) return raw;
+  const { contextPreset } = raw;
+  const roles = Object.fromEntries(Object.entries(Object(raw.models)).map(([name, model]) => [name, { contextPreset, ...Object(model) }]));
+  return { ...raw, models: undefined, roles: raw.roles ?? roles };
 }
 
 function parseSettings(source: string | undefined) {
@@ -221,6 +220,8 @@ async function saveSettings(file: string, base: ReturnType<typeof parseSettings>
       if (base.repair || current.repair || current.source === undefined) return;
       if (!("settingsScope" in patch)) {
         const fields = Object.keys(patch) as (keyof Settings)[];
+        // The default role must exist, so either change conflicts with the other.
+        if ("roles" in patch || "defaultRole" in patch) fields.push("roles", "defaultRole");
         if (fields.some(key => !isDeepStrictEqual(base.settings[key], current.settings[key]))) return;
       }
     }
@@ -252,12 +253,16 @@ function childModel(ctx: ExtensionContext, id: string | undefined) {
 
 export type Configured = NonNullable<ReturnType<typeof configured>>;
 
-// A role replaces the model, thinking level and preset for one child. A role
-// without a preset uses the general one.
+function missingDefault({ roles, defaultRole }: Settings) {
+  return defaultRole !== undefined && !Object.hasOwn(roles ?? {}, defaultRole);
+}
+
+// A role replaces the model, thinking level and preset for one child. It never
+// inherits the general preset, which belongs to children without a role.
 export function childProfile(settings: Settings, name = settings.defaultRole): Settings {
   if (name === undefined) return settings;
   const roles = settings.roles ?? {};
-  if (Object.hasOwn(roles, name)) return { ...settings, ...roles[name] };
+  if (Object.hasOwn(roles, name)) return { ...settings, contextPreset: undefined, ...roles[name] };
   throw new Error(`Unknown child role ${JSON.stringify(name)}. Roles in /pi-child: ${Object.keys(roles).join(", ") || "none"}.`);
 }
 
@@ -345,7 +350,7 @@ async function editRoles(ctx: ExtensionContext, { roles: initial, defaultRole, c
     const next = { ...roles };
     let action: string | undefined;
     if (name) {
-      action = await ui.select(name, ["Change model", ...(presetNames ? ["Change Pi Context"] : []), "Remove"], { signal });
+      action = await ui.select(name, ["Change model", ...(presetNames || roles[name].contextPreset ? ["Change Pi Context"] : []), "Remove"], { signal });
       if (!action) continue;
     } else {
       name = (await ui.input("Name, such as reviewer", "", { signal }))?.trim();
@@ -364,7 +369,7 @@ async function editRoles(ctx: ExtensionContext, { roles: initial, defaultRole, c
         if (!profile) continue;
         next[name] = { ...roles[name], ...profile };
       }
-      if (action !== "Change model" && presetNames) {
+      if (action === "Change Pi Context" || (!action && presetNames)) {
         const preset = await selectPreset(ui, presetNames, roles[name]?.contextPreset ?? contextPreset, signal);
         if (!preset) continue;
         next[name] = { ...next[name], contextPreset: preset };
@@ -428,6 +433,11 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     } else {
       if (!await save(patch)) return false;
       for (const key of Object.keys(patch) as (keyof Settings)[]) delete session.overrides[key];
+      // Don't leave this session's default role pointing to one it no longer has.
+      if (missingDefault(session.effective(base.settings))) {
+        delete session.overrides.roles;
+        delete session.overrides.defaultRole;
+      }
     }
     change(session.effective(base.settings));
     return true;

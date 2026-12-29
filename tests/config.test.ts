@@ -11,7 +11,7 @@ import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
 import type { Events } from "../src/context.ts";
-import { childProfile, configured, defaults, launchOverrides, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { childProfile, configured, defaults, launchOverrides, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -1001,6 +1001,43 @@ test("roles are added, changed, made the default and removed in the menu", async
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
 });
 
+test("role edits never leave a default role that doesn't exist", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  const role = { model: "fixture/plain", thinking: "off", contextPreset: "Gone" };
+  const original = { ...defaults, roles: { scout: role, spare: role } };
+  await writeFile(file, JSON.stringify(original));
+  const warnings: string[] = [];
+  let choices: string[] = [];
+  let before = async () => {};
+  const ctx = { mode: "rpc", modelRegistry: { getAvailable: () => [], getRegisteredProviderIds: () => [] }, ui: {
+    async select(_title: string, rows: string[]) {
+      const choice = choices.shift();
+      if (!choices.length) await before();
+      return choice && rows.find(row => row.startsWith(choice));
+    },
+    notify: (message: string) => warnings.push(message),
+  } } as unknown as ExtensionCommandContext;
+  const session = new SessionSettings();
+  let live: Settings | undefined;
+  const edit = (...next: string[]) => {
+    choices = next;
+    return menu(noContext, ctx, next => { live = next; }, () => [], undefined, undefined, undefined, session);
+  };
+
+  // Without Pi Context, an unusable preset can still be cleared.
+  session.overrides = { roles: { own: role }, defaultRole: "own" };
+  await edit("Roles", "spare", "Change Pi Context", "Default");
+  assert.equal(live?.roles?.spare.contextPreset, "Default");
+  assert.equal(live?.defaultRole, undefined, "a session default without its role is dropped");
+
+  // Another session removes the role while this one makes it the default.
+  before = () => writeFile(file, JSON.stringify({ ...original, roles: { spare: role } }));
+  await edit("Default role", "scout");
+  assert.match(warnings.join(), /changed while editing/);
+  assert.equal((await loadSettings()).defaultRole, undefined);
+});
+
 test("saved named models become roles", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
@@ -1033,13 +1070,14 @@ test("launch choices combine with saved settings once and never replace later se
   const adjusted = new SessionSettings();
   adjusted.launchPending = true;
   const settings = adjusted.applyLaunch({ ...saved, defaultRole: "review",
-    roles: { review: { model: "a/medium", thinking: "low", contextPreset: "Review" } } });
+    roles: { review: { model: "a/medium", thinking: "low", contextPreset: "Review" }, plain: { model: "a/large", thinking: "low" } } });
   assert.partialDeepStrictEqual(childProfile(settings), { model: "b/tiny", thinking: "low", contextPreset: "Review" });
+  assert.equal(childProfile(settings, "plain").contextPreset, undefined, "other roles don't get the default role's preset");
 });
 
 test("a session-only Light profile replaces the saved Standard one", () => {
   const session = new SessionSettings();
-  session.overrides = migrate({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
+  session.overrides = migrateLight({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
   const { model, thinking, contextPreset, launches } = session.effective(
     { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" });
   assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);
