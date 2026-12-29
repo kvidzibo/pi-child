@@ -1293,13 +1293,16 @@ test("a timed-out command stops its `timeout` parts before the next step, but no
       { command: job("held") + " &", timeout: 1 }],
   ];
   const alive: string[] = [];
+  const pids: number[] = [];
   const { work, requests, ctx, config } = await directWorker(t, (res, model) => {
     const step = steps[requests.length - 1];
     if (!step) {
       for (const name of names) {
         const pid = readFileSync(join(work, name), "utf8").trim();
         const { stdout } = spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" });
-        if (stdout.trim() && !stdout.startsWith("Z")) alive.push(name);
+        if (!stdout.trim() || stdout.startsWith("Z")) continue;
+        alive.push(name);
+        pids.push(Number(pid));
       }
       return false;
     }
@@ -1307,10 +1310,8 @@ test("a timed-out command stops its `timeout` parts before the next step, but no
       function: { name: "bash", arguments: JSON.stringify(args) } })));
     return true;
   });
-  t.after(async () => {
-    for (const name of names.slice(0, 2)) try {
-      process.kill(Number(await readFile(join(work, name), "utf8")), "SIGKILL");
-    } catch { /* never started */ }
+  t.after(() => {
+    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* already stopped */ }
   });
   await runChild({ emit() {} }, ctx, config, "do work", work, t.signal, () => {}, () => {}, undefined,
     { deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
