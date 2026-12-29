@@ -26,7 +26,7 @@ function instructions({ commandTimeout }: ChildControls, ruleIds: string[] = [])
     ["worker/report-results/light", "Research, analyze or run checks as assigned. Don't edit source or fix failures. " +
       "Report blockers and, for checks, commands and exit status."],
   ];
-  const report = "Give a path:line reference for every finding, or the exact error. Follow the requested length; otherwise be concise.";
+  const report = "Give a path:line reference for every factual claim about code, and quote errors exactly. Follow the requested length; otherwise be concise.";
   const prompt = [timeout, report], fallback: string[] = [];
   for (const [id, text] of rules) (ruleIds.includes(id) ? fallback : prompt).push(text);
   return { prompt: prompt.join(" "), fallback: fallback.join(" ") || undefined };

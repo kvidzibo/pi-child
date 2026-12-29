@@ -1519,7 +1519,7 @@ test("children skip only matching Pi Context rules and restores them for legacy 
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell timeouts are in seconds (default 90). " +
-    "Give a path:line reference for every finding, or the exact error. Follow the requested length; otherwise be concise.");
+    "Give a path:line reference for every factual claim about code, and quote errors exactly. Follow the requested length; otherwise be concise.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);
   assert.doesNotMatch(partial!, /Never delegate/);
