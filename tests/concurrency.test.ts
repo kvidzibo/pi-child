@@ -90,4 +90,5 @@ test("a pi-child line in a message raises the concurrency limit for its request 
   assert.deepEqual(await run("hello", "/explore topic"), [1, 3, 1], "a steered template raises it on delivery");
   withdrawn = "/explore topic";
   assert.deepEqual(await run("hello", "Explore topic"), [1, 1, 1], "a withdrawn template raises nothing");
+  assert.deepEqual(await run('go\n  <pi-child  concurrent = "3" /> \t\nnow'), [3, 1], "extra spaces are fine");
 });

@@ -495,7 +495,7 @@ export default function piChild(pi: ExtensionAPI) {
     const text = typeof message.content === "string" ? message.content :
       message.content.map(part => part.type === "text" ? part.text : "").join("");
     // A line in the delivered text needs no guess about which input or template ran.
-    const raised = Number(/^<pi-child concurrent="([1-9]\d{0,2})"\/>\r?$/m.exec(text)?.[1]);
+    const raised = Number(/^[ \t]*<pi-child[ \t]+concurrent[ \t]*=[ \t]*"([1-9]\d{0,2})"[ \t]*\/>[ \t]*\r?$/m.exec(text)?.[1]);
     if (raised) manager.raiseConcurrency(raised);
     // The initial prompt was accounted for above. Before the first response
     // Pi can deliver steers, but it cannot have drained any follow-ups yet.
