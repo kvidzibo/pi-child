@@ -4,7 +4,7 @@ How the parent starts children, gets results and stops them, and what each child
 
 ## Commands
 
-With **Direct tools**, the parent calls `pi_child({ task, cwd?, model? })`.
+With **Direct tools**, the parent calls `pi_child({ task, cwd?, role? })`.
 Supply the context the child needs. The tool returns the task ID
 immediately. `pi_child_wait({})` waits for results or a notice;
 repeat after a notice. `pi_child_wait({ cancel: 4 })` stops child #4 without
@@ -20,7 +20,7 @@ For example, with the install path in place of `<pi-child>`:
 ```sh
 node '<pi-child>/src/pi-child.cjs' run 'Run the unit tests and summarize failures'
 node '<pi-child>/src/pi-child.cjs' run --cwd ../fix 'Find out why the login test is flaky'
-node '<pi-child>/src/pi-child.cjs' run --model opus 'Audit the lock handling'
+node '<pi-child>/src/pi-child.cjs' run --role opus 'Audit the lock handling'
 node '<pi-child>/src/pi-child.cjs' wait
 node '<pi-child>/src/pi-child.cjs' cancel 4
 ```
