@@ -607,7 +607,12 @@ export default function piChild(pi: ExtensionAPI) {
                 "Agent interface saved. Use /reload or start a new session to switch.", "info");
           }
           if (!manager) {
-            if (!ready(ctx)) return;
+            try {
+              if (!ready(ctx)) return;
+            } catch (error) {
+              warnUnavailable(ctx, (error as Error).message);
+              return;
+            }
             start(ctx);
             bindStatus(ctx);
           } else {

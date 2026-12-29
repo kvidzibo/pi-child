@@ -1075,3 +1075,31 @@ test("a session-only Light profile replaces the saved Standard one", () => {
     { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" });
   assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);
 });
+
+test("a missing default role warns but keeps the settings menu open", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ ...defaults, defaultRole: "gone" }));
+  const warnings: string[] = [];
+  const choices = ["Max concurrent", "Max launches"];
+  const ctx = { hasUI: true, sessionManager: {}, ui: {
+    notify: (message: string) => warnings.push(message),
+    input: () => "7",
+    select(_title: string, items: string[]) {
+      const choice = choices.shift();
+      return choice && items.find(item => item.startsWith(choice));
+    },
+  } } as unknown as ExtensionCommandContext;
+  const handlers: Record<string, Function> = {};
+  let open!: Function;
+  registerParent({
+    events: noContext,
+    on(name: string, fn: Function) { handlers[name] = fn; },
+    registerCommand(_name: string, command: { handler: Function }) { open = command.handler; },
+  } as unknown as ExtensionAPI);
+  await handlers.session_start({ reason: "startup" }, ctx);
+  await open("", ctx);
+  assert.equal(warnings.length, 3);
+  for (const warning of warnings) assert.match(warning, /Unknown child role "gone"/);
+  assert.partialDeepStrictEqual(JSON.parse(await readFile(file, "utf8")), { concurrency: 7, launches: 7 });
+});
