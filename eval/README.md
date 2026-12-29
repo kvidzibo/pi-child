@@ -89,8 +89,9 @@ PI_CODING_AGENT_DIR=/tmp/pin-NAME/agent pi --print -e eval/child.ts "/child-eval
 ```
 
 Uses real quota: 72 runs cost $0.83 and took about 15 minutes. No new run starts
-once `cap` (USD) is reached. Run it again to resume; with every run finished it
-only scores again. To repeat a run, delete its files in `results/` and `work/`.
+once `cap` (USD) is reached; a run with an unknown bill counts as $0.25. Run it
+again to resume; with every run finished it only scores again.
+To repeat a run, delete its file in `results/` and folder in `work/`.
 
 Children aren't sandboxed. Keep the output private.
 
