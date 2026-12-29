@@ -108,7 +108,7 @@ for (const signal of ["SIGTERM", "SIGKILL"] as const) {
   });
 }
 
-for (const [code, survives] of [[0, true], [143, true], [7, false]] as const) {
+for (const [code, survives] of [[0, true], [143, false], [7, false]] as const) {
   test(`a detached background job ${survives ? "survives" : "stops on"} exit ${code}`, posix, async t => {
     if (!survives && process.platform !== "linux") return t.skip("Only Linux can find it after the worker exits.");
     const f = await fixture(t, "ignore");

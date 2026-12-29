@@ -1,5 +1,5 @@
-// Pi starts each shell command in its own process group and stops it on TERM.
-// Use this when the worker is dead or too blocked to do that.
+// Pi starts each shell command in its own process group and stops only that group on TERM.
+// Use this to stop everything else the worker started, or when it is dead or too blocked to act.
 const { execFileSync } = require("node:child_process");
 const { readdirSync, readFileSync } = require("node:fs");
 
