@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerSources } from "./context.ts";
-import { stopShells } from "./shells.cjs";
+import { stopSessions, stopShells } from "./shells.cjs";
 import { monotonicMs, toolLabel } from "./stalls.ts";
 import { activeTools } from "./submissions.ts";
 import { rewriteType, UsageCounter } from "./usage.ts";
@@ -63,6 +63,7 @@ function watchParent(pi: ExtensionAPI) {
 export default function guard(pi: ExtensionAPI) {
   if (!process.env.PI_SUBAGENT_DEPTH) return;
   watchParent(pi);
+  stopSessions();
   process.env.PATH = fileURLToPath(new URL("../bin", import.meta.url)) + delimiter + process.env.PATH;
   registerSources(pi.events, fileURLToPath(import.meta.url), {
     "pi-child-wrap-up": "Wrap-up request",
