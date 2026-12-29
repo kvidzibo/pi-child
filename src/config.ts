@@ -28,8 +28,6 @@ export interface Settings extends Partial<Profile> {
   roles?: Roles;
   // Unset means the model, thinking level and preset above.
   defaultRole?: string;
-  // Launcher choices on top of the default role. Never saved.
-  launch?: Partial<Profile>;
   agentInterface: "cli" | "tools";
   bottomBar?: BarItem[];
   view?: View;
@@ -151,8 +149,6 @@ function parseSettings(source: string | undefined) {
 export class SessionSettings {
   sessionOnly = false;
   overrides: Partial<Settings> = {};
-  // Launch choices wait for readable saved settings, and stay pending while invalid.
-  launchPending = false;
 
   effective(saved: Settings): Settings {
     const settings = { ...saved, ...this.overrides };
@@ -162,16 +158,6 @@ export class SessionSettings {
     delete this.overrides.defaultRole;
     return { ...saved, ...this.overrides };
   }
-
-  applyLaunch(saved: Settings): Settings {
-    if (this.launchPending) {
-      const launch = launchOverrides();
-      // Keep these apart from a default role, so other roles stay unchanged.
-      this.overrides = { ...(saved.defaultRole ? Object.keys(launch).length && { launch } : launch), ...this.overrides };
-      this.launchPending = false;
-    }
-    return this.effective(saved);
-  }
 }
 
 export async function loadSettings(session = new SessionSettings()): Promise<Settings> {
@@ -179,27 +165,6 @@ export async function loadSettings(session = new SessionSettings()): Promise<Set
   if (repair) throw new Error(repair);
   session.sessionOnly = raw?.settingsScope === "session";
   return session.effective(settings);
-}
-
-// A launcher can choose the child model for one Pi process. The choices act as
-// session overrides, so /pi-child shows them and saved settings stay unchanged.
-export function launchOverrides(source = process.env.PI_CHILD_LAUNCH): Partial<Profile> {
-  if (!source) return {};
-  let launch: unknown;
-  try {
-    launch = JSON.parse(source);
-  } catch {
-    // Reported below with other invalid values.
-  }
-  if (!launch || typeof launch !== "object" || Array.isArray(launch)) throw new Error("Invalid PI_CHILD_LAUNCH.");
-  const overrides: Partial<Profile> = {};
-  for (const key of ["model", "thinking"] as const) {
-    const value = (launch as Record<string, unknown>)[key];
-    if (value === undefined) continue;
-    if (!validName(value)) throw new Error("Invalid PI_CHILD_LAUNCH.");
-    overrides[key] = value;
-  }
-  return overrides;
 }
 
 // The overview can stay open across many requests. Compare against the view
@@ -274,7 +239,7 @@ export function childProfile(settings: Settings, role?: string): Settings {
   const name = role ?? settings.defaultRole;
   if (name === undefined) return settings;
   const roles = settings.roles ?? {};
-  if (Object.hasOwn(roles, name)) return { ...settings, ...roles[name], ...(role === undefined && settings.launch) };
+  if (Object.hasOwn(roles, name)) return { ...settings, ...roles[name] };
   throw new Error(`Unknown child role ${JSON.stringify(name)}. Roles in /pi-child: ${Object.keys(roles).join(", ") || "none"}.`);
 }
 
@@ -439,7 +404,6 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       settings = { ...settings, ...patch };
       return true;
     }
-    const before = session.effective(base.settings);
     if (session.sessionOnly) {
       // An explicit choice stays local even if it matches today's saved value.
       Object.assign(session.overrides, patch);
@@ -447,9 +411,6 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!await save(patch)) return false;
       for (const key of Object.keys(patch) as (keyof Settings)[]) delete session.overrides[key];
     }
-    // Choosing or changing the default role replaces launcher choices for it.
-    if ("defaultRole" in patch || (before.defaultRole && patch.roles &&
-        !isDeepStrictEqual(patch.roles[before.defaultRole], before.roles?.[before.defaultRole]))) delete session.overrides.launch;
     change(session.effective(base.settings));
     return true;
   }
@@ -475,8 +436,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
         : "Changes are saved in pi-child.json. Press Enter to edit only this session.", "switch");
     const roles = Object.keys(settings.roles ?? {});
     const { defaultRole } = settings;
-    if (defaultRole || roles.length) add("defaultRole", "Default role",
-      defaultRole ? [defaultRole, settings.launch?.model, settings.launch?.thinking].filter(Boolean).join("  ·  ") : noRole,
+    if (defaultRole || roles.length) add("defaultRole", "Default role", defaultRole ?? noRole,
       "Children use this role unless you ask for another. " + noRole + " uses a separate model and thinking level.", "open", true);
     // The default role supplies these, so only show them when they apply.
     if (!defaultRole) {

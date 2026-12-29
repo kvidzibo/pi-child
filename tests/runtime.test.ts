@@ -736,9 +736,9 @@ async function delegationFixture(t: TestContext, respond?: (res: ServerResponse,
   await writeFile(join(agent, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "parent", retry: { enabled: false },
   }));
-  function print(args: string[], cwd = parent, agentDir = agent, extra: NodeJS.ProcessEnv = {}) {
+  function print(args: string[], cwd = parent, agentDir = agent) {
     const result = promisify(execFile)(process.execPath, [cli, ...(args.includes("--session-dir") ? [] : ["--no-session"]), ...args], {
-      cwd, signal: t.signal, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...extra },
+      cwd, signal: t.signal, env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" },
     });
     result.child.stdin?.end();
     return result;
@@ -1202,11 +1202,6 @@ test("children report with read and bash, share limits and fail without a missin
   assert.match(results, /Child #1 completed:\s*test failed, exit 1/);
   assert.match(results, /launch limit reached for this user request\. Finish without further delegation/);
   assert.doesNotMatch(results, /verbose-log-for-worker-only/);
-
-  requests.length = 0;
-  await writeFile(file, JSON.stringify({ ...settings, model: "fixture/parent" }));
-  await print(["--no-approve", "-p", "check"], undefined, undefined, { PI_CHILD_LAUNCH: '{"model":"fixture/worker"}' });
-  assert.equal(requests.filter(r => r.model === "worker").length, 2, "launch choices route the child");
 
   requests.length = 0;
   await writeFile(file, JSON.stringify({ ...settings, model: "fixture/parent",

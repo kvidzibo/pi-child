@@ -11,7 +11,7 @@ import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
 import type { Events } from "../src/context.ts";
-import { childProfile, configured, defaults, launchOverrides, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { childProfile, configured, defaults, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -905,7 +905,7 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
   assert.equal(await saveView(next, defaultView, controller.signal), false);
   assert.deepEqual((await loadSettings()).view, next);
   await rm(file);
-  assert.ok(await saveView(defaultView, next, new AbortController().signal), "a launcher can enable Pi Child without saved settings");
+  assert.ok(await saveView(defaultView, next, new AbortController().signal), "the view can be saved without a settings file");
   assert.deepEqual((await loadSettings()).view, next);
   await writeFile(file, "{");
   assert.equal(await saveView(defaultView, next, new AbortController().signal), false);
@@ -1031,16 +1031,14 @@ test("role edits never leave a default role that doesn't exist", async t => {
   assert.equal(live?.roles?.spare.contextPreset, "Default");
   assert.equal(live?.defaultRole, undefined, "a session default without its role is dropped");
 
-  // Editing one saved role keeps this session's default and its launcher choices.
-  session.overrides = { defaultRole: "scout", launch: { model: "b/tiny" } };
+  // Editing one saved role keeps this session's default.
+  session.overrides = { defaultRole: "scout" };
   await edit("Roles", "spare", "Change Pi Context", "Default");
-  assert.partialDeepStrictEqual(live, { defaultRole: "scout", launch: { model: "b/tiny" } });
+  assert.equal(live?.defaultRole, "scout");
   await edit("Roles", "scout", "Change Pi Context", "Default");
   assert.equal(live?.defaultRole, "scout");
-  assert.equal(live?.launch, undefined);
 
-  // Choosing a default role replaces launcher choices for the previous one.
-  session.overrides = { launch: { model: "b/tiny" } };
+  session.overrides = {};
   await edit("Default role", "scout");
   assert.equal(childProfile(live!).model, "fixture/plain");
   await edit("Default role", "No role");
@@ -1070,35 +1068,6 @@ test("a reload keeps session-only named models and drops a default role removed 
   assert.partialDeepStrictEqual(childProfile(session.effective(saved)), { model: "a/large", launches: 2 });
 });
 
-test("launch choices override only the model and thinking level", () => {
-  assert.deepEqual(launchOverrides(""), {});
-  assert.deepEqual(launchOverrides('{"thinking":"max","light":{"model":"b/tiny"}}'), { thinking: "max" });
-  for (const source of ["{", "null", "[]", '{"model":1}']) assert.throws(() => launchOverrides(source), /Invalid PI_CHILD_LAUNCH/);
-});
-
-test("launch choices combine with saved settings once and never replace later session edits", t => {
-  const previous = process.env.PI_CHILD_LAUNCH;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PI_CHILD_LAUNCH;
-    else process.env.PI_CHILD_LAUNCH = previous;
-  });
-  process.env.PI_CHILD_LAUNCH = '{"model":"b/tiny"}';
-  const saved: Settings = { ...defaults, model: "a/large", thinking: "high" };
-  const session = new SessionSettings();
-  session.launchPending = true;
-  assert.deepEqual(session.applyLaunch(saved), { ...saved, model: "b/tiny" });
-  session.overrides.model = "a/large";
-  assert.equal(session.applyLaunch(saved).model, "a/large");
-
-  const adjusted = new SessionSettings();
-  adjusted.launchPending = true;
-  const settings = adjusted.applyLaunch({ ...saved, defaultRole: "review",
-    roles: { review: { model: "a/medium", thinking: "low", contextPreset: "Review" }, plain: { model: "a/large", thinking: "low" } } });
-  assert.partialDeepStrictEqual(childProfile(settings), { model: "b/tiny", thinking: "low", contextPreset: "Review" });
-  assert.equal(childProfile(settings, "plain").contextPreset, undefined);
-  assert.equal(childProfile(settings, "review").model, "a/medium", "launch choices don't change a requested role");
-});
-
 test("a session-only Light profile replaces the saved Standard one", () => {
   const session = new SessionSettings();
   session.overrides = migrate({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
@@ -1107,18 +1076,12 @@ test("a session-only Light profile replaces the saved Standard one", () => {
   assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);
 });
 
-test("invalid launch choices keep Pi Child off through reloads and menu edits", async t => {
+test("a missing default role warns but keeps the settings menu open", async t => {
   const file = join(agent, "pi-child.json");
-  const previous = process.env.PI_CHILD_LAUNCH;
-  t.after(async () => {
-    if (previous === undefined) delete process.env.PI_CHILD_LAUNCH;
-    else process.env.PI_CHILD_LAUNCH = previous;
-    await rm(file, { force: true });
-  });
-  await writeFile(file, JSON.stringify({ model: "a/large", thinking: "high" }));
-  process.env.PI_CHILD_LAUNCH = "{";
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ ...defaults, defaultRole: "gone" }));
   const warnings: string[] = [];
-  const choices = ["Max concurrent"];
+  const choices = ["Max concurrent", "Max launches"];
   const ctx = { hasUI: true, sessionManager: {}, ui: {
     notify: (message: string) => warnings.push(message),
     input: () => "7",
@@ -1127,21 +1090,16 @@ test("invalid launch choices keep Pi Child off through reloads and menu edits", 
       return choice && items.find(item => item.startsWith(choice));
     },
   } } as unknown as ExtensionCommandContext;
-  const load = () => {
-    const handlers: Record<string, Function> = {};
-    let open!: Function;
-    registerParent({
-      events: noContext,
-      getActiveTools() { assert.fail("invalid launch choices must not enable the CLI"); },
-      on(name: string, fn: Function) { handlers[name] = fn; },
-      registerCommand(_name: string, command: { handler: Function }) { open = command.handler; },
-    } as unknown as ExtensionAPI);
-    return { handlers, open };
-  };
-  const first = load();
-  await first.handlers.session_start({ reason: "startup" }, ctx);
-  await first.open("", ctx);
-  await first.handlers.session_shutdown({ reason: "reload" }, ctx);
-  await load().handlers.session_start({ reason: "reload" }, ctx);
-  assert.deepEqual(warnings, Array(3).fill("Pi Child not enabled: Invalid PI_CHILD_LAUNCH."));
+  const handlers: Record<string, Function> = {};
+  let open!: Function;
+  registerParent({
+    events: noContext,
+    on(name: string, fn: Function) { handlers[name] = fn; },
+    registerCommand(_name: string, command: { handler: Function }) { open = command.handler; },
+  } as unknown as ExtensionAPI);
+  await handlers.session_start({ reason: "startup" }, ctx);
+  await open("", ctx);
+  assert.equal(warnings.length, 3);
+  for (const warning of warnings) assert.match(warning, /Unknown child role "gone"/);
+  assert.partialDeepStrictEqual(JSON.parse(await readFile(file, "utf8")), { concurrency: 7, launches: 7 });
 });

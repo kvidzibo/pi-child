@@ -42,20 +42,6 @@ scopes doesn't copy or discard overrides. For example, you can lower
 limit of 3. Editing the saved limit replaces its override without affecting
 other temporary settings.
 
-A launcher can choose the child model for one Pi process with `PI_CHILD_LAUNCH`:
-
-```sh
-PI_CHILD_LAUNCH='{"model":"provider/large","thinking":"high"}' pi
-```
-
-Both keys are optional; an omitted one uses the default role or saved setting.
-With a default role, they apply only to children launched without a role, until
-you change that role or choose a default in this Pi's `/pi-child`. The choices act
-as session overrides and also apply after `/new`, `/resume` and forks in that
-process. With an invalid value, Pi Child warns and does not start until you
-relaunch Pi without it. It also does not start if the model or thinking level is
-unavailable.
-
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.
@@ -92,6 +78,9 @@ default role is missing, Pi Child refuses to launch children without a role.
 
 **Upgrading to 0.52:** Named models are now roles. Saved ones are kept and use
 the general preset. `--model` and the `model` parameter are now `--role` and `role`.
+
+**Upgrading to 0.53:** Pi Child no longer reads model choices from launchers such
+as Pinote. Set a default role instead.
 
 ## Agent interface
 
