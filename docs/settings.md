@@ -49,7 +49,8 @@ PI_CHILD_LAUNCH='{"model":"provider/large","thinking":"high"}' pi
 ```
 
 Both keys are optional; an omitted one uses the default role or saved setting.
-The choices act
+With a default role, they apply only to children launched without a role, until
+you change that role or choose another default. The choices act
 as session overrides and also apply after `/new`, `/resume` and forks in that
 process. With an invalid value, Pi Child warns and does not start until you
 relaunch Pi without it. It also does not start if the model or thinking level is
@@ -71,7 +72,7 @@ you ask for it.
 
 All other children use **Default role**, which appears once you add a role. With
 **No role**, they use the separate **Model**, **Thinking** and **Pi Context**
-settings instead. These are hidden while a default role is set. Removing the
+settings instead. These are hidden while a default role makes them unused. Removing the
 default role switches back to **No role**.
 
 Roles are saved in `pi-child.json`:
@@ -86,12 +87,11 @@ Roles are saved in `pi-child.json`:
 }
 ```
 
-A role without `contextPreset` uses **Default**, not the separate **Pi Context**
-setting. If the
+A role without `contextPreset` uses the general **Pi Context** setting. If the
 default role is missing, Pi Child refuses to launch children without a role.
 
-**Upgrading to 0.52:** Named models are now roles. Saved ones are kept with
-the preset they used. `--model` and the `model` parameter are now `--role` and `role`.
+**Upgrading to 0.52:** Named models are now roles. Saved ones are kept and use
+the general preset. `--model` and the `model` parameter are now `--role` and `role`.
 
 ## Agent interface
 

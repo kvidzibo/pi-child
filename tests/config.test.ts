@@ -11,7 +11,7 @@ import { available, refresh } from "../src/catalog.ts";
 import { defaultBar } from "../src/bar.ts";
 import { defaultView } from "../src/view.ts";
 import type { Events } from "../src/context.ts";
-import { childProfile, configured, defaults, launchOverrides, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "../src/config.ts";
+import { childProfile, configured, defaults, launchOverrides, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
 const noContext = { on() { return () => {}; }, emit() {} };
@@ -1031,6 +1031,12 @@ test("role edits never leave a default role that doesn't exist", async t => {
   assert.equal(live?.roles?.spare.contextPreset, "Default");
   assert.equal(live?.defaultRole, undefined, "a session default without its role is dropped");
 
+  // Choosing a default role replaces launcher choices for the previous one.
+  session.overrides = { launch: { model: "b/tiny" } };
+  await edit("Default role", "scout");
+  assert.equal(childProfile(live!).model, "fixture/plain");
+  await edit("Default role", "No role");
+
   // Another session removes the role while this one makes it the default.
   before = () => writeFile(file, JSON.stringify({ ...original, roles: { spare: role } }));
   await edit("Default role", "scout");
@@ -1049,7 +1055,7 @@ test("saved named models become roles", async t => {
 
 test("a reload keeps session-only named models and drops a default role removed elsewhere", () => {
   const session = new SessionSettings();
-  session.overrides = { models: { opus: { model: "b/tiny", thinking: "low" } }, defaultRole: "opus" } as Partial<Settings>;
+  session.overrides = migrate({ models: { opus: { model: "b/tiny", thinking: "low" } }, defaultRole: "opus" });
   const saved: Settings = { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" };
   assert.partialDeepStrictEqual(childProfile(session.effective(saved)), { model: "b/tiny", thinking: "low", contextPreset: "Worker" });
   session.overrides = { defaultRole: "gone", launches: 2 };
@@ -1081,12 +1087,13 @@ test("launch choices combine with saved settings once and never replace later se
   const settings = adjusted.applyLaunch({ ...saved, defaultRole: "review",
     roles: { review: { model: "a/medium", thinking: "low", contextPreset: "Review" }, plain: { model: "a/large", thinking: "low" } } });
   assert.partialDeepStrictEqual(childProfile(settings), { model: "b/tiny", thinking: "low", contextPreset: "Review" });
-  assert.equal(childProfile(settings, "plain").contextPreset, undefined, "other roles don't get the default role's preset");
+  assert.equal(childProfile(settings, "plain").contextPreset, undefined);
+  assert.equal(childProfile(settings, "review").model, "a/medium", "launch choices don't change a requested role");
 });
 
 test("a session-only Light profile replaces the saved Standard one", () => {
   const session = new SessionSettings();
-  session.overrides = migrateLight({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
+  session.overrides = migrate({ launches: 2, light: { model: "b/tiny", thinking: "low" } });
   const { model, thinking, contextPreset, launches } = session.effective(
     { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" });
   assert.deepEqual([model, thinking, contextPreset, launches], ["b/tiny", "low", undefined, 2]);

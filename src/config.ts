@@ -28,6 +28,8 @@ export interface Settings extends Partial<Profile> {
   roles?: Roles;
   // Unset means the model, thinking level and preset above.
   defaultRole?: string;
+  // Launcher choices on top of the default role. Never saved.
+  launch?: Partial<Profile>;
   agentInterface: "cli" | "tools";
   bottomBar?: BarItem[];
   view?: View;
@@ -78,18 +80,21 @@ function readRoles(raw: unknown): Roles | undefined {
 }
 
 // Light used to be the default child type, so its profile replaces the Standard one.
-export function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
+function migrateLight<T extends object>(raw: T & { light?: unknown }): T {
   if (raw.light === undefined) return raw;
   const { model, thinking, contextPreset } = Object(raw.light);
   return { ...raw, light: undefined, model, thinking, contextPreset };
 }
 
-// Roles replaced named models, which all used the general preset.
-function migrateModels<T extends object>(raw: T & { models?: unknown; roles?: unknown }, contextPreset: unknown): T {
+// Roles replaced named models, which had no preset of their own.
+function migrateModels<T extends object>(raw: T & { models?: unknown; roles?: unknown }): T {
   if (!("models" in raw)) return raw;
   const { models, ...rest } = raw;
-  const roles = models && Object.fromEntries(Object.entries(models).map(([name, model]) => [name, { ...Object(model), contextPreset }]));
-  return { ...rest, roles: raw.roles ?? roles } as unknown as T;
+  return { ...rest, roles: raw.roles ?? models } as unknown as T;
+}
+
+export function migrate<T extends object>(raw: T): T {
+  return migrateModels(migrateLight(raw));
 }
 
 function parseSettings(source: string | undefined) {
@@ -109,7 +114,7 @@ function parseSettings(source: string | undefined) {
       repair = "Invalid Light child settings.";
     }
   }
-  if (raw) raw = migrateModels(raw, raw.contextPreset);
+  if (raw) raw = migrateModels(raw);
   // Don't silently run unfiltered workers when upgrading from a custom launcher.
   if (raw?.launchArgsCommand !== undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
@@ -146,8 +151,6 @@ export class SessionSettings {
   launchPending = false;
 
   effective(saved: Settings): Settings {
-    // A reload can hand over named models from before roles.
-    this.overrides = migrateModels(this.overrides, { ...saved, ...this.overrides }.contextPreset);
     const settings = { ...saved, ...this.overrides };
     if (!missingDefault(settings)) return settings;
     // Another edit removed or hid the default role. Follow the saved roles again.
@@ -159,11 +162,8 @@ export class SessionSettings {
   applyLaunch(saved: Settings): Settings {
     if (this.launchPending) {
       const launch = launchOverrides();
-      if (saved.defaultRole && Object.keys(launch).length) {
-        // Launch choices adjust the default role for this process.
-        const { model, thinking, contextPreset } = childProfile(saved);
-        this.overrides = { model, thinking, contextPreset, ...launch, defaultRole: undefined, ...this.overrides };
-      } else this.overrides = { ...launch, ...this.overrides };
+      // Keep these apart from a default role, so other roles stay unchanged.
+      this.overrides = { ...(saved.defaultRole ? Object.keys(launch).length && { launch } : launch), ...this.overrides };
       this.launchPending = false;
     }
     return this.effective(saved);
@@ -264,12 +264,13 @@ function missingDefault({ roles, defaultRole }: Settings) {
   return defaultRole !== undefined && !Object.hasOwn(roles ?? {}, defaultRole);
 }
 
-// A role replaces the model, thinking level and preset for one child. It never
-// inherits the general preset, which belongs to children without a role.
-export function childProfile(settings: Settings, name = settings.defaultRole): Settings {
+// A role replaces the model, thinking level and preset for one child. A role
+// without a preset uses the general one.
+export function childProfile(settings: Settings, role?: string): Settings {
+  const name = role ?? settings.defaultRole;
   if (name === undefined) return settings;
   const roles = settings.roles ?? {};
-  if (Object.hasOwn(roles, name)) return { ...settings, contextPreset: undefined, ...roles[name] };
+  if (Object.hasOwn(roles, name)) return { ...settings, ...roles[name], ...(role === undefined && settings.launch) };
   throw new Error(`Unknown child role ${JSON.stringify(name)}. Roles in /pi-child: ${Object.keys(roles).join(", ") || "none"}.`);
 }
 
@@ -353,7 +354,8 @@ async function editRoles(ctx: ExtensionContext, { roles: initial, defaultRole, c
     const choice = await ui.select("Roles", [...rows, add], { signal });
     if (!choice || signal.aborted) break;
     let name: string | undefined = names[rows.indexOf(choice)];
-    const patch: Partial<Settings> = {};
+    // Changing the default role also replaces launcher choices for it.
+    const patch: Partial<Settings> = name && name === defaultRole ? { defaultRole } : {};
     const next = { ...roles };
     let action: string | undefined;
     if (name) {
@@ -441,6 +443,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!await save(patch)) return false;
       for (const key of Object.keys(patch) as (keyof Settings)[]) delete session.overrides[key];
     }
+    if ("defaultRole" in patch) delete session.overrides.launch;
     change(session.effective(base.settings));
     return true;
   }
@@ -466,7 +469,8 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
         : "Changes are saved in pi-child.json. Press Enter to edit only this session.", "switch");
     const roles = Object.keys(settings.roles ?? {});
     const { defaultRole } = settings;
-    if (defaultRole || roles.length) add("defaultRole", "Default role", defaultRole ?? noRole,
+    if (defaultRole || roles.length) add("defaultRole", "Default role",
+      defaultRole ? [defaultRole, settings.launch?.model, settings.launch?.thinking].filter(Boolean).join("  ·  ") : noRole,
       "Children use this role unless you ask for another. " + noRole + " uses a separate model and thinking level.", "open", true);
     // The default role supplies these, so only show them when they apply.
     if (!defaultRole) {
@@ -476,8 +480,10 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       add("thinking", "Thinking", settings.thinking ?? "Not set", settings.model
         ? "Available thinking levels depend on the child model."
         : "Select an available child model first.", settings.model ? "open" : "select");
-      const preset = settings.contextPreset ?? (names ? "Default" : undefined);
-      if (preset !== undefined) add("contextPreset", "Pi Context", preset, "Choose the child preset, such as a saved copy of Bundled · Light Worker.");
+    }
+    const preset = settings.contextPreset ?? (names ? "Default" : undefined);
+    if (preset !== undefined && (!defaultRole || Object.values(settings.roles ?? {}).some(role => !role.contextPreset))) {
+      add("contextPreset", "Pi Context", preset, "Choose the child preset, such as a saved copy of Bundled · Light Worker.");
     }
     add("roles", "Roles", roles.join(", ") || "None",
       "Name a model, thinking level and Pi Context preset, such as reviewer, then ask for that role or make it the default.");

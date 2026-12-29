@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliFile, openCli, usage, type Command } from "./src/cli.ts";
-import { childProfile, configured, defaults, loadSettings, menu, migrateLight, saveView, SessionSettings, type Settings } from "./src/config.ts";
+import { childProfile, configured, defaults, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "./src/config.ts";
 import { registerSources } from "./src/context.ts";
 import { Manager, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
@@ -354,7 +354,7 @@ export default function piChild(pi: ExtensionAPI) {
       const host = ctx.sessionManager as Host;
       if (reason === "reload" && host[handoff]) {
         // Includes the launch choices and any edits made since.
-        scope.overrides = migrateLight(host[handoff]);
+        scope.overrides = migrate(host[handoff]);
         delete host[handoff];
       } else if (!manager && !began) scope.launchPending = true;
       // A second bind must not reapply launch choices the handoff already settled.
