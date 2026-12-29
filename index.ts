@@ -126,7 +126,8 @@ export default function piChild(pi: ExtensionAPI) {
   }
 
   function limits() {
-    return `${settings.concurrency} concurrent, ${settings.launches} attempts/request, ${settings.timeoutMinutes} min/child.`;
+    return `${settings.concurrency} concurrent, ${settings.launches} attempts/request, ${settings.timeoutMinutes} min/child. ` +
+      "A pi-child line in a user message raises concurrency for that request.";
   }
 
   const delegation = "Children have read/bash and only report; make source edits yourself. State the deliverable and report length. " +
@@ -491,6 +492,11 @@ export default function piChild(pi: ExtensionAPI) {
   pi.on("message_start", ({ message }, ctx) => {
     if (message.role === "assistant") initialTurn = undefined;
     if (!manager || message.role !== "user") return;
+    const text = typeof message.content === "string" ? message.content :
+      message.content.map(part => part.type === "text" ? part.text : "").join("");
+    // A line in the delivered text needs no guess about which input or template ran.
+    const raised = Number(/^<pi-child concurrent="([1-9]\d{0,2})"\/>\r?$/m.exec(text)?.[1]);
+    if (raised) manager.raiseConcurrency(raised);
     // The initial prompt was accounted for above. Before the first response
     // Pi can deliver steers, but it cannot have drained any follow-ups yet.
     if (initialTurn === "prompt") {
@@ -504,8 +510,6 @@ export default function piChild(pi: ExtensionAPI) {
     }
     const candidates = initialTurn === "steering" ? queuedInputs.filter(item => item.lane !== "followUp") : queuedInputs;
     if (!candidates.length) return;
-    const text = typeof message.content === "string" ? message.content :
-      message.content.map(part => part.type === "text" ? part.text : "").join("");
     const first = candidates[0];
     let delivered = candidates.find(item => item.text === text) ?? first;
     if (candidates.some(item => item.user !== first.user)) {
@@ -560,6 +564,7 @@ export default function piChild(pi: ExtensionAPI) {
     // siblings in history without restarting the aborted run.
     const current = manager;
     if (!current) return;
+    current.resetConcurrency();
     const finished = aborted || current.outstanding ? await current.cancel("Parent run ended.") : [];
     if (manager !== current) return;
     finished.unshift(...takeUnseen(current));

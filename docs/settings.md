@@ -42,6 +42,17 @@ scopes doesn't copy or discard overrides. For example, you can lower
 limit of 3. Editing the saved limit replaces its override without affecting
 other temporary settings.
 
+To raise **Max concurrent children** for one request, put this on its own line in
+your message or [prompt template](https://pi.dev/docs/latest/prompt-templates):
+
+```text
+<pi-child concurrent="5"/>
+```
+
+Use a number from 1 to 999. The higher limit lasts until Pi finishes the request,
+including any messages you send meanwhile. It never lowers your limit or changes
+**Max launches per request**. The message must still ask for the children you want.
+
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.

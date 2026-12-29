@@ -104,7 +104,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       const glyph = icons.render(theme, color, icon);
       return (aligned ? alignRight(glyph, 2) : glyph) + " " + theme.fg("text", String(count).padStart(aligned ? 2 : 1, blank));
     }
-    const limit = manager.limits.concurrency;
+    const limit = manager.concurrency;
     const now = performance.now();
     const timed = active ?? lastFinished;
     const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
