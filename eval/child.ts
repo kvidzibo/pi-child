@@ -46,6 +46,7 @@ function prepare(name: string, c: ChildCase, work: string) {
     // One clone for each case, with a worktree and branch for each run.
     const clone = join(work, "../../clones", name);
     build(clone, () => execFileSync("git", ["clone", "-q", "--no-local", "--no-checkout", from, clone]));
+    execFileSync("git", ["fetch", "-q", "origin"], { cwd: clone }); // The commit may be newer than the clone.
     execFileSync("git", ["worktree", "prune"], { cwd: clone });
     execFileSync("git", ["worktree", "add", "-q", "-B", "trial-" + basename(work), work, c.ref], { cwd: clone });
     return;
@@ -90,6 +91,11 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
   if (!(Number.isFinite(plan.cap) && plan.cap > 0)) throw new Error("plan.json needs a cap in USD, as a number.");
   const local = join(import.meta.dirname, "cases.local.json");
   const cases: Record<string, ChildCase> = { ...childCases, ...(existsSync(local) && JSON.parse(read(local))) };
+  // Names become folders that are deleted and rebuilt.
+  for (const name of plan.cases) {
+    if (!/^[a-z0-9][a-z0-9-]*$/i.test(name) || !Object.hasOwn(cases, name)) throw new Error("Unknown or invalid case: " + name);
+  }
+  if (new Set(plan.cases).size !== plan.cases.length) throw new Error("plan.json lists a case twice.");
   const runners = {} as Record<"old" | "new", typeof import("../src/runner.ts")>;
   for (const side of ["old", "new"] as const) {
     const dir = join(out, "extension-" + side);
@@ -120,6 +126,11 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
     const config = configured(ctx, { ...profile, contextPreset: "Light Worker" });
     if (!config) throw new Error(profile.model + " is unavailable.");
     const result: Result = { case: name, variant, rep, seconds: 0, cost: 0, calls: 0, partial: true };
+    const save = () => writeFileSync(savedPath(name, variant, rep), JSON.stringify(result, null, 2));
+    // If the eval is interrupted, this run may still have cost something. Keep it as an error with an unknown bill.
+    result.error = "Interrupted";
+    save();
+    delete result.error;
     const done = Promise.withResolvers<void>();
     manager.submit(id, new AbortController().signal, async (signal, recordUsage, recordContext, monitor, controls) => {
       const start = performance.now();
@@ -144,7 +155,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
       }
     });
     await done.promise;
-    writeFileSync(savedPath(name, variant, rep), JSON.stringify(result, null, 2));
+    save();
     console.error(id, result.error ?? "done", result.seconds.toFixed(0) + "s", "$" + result.cost.toFixed(4));
     add(result);
   }
