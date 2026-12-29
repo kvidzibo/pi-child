@@ -913,10 +913,10 @@ test("direct waits deliver each report once, whatever a nested script does with 
   }
 });
 
-// A background job and a command wrapped in timeout. Each leaves the shell's process group and keeps writing.
+// A background job and a command wrapped in timeout. Each leads its own process group and keeps writing.
 const writer = "while :; do echo x >> edits; sleep 0.02; done";
 const shellCall = { id: "shell", index: 0, type: "function", function: { name: "bash", arguments: JSON.stringify({
-  command: `setsid sh -c 'echo $$ > leaf; ${writer}' & timeout 15 sh -c 'echo $$ > tool; ${writer}'; echo done` }) } };
+  command: `setsid sh -c 'echo $$ > leaf; ${writer}' & timeout 15 sh -c 'echo $PPID > tool; ${writer}'; echo done` }) } };
 const clearedCall = { ...shellCall, function: { name: "bash", arguments: JSON.stringify({
   command: `exec env -i PATH="$PATH" sh -c 'echo $$ > tool; echo $$ > leaf; ${writer}'` }) } };
 const freezeCall = { id: "freeze", index: 1, type: "function", function: { name: "read", arguments: "{}" } };
@@ -966,8 +966,8 @@ for (const action of ["killed worker", "worker that exits with an error", "cance
         stalls: { ...defaultStalls, enabled: false } }, () => {});
     const parent = new AbortController();
     let reported: number | undefined;
-    const id = manager.submit("worker", AbortSignal.any([t.signal, parent.signal]), (...args) => runChild({ emit() {} }, ctx, config, "do work", work, ...args)
-      .finally(async () => { reported = await edits(); }));
+    const id = manager.submit("worker", AbortSignal.any([t.signal, parent.signal]), (...args) =>
+      runChild({ emit() {} }, ctx, config, "do work", work, ...args).finally(async () => { reported = await edits(); }));
     manager.submit("queued", t.signal, async () => "slot reused");
     for (const file of ["pids", "tool", "leaf"]) pids.push(Number(await waitForFile(join(work, file), t.signal)));
     await waitForFile(join(work, "edits"), t.signal);
