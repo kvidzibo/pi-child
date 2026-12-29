@@ -65,3 +65,39 @@ run `live` again. Two runs per case only show large effects.
 
 The `search`, `known` and `review` checks match text. Read the answer or edit
 before trusting a close result.
+
+# Child-quality eval
+
+Checks whether a child finishes its task or gives up early. Children start
+through the real runner with the `Light Worker` preset. Variants are at the top
+of `child.ts`: Luna low with the old and new runner, Luna medium and Terra low.
+
+`review` and `bugs` have two and four planted regressions. Put private cases in
+the ignored `eval/cases.local.json`, in the same format as `child-cases.ts` with
+`repo` set to a local repository. Set `history` if the task needs Git
+history, with a full commit ID as `ref`.
+
+Package the Pi setup first. Then write `plan.json` in a new folder, with full
+commit IDs for `old` and `new`:
+
+```json
+{ "old": "COMMIT", "new": "COMMIT", "reps": 3, "cap": 5, "cases": ["review", "bugs"] }
+```
+
+```sh
+pi-context package --preset "Light Worker" --output /tmp/pin-NAME
+PI_CODING_AGENT_DIR=/tmp/pin-NAME/agent pi --print -e eval/child.ts "/child-eval /tmp/eval-NAME"
+```
+
+Uses real quota: 72 runs cost $0.83 and took about 15 minutes. No new run starts
+once `cap` (USD) is reached; a run with an unknown bill counts as $0.25. Run it
+again to resume; with every run finished it only scores again.
+Runs cut off by an interruption count as errors. To repeat a run, delete its file in `results/` and folder in `work/`.
+
+Children aren't sandboxed. Keep the output private.
+
+- **quit / partial**: the opening says the task wasn't done, or only in part.
+- **parts**: share of the expected parts whose pattern appears in the answer.
+
+Both match text, so read the answers before deciding. A child can score well by
+claiming checks it didn't do.
