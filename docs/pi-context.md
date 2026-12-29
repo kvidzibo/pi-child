@@ -7,6 +7,7 @@ Use Pi Context presets to trim what children load.
 local copy of a preset such as **Bundled · Light Worker**. In the saved scope, Pi Child
 stores its exact name as `contextPreset` in `pi-child.json`. Choose **Default**
 to follow the child model's assignment, or use normal discovery if there is none.
+Each [role](settings.md#roles) can have its own preset, saved in the role.
 
 In CLI mode Pi Child shares the parent’s delegation instructions through the
 `system-prompt:preview-v1` event. Pi Context 0.48.0+ uses it at startup.
@@ -23,7 +24,7 @@ advertises the matching bundled **Light Worker** rules. Missing rules and older
 presets keep the built-in guidance.
 
 **Breaking change:** Update Pi Context to 0.36.0 or later and update all its
-consumers together. Old role assignments are ignored. Before launching any
+consumers together. Old Pi Context role assignments are ignored. Before launching any
 children, manually reselect your saved local preset in **/pi-child → Pi Context**.
 Until you do, an unset `contextPreset` behaves exactly like **Default**.
 

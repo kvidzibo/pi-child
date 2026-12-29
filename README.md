@@ -6,7 +6,8 @@ tests. Results come back automatically within the same request. Children
 don't receive the parent conversation.
 
 Use **pi-child** to parallelize work or keep verbose check output out of the parent’s context.
-For named roles and independent jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
+Use [roles](docs/settings.md#roles) to give children different models and Pi Context presets.
+For independent jobs, see [pi-delegate](https://github.com/kvidzibo/pi-delegate).
 
 ## Install
 
