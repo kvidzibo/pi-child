@@ -89,6 +89,8 @@ export class Manager<T = unknown> {
   completed = 0;
   failed = 0;
   launches = 0;
+  // A user message can raise the limit until the parent settles.
+  private raised = 0;
   lastFinished?: Task<T>;
   private nextId = 1;
   private running = 0;
@@ -162,6 +164,22 @@ export class Manager<T = unknown> {
   configure(limits: Limits) {
     this.limits = limits;
     this.drain();
+    this.update();
+  }
+
+  get concurrency() {
+    return Math.max(this.limits.concurrency, this.raised);
+  }
+
+  raiseConcurrency(children: number) {
+    this.raised = Math.max(this.raised, children);
+    this.drain();
+    this.update();
+  }
+
+  resetConcurrency() {
+    if (!this.raised) return;
+    this.raised = 0;
     this.update();
   }
 
@@ -268,7 +286,7 @@ export class Manager<T = unknown> {
   }
 
   private drain() {
-    while (this.pending.size && this.running < this.limits.concurrency && !this.lifetime.signal.aborted) {
+    while (this.pending.size && this.running < this.concurrency && !this.lifetime.signal.aborted) {
       const start = this.pending.values().next().value!;
       this.pending.delete(start);
       this.running++;
