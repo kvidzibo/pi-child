@@ -38,10 +38,11 @@ Child Bash commands default to **60 seconds**. Change **/pi-child → Stall dete
 Default command timeout (seconds)** (`stalls.commandTimeout` in `pi-child.json`).
 Set **0** to disable the default. An explicit tool `timeout` always takes
 precedence. On timeout Pi stops the command and returns an error to the same
-child so it can check partial results and continue. Pi stops only the command's
-own process group, so a part wrapped in GNU `timeout` or `setsid` can keep running
-until it finishes, or until the child fails or is cancelled. `timeout --foreground`
-stays in the group.
+child so it can check partial results and continue. On Linux Pi Child also stops
+parts wrapped in GNU `timeout` and any background jobs the same command started.
+Jobs from other commands keep running, and so does anything started with `setsid`.
+On macOS, or without a `/proc` that matches the PID namespace, Pi stops only the
+command's own process group, so a part wrapped in `timeout` can keep running.
 
 The default applies to new submissions even with stall detection off. It
 does not change the child deadline, parent commands or warning thresholds.

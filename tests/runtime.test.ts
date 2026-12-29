@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import fs, { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
@@ -1280,6 +1281,43 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
     ["1", String(seconds || undefined), "240"]);
   assert.match(messageText(requests.at(-1)!.messages.at(-1).content), /Child #1 completed:.*worker answer/s);
 }
+
+test("a timed-out command stops its `timeout` parts before the next step, but no other command's jobs",
+    { timeout: 30000, skip: process.platform !== "linux" }, async t => {
+  const job = (name: string) => `timeout 20 sh -c 'echo $$ > ${name}; while :; do echo x; sleep 0.02; done'`;
+  const names = ["earlier", "parallel", "piped", "held"];
+  const steps = [
+    [{ command: job("earlier") + " > /dev/null 2>&1 &" }],
+    // The last one's shell exits at once, but its job keeps the output open until the limit.
+    [{ command: job("piped") + " | cat", timeout: 1 }, { command: job("parallel") + " > /dev/null 2>&1 & sleep 1.1" },
+      { command: job("held") + " &", timeout: 1 }],
+  ];
+  const alive: string[] = [];
+  const { work, requests, ctx, config } = await directWorker(t, (res, model) => {
+    const step = steps[requests.length - 1];
+    if (!step) {
+      for (const name of names) {
+        const pid = readFileSync(join(work, name), "utf8").trim();
+        const { stdout } = spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" });
+        if (stdout.trim() && !stdout.startsWith("Z")) alive.push(name);
+      }
+      return false;
+    }
+    complete(res, model, "", step.map((args, index) => ({ id: `call_${requests.length}_${index}`, index, type: "function",
+      function: { name: "bash", arguments: JSON.stringify(args) } })));
+    return true;
+  });
+  t.after(async () => {
+    for (const name of names.slice(0, 2)) try {
+      process.kill(Number(await readFile(join(work, name), "utf8")), "SIGKILL");
+    } catch { /* never started */ }
+  });
+  await runChild({ emit() {} }, ctx, config, "do work", work, t.signal, () => {}, () => {}, undefined,
+    { deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+  const results = requests.at(-1)!.messages.map(m => messageText(m.content)).join("\n");
+  assert.equal(results.match(/Command timed out after 1 second/g)?.length, 2, results);
+  assert.deepEqual(alive, ["earlier", "parallel"]);
+});
 
 async function directWorker(t: TestContext, respond?: Parameters<typeof delegationFixture>[1]) {
   const { agent, work, requests, provider } = await delegationFixture(t, respond);
