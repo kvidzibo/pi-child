@@ -85,11 +85,11 @@ export function migrateLight<T extends object>(raw: T & { light?: unknown }): T 
 }
 
 // Roles replaced named models, which all used the general preset.
-function migrateModels(raw: Record<string, unknown>): Record<string, unknown> {
-  if (raw.models === undefined) return raw;
-  const { contextPreset } = raw;
-  const roles = Object.fromEntries(Object.entries(Object(raw.models)).map(([name, model]) => [name, { contextPreset, ...Object(model) }]));
-  return { ...raw, models: undefined, roles: raw.roles ?? roles };
+function migrateModels<T extends object>(raw: T & { models?: unknown; roles?: unknown }, contextPreset: unknown): T {
+  if (!("models" in raw)) return raw;
+  const { models, ...rest } = raw;
+  const roles = models && Object.fromEntries(Object.entries(models).map(([name, model]) => [name, { ...Object(model), contextPreset }]));
+  return { ...rest, roles: raw.roles ?? roles } as unknown as T;
 }
 
 function parseSettings(source: string | undefined) {
@@ -109,7 +109,7 @@ function parseSettings(source: string | undefined) {
       repair = "Invalid Light child settings.";
     }
   }
-  if (raw) raw = migrateModels(raw);
+  if (raw) raw = migrateModels(raw, raw.contextPreset);
   // Don't silently run unfiltered workers when upgrading from a custom launcher.
   if (raw?.launchArgsCommand !== undefined) {
     repair = "Launch commands were removed. Check your preset in /pi-child before saving.";
@@ -146,6 +146,13 @@ export class SessionSettings {
   launchPending = false;
 
   effective(saved: Settings): Settings {
+    // A reload can hand over named models from before roles.
+    this.overrides = migrateModels(this.overrides, { ...saved, ...this.overrides }.contextPreset);
+    const settings = { ...saved, ...this.overrides };
+    if (!missingDefault(settings)) return settings;
+    // Another edit removed or hid the default role. Follow the saved roles again.
+    delete this.overrides.roles;
+    delete this.overrides.defaultRole;
     return { ...saved, ...this.overrides };
   }
 
@@ -433,11 +440,6 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     } else {
       if (!await save(patch)) return false;
       for (const key of Object.keys(patch) as (keyof Settings)[]) delete session.overrides[key];
-      // Don't leave this session's default role pointing to one it no longer has.
-      if (missingDefault(session.effective(base.settings))) {
-        delete session.overrides.roles;
-        delete session.overrides.defaultRole;
-      }
     }
     change(session.effective(base.settings));
     return true;

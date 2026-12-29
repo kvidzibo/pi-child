@@ -1047,6 +1047,15 @@ test("saved named models become roles", async t => {
     { model: "b/tiny", thinking: "low", contextPreset: "Worker" });
 });
 
+test("a reload keeps session-only named models and drops a default role removed elsewhere", () => {
+  const session = new SessionSettings();
+  session.overrides = { models: { opus: { model: "b/tiny", thinking: "low" } }, defaultRole: "opus" } as Partial<Settings>;
+  const saved: Settings = { ...defaults, model: "a/large", thinking: "high", contextPreset: "Worker" };
+  assert.partialDeepStrictEqual(childProfile(session.effective(saved)), { model: "b/tiny", thinking: "low", contextPreset: "Worker" });
+  session.overrides = { defaultRole: "gone", launches: 2 };
+  assert.partialDeepStrictEqual(childProfile(session.effective(saved)), { model: "a/large", launches: 2 });
+});
+
 test("launch choices override only the model and thinking level", () => {
   assert.deepEqual(launchOverrides(""), {});
   assert.deepEqual(launchOverrides('{"thinking":"max","light":{"model":"b/tiny"}}'), { thinking: "max" });
