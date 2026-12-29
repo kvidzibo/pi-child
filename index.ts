@@ -348,22 +348,18 @@ export default function piChild(pi: ExtensionAPI) {
   // only in memory: neither transcripts nor forks should inherit overrides.
   const handoff = Symbol.for("@kvidzibo/pi-child/settings-v1");
   type Host = { [handoff]?: Partial<Settings> };
-  let began = false;
   pi.on("session_start", async ({ reason }, ctx) => {
     try {
       const host = ctx.sessionManager as Host;
       if (reason === "reload" && host[handoff]) {
-        // Includes the launch choices and any edits made since.
         scope.overrides = migrate(host[handoff]);
         delete host[handoff];
-      } else if (!manager && !began) scope.launchPending = true;
-      // A second bind must not reapply launch choices the handoff already settled.
-      began = true;
+      }
       const loaded = manager ? settings : await loadSettings(scope);
       // Concurrent binds can both reach the await. Only the first installs
       // observers, but every bind can replace the UI.
       if (!manager) {
-        settings = scope.applyLaunch(loaded);
+        settings = loaded;
         if (!ready(ctx)) throw new Error("Select an available model and thinking level in /pi-child.");
         start(ctx);
       }
@@ -376,9 +372,8 @@ export default function piChild(pi: ExtensionAPI) {
   let editing: AbortController | undefined;
   pi.on("session_shutdown", ({ reason }, ctx) => {
     editing?.abort();
-    if (reason === "reload" && !scope.launchPending) (ctx.sessionManager as Host)[handoff] = scope.overrides;
+    if (reason === "reload") (ctx.sessionManager as Host)[handoff] = scope.overrides;
     scope.overrides = {};
-    began = false;
     return stop(reason === "reload");
   });
   pi.on("input", (event, ctx) => {
@@ -612,13 +607,7 @@ export default function piChild(pi: ExtensionAPI) {
                 "Agent interface saved. Use /reload or start a new session to switch.", "info");
           }
           if (!manager) {
-            try {
-              settings = scope.applyLaunch(next);
-              if (!ready(ctx)) return;
-            } catch (error) {
-              warnUnavailable(ctx, (error as Error).message);
-              return;
-            }
+            if (!ready(ctx)) return;
             start(ctx);
             bindStatus(ctx);
           } else {
