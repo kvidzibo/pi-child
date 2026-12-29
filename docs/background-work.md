@@ -57,13 +57,14 @@ or closing the session cancels running and queued children. If the parent is
 killed outright, its workers stop within about three seconds. Answers that
 finished before an abort stay in the session without restarting the parent.
 
-If a worker fails, is killed or is too blocked to stop its own shell commands,
-Pi Child kills them before reporting the failure or cancellation. On Linux it finds
-them by an inherited environment variable or the live worker's process tree, so
-background processes are included. It can miss a process that has left the tree
+If a worker fails, is cancelled or times out, Pi Child kills everything it started,
+including background jobs, before reporting the result. A successful worker's
+detached background jobs keep running. On Linux it finds processes by an inherited
+environment variable or the live worker's process tree. It can miss a process that has left the tree
 and cleared or hidden its environment (`env -i`), and needs a `/proc` that
 matches its PID namespace. On macOS it has only the tree, so any command can
-outlive a killed worker, and detached background processes a blocked one.
+outlive a killed worker, and commands wrapped in `timeout` and detached background
+jobs can outlive a cancelled one.
 
 ## What a child receives
 
