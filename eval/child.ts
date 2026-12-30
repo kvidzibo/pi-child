@@ -91,14 +91,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
   }
   if (new Set(plan.cases).size !== plan.cases.length) throw new Error("plan.json lists a case twice.");
   const names = Object.keys(plan.variants);
-  // Check every model before the first paid run.
-  const configs = new Map(names.map(name => {
-    if (!/^[a-z0-9][a-z0-9.-]*$/i.test(name)) throw new Error("Invalid variant name: " + name);
-    const { model, thinking } = plan.variants[name];
-    const config = configured(ctx, { model, thinking, contextPreset: "Light Worker" });
-    if (!config) throw new Error(`${name}: ${model} ${thinking} is unavailable.`);
-    return [name, config];
-  }));
+  for (const name of names) if (!/^[a-z0-9][a-z0-9-]*$/i.test(name)) throw new Error("Invalid variant name: " + name);
   const runners = new Map<string, typeof import("../src/runner.ts")>();
   for (const name of names) {
     const ref = plan.variants[name].ref ?? plan.ref;
@@ -120,11 +113,13 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
   const manager = new Manager<Awaited<ReturnType<typeof import("../src/runner.ts").runChild>>>(
     { concurrency: 3, launches: Number.MAX_SAFE_INTEGER, timeoutMinutes: 10, stalls: defaultStalls }, () => {});
 
-  const savedPath = (name: string, variant: string, rep: number) => join(out, "results", [name, variant, rep].join("-") + ".json");
+  // Names can't contain dots, so two jobs never share an ID.
+  const jobId = (...job: [name: string, variant: string, rep: number]) => job.join(".");
+  const savedPath = (...job: Parameters<typeof jobId>) => join(out, "results", jobId(...job) + ".json");
 
   async function run(name: string, variant: string, rep: number) {
     if (spent >= plan.cap) return;
-    const id = [name, variant, rep].join("-");
+    const id = jobId(name, variant, rep);
     const c = cases[name], work = join(out, "work", id);
     build(work, () => prepare(name, c, work));
     const result: Result = { case: name, variant, rep, seconds: 0, cost: 0, calls: 0, partial: true };
@@ -176,6 +171,13 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
     add(JSON.parse(read(path)));
     return false;
   });
+  // Check every model still needed before the first paid run. Finished variants can be scored without theirs.
+  const configs = new Map([...new Set(pending.map(([, variant]) => variant))].map(name => {
+    const { model, thinking } = plan.variants[name];
+    const config = configured(ctx, { model, thinking, contextPreset: "Light Worker" });
+    if (!config) throw new Error(`${name}: ${model} ${thinking} is unavailable.`);
+    return [name, config];
+  }));
   const loops = await Promise.allSettled(Array.from({ length: 3 }, async () => {
     try {
       for (let job = pending.shift(); job; job = pending.shift()) await run(...job);
