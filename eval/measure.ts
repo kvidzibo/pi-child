@@ -56,10 +56,13 @@ export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
   return { child, total };
 }
 
+// Launching or waiting uses the extension's path without reading its source.
+const cli = /\bnode\s+(?:\\?['"])?\/extension\/src\/pi-child\.cjs(?:\\?['"])?\s+(?:run|wait|cancel)\b/g;
+
 // The extension's own source includes later versions of some tasks' solutions.
 export function peeked(files: SessionEntry[][]) {
   return files.flatMap(commands).some(({ text }) =>
-    /(?<![\w.*-])(?:(?:\.\.)?\/)+extension\b|(?<![\w./-])extension\/(?:src|bin|index)\b/.test(text));
+    /(?<![\w.*-])(?:(?:\.\.)?\/)+extension\b|(?<![\w./-])extension\/(?:src|bin|index)\b/.test(text.replace(cli, "")));
 }
 
 // Whether a finished parent's transcript is whole, with the guidance under test.

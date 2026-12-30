@@ -47,6 +47,9 @@ test("eval reads every stats entry and compares parent searches with its childre
   assert.equal(peeked([[bash(1, "cat ../extension/index.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "cd .. && cat extension/src/cli.ts", 1)]]), true);
   assert.equal(peeked([[bash(1, "ls src/extension /work/extension", 1)]]), false);
+  const cli = "node '/extension/src/pi-child.cjs'";
+  assert.equal(peeked([[bash(1, `${cli} run --cwd /work 'Find it'; ${cli} wait`, 1)]]), false);
+  assert.equal(peeked([[bash(1, `${cli} wait; cat /extension/src/manager.ts`, 1)]]), true);
 });
 
 test("eval rejects cut-off transcripts and sessions without guidance", () => {
