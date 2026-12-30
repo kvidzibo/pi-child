@@ -1272,7 +1272,7 @@ async function checkCommandTimeout(t: TestContext, commandTimeout: number | unde
   assert.match(messageText(workers[1].messages.at(-1).content), /Command timed out after 1 second/);
   const prompt = workers[0].messages.map(m => messageText(m.content)).join("\n");
   const addendum = prompt.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
-  assert.ok(addendum && addendum.length <= 340, prompt);
+  assert.ok(addendum && addendum.length <= 410, prompt);
   assert.match(addendum, /Never delegate\..*Report blockers/);
   const seconds = commandTimeout ?? 60;
   assert.ok(addendum.includes(`Shell timeouts are in seconds (${seconds ? `default ${seconds}` : "no default"}).`));
@@ -1563,6 +1563,7 @@ test("children skip only matching Pi Context rules and restores them for legacy 
     return system.match(/<addendum>\n(.*?)\n<\/addendum>/s)?.[1];
   }
   assert.equal(await prompt("Renamed", [scope, report]), "Shell timeouts are in seconds (default 90). " +
+    "Set the tool's timeout instead of wrapping commands in `timeout`. " +
     "Give a path:line reference for every factual claim about code, and quote errors exactly. Follow the requested length; otherwise be concise.");
   const partial = await prompt("Light Worker", [scope, "worker/report-results"]);
   assert.match(partial!, /Don't edit source or fix failures/);

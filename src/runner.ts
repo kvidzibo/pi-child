@@ -19,7 +19,8 @@ const outputLimit = 50_000;
 const captureLimit = outputLimit + captureMargin;
 
 function instructions({ commandTimeout }: ChildControls, ruleIds: string[] = []) {
-  const timeout = `Shell timeouts are in seconds (${commandTimeout ? `default ${commandTimeout}` : "no default"}).`;
+  const timeout = `Shell timeouts are in seconds (${commandTimeout ? `default ${commandTimeout}` : "no default"}). ` +
+    "Set the tool's timeout instead of wrapping commands in `timeout`.";
   // Match enabled, visible rule IDs, never a preset name (local copies can be edited).
   const rules = [
     ["worker/implementation-only", "Never delegate."],
