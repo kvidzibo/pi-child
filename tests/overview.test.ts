@@ -892,7 +892,7 @@ test("F3 independently previews and saves model and reasoning visibility", async
   manager.submit("Check.", undefined, async () => {}, { model: "fixture/terra", thinking: "medium" });
   await manager.collect(true);
   click("🤖");
-  for (const key of [f3, down, down, down, down]) input(key);
+  for (const key of [f3, down, down, down, down, down]) input(key);
   assert.match(overview().join("\n"), /→ Model/);
   input(" ");
   assert.match(overview()[2], /🤖  ·  medium/);
@@ -944,13 +944,13 @@ test("Cost remains reachable by mouse in a short F3 editor", async t => {
   await manager.collect(true);
   click("0:00");
   input(f3);
-  tui.terminal.rows = 38;
+  tui.terminal.rows = 40;
   assert.match(overview().join("\n"), /Cost/);
   tui.terminal.rows = 30;
   const lines = overview();
   assert.doesNotMatch(lines.join("\n"), /Cost/);
   const y = lines.findIndex(line => line.includes("Prompt"));
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 3, y, screenX: 3, screenY: y,
       width, height: lines.length, shift: false, alt: false, ctrl: false });
   }
@@ -1199,7 +1199,7 @@ test("an open overview groups running, queued and finished children through the 
   assert.deepEqual(overview(), history);
 });
 
-test("a child cancelled in the queue fails without an elapsed time", async t => {
+test("a child cancelled in the queue shows that it never started", async t => {
   const { submit, click, overview, advance } = setup(t);
   submit("first");
   const controller = new AbortController();
@@ -1208,7 +1208,7 @@ test("a child cancelled in the queue fails without an elapsed time", async t => 
   advance(3_000);
   controller.abort();
   await queued.result;
-  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 × failed never started [ show output ]"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 ⊘ cancelled · Never started never started [ show output ]"]);
 });
 
 test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {

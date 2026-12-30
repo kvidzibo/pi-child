@@ -336,7 +336,7 @@ test("automatic parent activation across sessions, background delegation, worker
       delivered.push(messageText(message.content));
       if (message.details?.sessionId) sessions.push(message.details);
     }
-    let tasks: (ChildUsage & { estimatedContextSaved?: number; output?: string; context?: { tokens: number; contextWindow: number } })[] = [];
+    let tasks: (ChildUsage & { state?: string; estimatedContextSaved?: number; output?: string; context?: { tokens: number; contextWindow: number } })[] = [];
     sendRpc(message === "/new" ? { type: "new_session" } : { type: "prompt", message });
     while (true) {
       const line = await lines.next();
@@ -574,7 +574,10 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal(cancelled.tasks[1].context?.contextWindow, 64000, "retain the last reading from the interrupted worker");
   assert.equal(cancelled.tasks[2].context, undefined, "a queued child has no context snapshot");
   assert.ok(cancelled.tasks[2].estimatedContextSaved! < 0, "the queued launch still used parent context");
-  assert.equal(cancelled.delivered.length, 1);
+  const [, running, queued] = cancelled.launches.map(child => child.match(/#\d+/)![0]);
+  const note = `Parent run aborted. Cancelled children: ${running} while running (check for partial edits); ${queued} before starting.`;
+  assert.deepEqual(cancelled.delivered.slice(1), [note]);
+  assert.deepEqual(cancelled.tasks.map(task => task.state), ["completed", "cancelled", "cancelled"]);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
   assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 3);
@@ -583,6 +586,7 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.equal(empty.launches.length, 1);
   assertLimits(requests.at(-1), 1, 3, 25);
   assert.equal(requests.at(-1).messages.filter((m: any) => messageText(m.content) === cancelled.delivered[0]).length, 1);
+  assert.equal(requests.at(-1).messages.filter((m: any) => messageText(m.content) === note).length, 1, "the next turn reads one note");
   const failure = messageText(requests.at(-1).messages.at(-1).content);
   assert.ok(failure.includes(empty.launches[0]));
   assert.match(failure, /^<untrusted-child-output>\n.*Child returned no answer.*\n<\/untrusted-child-output>$/s);
@@ -895,7 +899,7 @@ test("direct waits deliver each report once, whatever a nested script does with 
       assert.equal(parents.length, 2, "one tool turn, one final answer");
       const { messages } = parents[1];
       const expected = prompt === "failed" ? /Child #1 failed: .*fixture failure/s :
-        prompt === "cancelled" ? /Child #1 failed: Stopped by parent/ : /Child #1 completed:.*from worker/s;
+        prompt === "cancelled" ? /Child #1 cancelled while running: Stopped by parent/ : /Child #1 completed:.*from worker/s;
       const reports = messages.filter(m => m.role !== "system" && expected.test(messageText(m.content)));
       const auto = messages.filter(m => m.role === "user" && messageText(m.content).includes("<untrusted-child-output>"));
       if (prompt === "returned" || prompt === "object") {
@@ -1094,14 +1098,14 @@ test("CLI cancel stops only the selected child and reports it before its sibling
   assert.match(messageText(workers[0].messages.at(-1).content), /Assigned task:.*sibling/s);
   const parents = requests.filter(r => r.model === "parent");
   assert.equal(parents.length, 4, "launch, cancel, cancellation report, then sibling report");
-  assert.match(messageText(parents[2].messages.at(-1).content), /Child #2 failed: Stopped by parent/);
+  assert.match(messageText(parents[2].messages.at(-1).content), /Child #2 cancelled before it started: Stopped by parent\.$/m);
   const messages = parents[3].messages;
   const cancel = messages.findIndex(m => m.tool_call_id === "cancel");
   assert.ok(cancel > 0);
-  assert.doesNotMatch(messageText(messages[cancel].content), /failed:|completed:|sibling finished/);
+  assert.doesNotMatch(messageText(messages[cancel].content), /failed:|cancelled|completed:|sibling finished/);
   const reports = messages.slice(cancel + 1).filter(m => m.role === "user").map(m => messageText(m.content));
   assert.equal(reports.length, 2);
-  assert.match(reports[0], /Child #2 failed: Stopped by parent/);
+  assert.match(reports[0], /Child #2 cancelled before it started: Stopped by parent\.$/m);
   assert.match(reports[1], /Child #1 completed:\s*sibling finished/);
 });
 
@@ -1156,7 +1160,7 @@ test("direct tools validate, share limits, cancel queued work and return reports
   assert.match(reply("first"), /Child #1 accepted/);
   assert.match(reply("second"), /Child #2 accepted/);
   assert.match(reply("queued"), /Child #3 accepted/);
-  assert.match(reply("cancel"), /Child #3 failed: Stopped by parent/);
+  assert.match(reply("cancel"), /Child #3 cancelled before it started: Stopped by parent\.$/m);
   assert.match(reply("blocked"), /launch limit reached/);
   assert.match(reply("wait"), /Child #1 completed:.*worker answer.*Child #2 completed:.*helper answer/s);
   assert.equal(reply("again"), "No outstanding children.");

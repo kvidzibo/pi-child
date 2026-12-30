@@ -56,6 +56,8 @@ parent another turn with their results before settling. Aborting the parent
 or closing the session cancels running and queued children. If the parent is
 killed outright, its workers stop within about three seconds. Answers that
 finished before an abort stay in the session without restarting the parent.
+One note lists the cancelled children and whether each had started. The parent
+reads it on its next turn.
 
 If a worker exits with an error, is killed, is cancelled or times out, Pi Child kills
 everything it started, including background jobs, before reporting the result. If it

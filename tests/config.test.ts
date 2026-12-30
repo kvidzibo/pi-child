@@ -830,7 +830,7 @@ test("guided Children list previews branch history and shares saved views with F
     key(" ");
     assert.match(screen(), /Preview  1\/2/);
     assert.doesNotMatch(screen(), /Earlier request/);
-    key("\x1b[B", "\x1b[B", "\x1b[B", "\x1b[C", "\x1b[C");
+    key("\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[C", "\x1b[C");
     assert.match(screen(), /Check the UI\. +\[ more \]/);
     assert.doesNotMatch(screen(), /Then report/);
     key("\r");
@@ -892,7 +892,7 @@ test("view settings merge unrelated edits and reject conflicting, aborted and un
   t.after(() => rm(file, { force: true }));
   const controller = new AbortController();
   const next = { ...defaultView, prompt: "twoLines" as const, completed: false };
-  const { model, thinking, cost, saved: _saved, ...legacy } = next;
+  const { model, thinking, cost, saved: _saved, cancelled, ...legacy } = next;
   await writeFile(file, JSON.stringify({ view: legacy }));
   assert.deepEqual((await loadSettings()).view, next);
   const hidden = { ...next, model: false, thinking: false, cost: false, saved: false };

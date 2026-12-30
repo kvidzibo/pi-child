@@ -22,7 +22,18 @@ type Answer = Awaited<ReturnType<typeof runChild>>;
 function reportText(result: Outcome<Answer>) {
   const label = `Child #${result.taskId}`;
   return "notice" in result ? `${label} ${result.notice}` :
-    "error" in result ? `${label} failed: ${result.error}` : `${label} completed:\n${result.value.text}`;
+    "value" in result ? `${label} completed:\n${result.value.text}` :
+    `${label} ${!result.cancelled ? "failed" : result.started ? "cancelled while running" : "cancelled before it started"}: ${result.error}`;
+}
+
+type Cancelled = Extract<Outcome<Answer>, { cancelled: true }>;
+
+function cancelNote(results: Cancelled[], aborted: boolean) {
+  const ids = (started: boolean) => results.filter(r => r.started === started).map(r => "#" + r.taskId).join(", ");
+  const started = ids(true), queued = ids(false);
+  return `Parent run ${aborted ? "aborted" : "ended"}. Cancelled children: ` + [
+    started && `${started} while running (check for partial edits)`, queued && `${queued} before starting`,
+  ].filter(Boolean).join("; ") + ".";
 }
 
 function report(manager: Manager<Answer>, result: Outcome<Answer>, delivery: "auto" | "wait") {
@@ -115,8 +126,8 @@ export default function piChild(pi: ExtensionAPI) {
       return active.receipt ??= `Pi Child wait: ${randomUUID()}`;
     }
     if (command.op === "cancel") {
-      await manager.cancelTask(command.id, signal);
-      return `Stopped child #${command.id}. Check for partial edits.`;
+      const started = await manager.cancelTask(command.id, signal);
+      return `Stopped child #${command.id}${started ? ". Check for partial edits." : " before it started."}`;
     }
     const { task, cwd, role } = command;
     // The CLI receives parsed argv, not the original shell quoting or batching.
@@ -246,7 +257,7 @@ export default function piChild(pi: ExtensionAPI) {
   // User-role history doesn't distinguish automation from a real request.
   // Save a genuine reset even when that request launches no children.
   function statsChanged(current: Manager<Answer>) {
-    return current.completed + current.failed !== savedCount || current.launches !== savedLaunches;
+    return current.finished !== savedCount || current.launches !== savedLaunches;
   }
   let settling: Promise<void> | undefined;
   function restoreStats(ctx: ExtensionContext) {
@@ -272,7 +283,7 @@ export default function piChild(pi: ExtensionAPI) {
     // Several entries can point at the same snapshot. Replay only this branch.
     const history = [...new Set(branch.filter(e => snapshots.has(e.id)).map(e => snapshots.get(e.id)))];
     manager.restore(history.pop(), history);
-    savedCount = manager.completed + manager.failed;
+    savedCount = manager.finished;
     savedLaunches = manager.launches;
     status?.paint();
   }
@@ -568,8 +579,18 @@ export default function piChild(pi: ExtensionAPI) {
     const finished = aborted || current.outstanding ? await current.cancel("Parent run ended.") : [];
     if (manager !== current) return;
     finished.unshift(...takeUnseen(current));
+    const cancelled: Cancelled[] = [];
     for (const result of finished) {
+      if ("cancelled" in result && result.cancelled) {
+        cancelled.push(result);
+        continue;
+      }
       pi.sendMessage<unknown>({ customType: "pi-child", display: true, ...report(current, result, "auto") }, { triggerTurn: false });
+    }
+    // One note for all of them. The parent reads it on its next turn.
+    if (cancelled.length) {
+      pi.sendMessage({ customType: "pi-child", display: true, content: cancelNote(cancelled, aborted), details: { cancelled } },
+        { triggerTurn: false });
     }
     if (statsChanged(current)) {
       const leaf = ctx.sessionManager.getLeafId();
@@ -583,7 +604,7 @@ export default function piChild(pi: ExtensionAPI) {
         id = entry.parentId;
       }
       pi.appendEntry(statsKey, snapshot);
-      savedCount = snapshot.completed + snapshot.failed;
+      savedCount = snapshot.completed + snapshot.failed + snapshot.cancelled;
       savedLaunches = snapshot.launches;
     }
   }

@@ -15,7 +15,7 @@ export const statusMark = "\u2062";
 const key = "pi-child-overview";
 const states = {
   running: ["accent", "●"], queued: ["warning", "○"],
-  completed: ["success", "✓"], failed: ["error", "×"],
+  completed: ["success", "✓"], failed: ["error", "×"], cancelled: ["muted", "⊘"],
 } as const;
 
 type Task = Manager["tasks"][number];
@@ -28,7 +28,8 @@ const actionable = (task: Task) => task.state === "running" && !task.killed;
 const primary = (task: Task): Action => ({ task, op: task.wrapRequested ? "kill" : "wrap" });
 const calls = ({ toolCalls = 0 }: Task) => `${toolCalls} tool call${toolCalls === 1 ? "" : "s"}`;
 const outcome = (task: Task) => task.state === "completed" && task.wrapRequested ? "Wrapped up" :
-  task.state === "failed" && task.killed ? "Killed by you" : "";
+  task.state === "failed" && task.killed ? "Killed by you" :
+  task.state === "cancelled" ? task.startedAt === undefined ? "Never started" : "Stopped while running" : "";
 const separator = "  ·  ";
 
 export function cleanPrompt(text: string) {
@@ -519,15 +520,15 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   const { running, queued, history, view, editor, focus, expanded, saving, notice } = options;
   let offset = editor?.offset ?? options.offset;
   const deciding = focus?.op === "cancel" || focus?.op === "confirm";
-  const counts = { completed: 0, failed: 0, queued: queued.length };
+  const counts = { completed: 0, failed: 0, cancelled: 0, queued: queued.length };
   const tasks = [...running, ...(view.queued ? queued : [])];
   for (let i = history.length - 1; i >= 0; i--) {
     const task = history[i];
-    if (task.state !== "completed" && task.state !== "failed") continue;
+    if (task.state === "queued" || task.state === "running") continue;
     counts[task.state]++;
     if (view[task.state]) tasks.push(task);
   }
-  const total = running.length + counts.queued + counts.completed + counts.failed;
+  const total = running.length + counts.queued + counts.completed + counts.failed + counts.cancelled;
   const now = performance.now();
   const inset = width >= 4 ? " " : "";
   const available = width - 2 * inset.length;

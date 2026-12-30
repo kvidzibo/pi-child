@@ -1,6 +1,7 @@
 export interface View {
   completed: boolean;
   failed: boolean;
+  cancelled: boolean;
   queued: boolean;
   prompt: "full" | "twoLines" | "lead";
   model: boolean;
@@ -15,7 +16,7 @@ export interface View {
 }
 
 export const defaultView: View = {
-  completed: true, failed: true, queued: true, prompt: "full",
+  completed: true, failed: true, cancelled: true, queued: true, prompt: "full",
   model: true, thinking: true, elapsed: true, activity: true, toolCalls: true, context: true, tokens: true, cost: true, saved: true,
 };
 
@@ -23,7 +24,9 @@ export function readView(value: unknown): View | undefined {
   if (!value || typeof value !== "object") return;
   // Older saved views may lack profile fields, cost or savings.
   const { model, thinking, cost, saved } = defaultView;
-  const view = { model, thinking, cost, saved, ...value } as View;
+  // Cancelled children used to follow the failed setting.
+  const { failed } = value as View;
+  const view = { cancelled: failed, model, thinking, cost, saved, ...value } as View;
   if (!["full", "twoLines", "lead"].includes(view.prompt)) return;
   for (const key of Object.keys(defaultView) as (keyof View)[]) {
     if (key !== "prompt" && typeof view[key] !== "boolean") return;

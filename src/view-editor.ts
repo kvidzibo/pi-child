@@ -3,7 +3,7 @@ import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, t
 import { defaultView, type View } from "./view.ts";
 
 const fields = [
-  ["completed", "Completed"], ["failed", "Failed"], ["queued", "Queued"],
+  ["completed", "Completed"], ["failed", "Failed"], ["cancelled", "Cancelled"], ["queued", "Queued"],
   ["prompt", "Prompt"], ["model", "Model", "gpt-6.3-astra"], ["thinking", "Reasoning", "high"],
   ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
   ["toolCalls", "Tool calls", "6 tool calls"], ["context", "Context", "ctx 18.5k/128k (14%)"],
@@ -12,7 +12,7 @@ const fields = [
 ] as const;
 const fullHeight = fields.length + 8;
 const prompts = ["full", "twoLines", "lead"] as const;
-type Counts = Record<"completed" | "failed" | "queued", number>;
+type Counts = Record<"completed" | "failed" | "cancelled" | "queued", number>;
 type Result = "save" | "cancel" | undefined;
 
 export class ViewEditor {
@@ -159,7 +159,7 @@ export class ViewEditor {
           !active && j === selected ? theme.bg("selectedBg", value) : value);
       }
       if (width >= 56) {
-        const count = key === "completed" || key === "failed" || key === "queued" ? counts[key] : 0;
+        const count = key in counts ? counts[key as keyof Counts] : 0;
         const example = sample ?? (key === "prompt" ? ["Wrap to width", "Up to two rows", "First sentence"][selected]
           : count + (count === 1 ? " child" : " children"));
         line += muted(" ".repeat((3 - names.length) * cell + 2) + example);
