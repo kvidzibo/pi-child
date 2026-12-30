@@ -5,9 +5,11 @@ import { cases } from "./cases.ts";
 export interface ChildCase {
   // {work} is replaced by the project folder.
   prompt: string;
-  ref: string;
+  ref?: string; // Required without a folder.
   // Another local repository. Only in cases.local.json.
   repo?: string;
+  // A folder to copy instead of a repository. {work} in its .mjs and .sh files is replaced. Only in cases.local.json.
+  folder?: string;
   // Clone with history instead of one snapshot commit.
   history?: boolean;
   // Patterns, one for each part a complete answer covers.

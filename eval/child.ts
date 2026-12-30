@@ -1,7 +1,7 @@
 // Child-quality eval: does a child finish its task, or give up early? See README.md.
 // A Pi extension, so children start through the real runner and preset. No parent model turn.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { configured } from "../src/config.ts";
@@ -35,6 +35,15 @@ function build(dir: string, make: () => void) {
 }
 
 function prepare(name: string, c: ChildCase, work: string) {
+  if (c.folder) {
+    cpSync(c.folder, work, { recursive: true, verbatimSymlinks: true });
+    for (const file of globSync("**/*.{mjs,sh}", { cwd: work, exclude: ["**/node_modules"] })) {
+      const path = join(work, file), text = read(path);
+      if (text.includes("{work}")) writeFileSync(path, text.replaceAll("{work}", work));
+    }
+    return;
+  }
+  if (!c.ref) throw new Error(`${name}: needs a ref or a folder.`);
   const from = c.repo ?? repo;
   if (c.history) {
     // One clone for each case, with a worktree and branch for each run.
