@@ -313,7 +313,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
       if (direct) {
         assert.doesNotMatch(prompt, /pi-child\.cjs|child_cli/);
         assert.match(prompt, /pi_child_wait/);
-        assert.match(prompt, /launch one child to locate/);
+        assert.match(prompt, /Children are for broad searches,/);
         const run = tools.find(t => t.name === "pi_child")!;
         assert.deepEqual(Object.keys((run.parameters as { properties: object }).properties), ["task", "cwd", "role"]);
         assert.match(run.description, /5 attempts\/request/);

@@ -54,7 +54,7 @@ function assertGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
   assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] [--role NAME] TASK | wait | cancel ID")));
   assert.match(guide, /Children have read\/bash and only report; make source edits yourself\./);
-  assert.match(guide, /do not search first yourself: launch one child to locate the relevant code, tests and docs\./);
+  assert.match(guide, /Children are for broad searches,/);
 }
 
 function executionSeconds(request: { messages: any[] }) {
