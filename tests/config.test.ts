@@ -875,7 +875,7 @@ test("Children list works without tasks and repair stays staged until explicitly
         assert.match(screen(), /→ Save repaired settings/);
         const text = screen().replace(/\s+/g, "");
         assert.match(text, /resetseverythingtodefaults/);
-        backup = text.match(/keptas(.+?\.backup-[\dTZ-]+)\./)![1];
+        backup = join(agent, text.match(/keptas.+\/(pi-child\.json\.backup-[\dTZ-]+)\./)![1]);
         key(confirm ? "\r" : "\x1b");
       },
       (_, key) => key("\x1b"),
