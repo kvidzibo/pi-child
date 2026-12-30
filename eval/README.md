@@ -69,19 +69,34 @@ before trusting a close result.
 # Child-quality eval
 
 Checks whether a child finishes its task or gives up early. Children start
-through the real runner with the `Light Worker` preset. Variants are at the top
-of `child.ts`: Luna low with the old and new runner, Luna medium and Terra low.
+through the real runner with the `Light Worker` preset.
 
-`review` and `bugs` have two and four planted regressions. Put private cases in
-the ignored `eval/cases.local.json`, in the same format as `child-cases.ts` with
+| Cases | Task | Expected parts |
+|---|---|---|
+| `review`, `bugs` | Review small changes | 2 and 4 planted regressions |
+| `regressions` | Review a cleanup across 3 files | 6 planted regressions |
+| `audit` | Audit how children start and stop | 5 defects fixed later |
+| `lost` | Find the cause of a user's report | Root cause and what a fix must handle |
+| `shells` | Recommend a design | 7 constraints that later commits settled |
+
+The last four are for stronger models, such as those used for `deep`.
+
+Put private cases in the ignored `eval/cases.local.json`, in the same format as `child-cases.ts` with
 `repo` set to a local repository. Set `history` if the task needs Git
 history, with a full commit ID as `ref`.
 
-Package the Pi setup first. Then write `plan.json` in a new folder, with full
-commit IDs for `old` and `new`:
+Package the Pi setup first. Then write `plan.json` in a new folder. `ref` is the
+full commit ID to take the extension from. To compare two versions, give a
+variant its own `ref`:
 
 ```json
-{ "old": "COMMIT", "new": "COMMIT", "reps": 3, "cap": 5, "cases": ["review", "bugs"] }
+{
+  "ref": "COMMIT", "reps": 3, "cap": 5, "cases": ["review", "bugs"],
+  "variants": {
+    "terra-low": { "model": "openai-codex/gpt-6.1-terra", "thinking": "low" },
+    "sonnet-low": { "model": "claude-bridge/claude-sonnet-5-6", "thinking": "low" }
+  }
+}
 ```
 
 ```sh
@@ -89,7 +104,7 @@ pi-context package --preset "Light Worker" --output /tmp/pin-NAME
 PI_CODING_AGENT_DIR=/tmp/pin-NAME/agent pi --print -e eval/child.ts "/child-eval /tmp/eval-NAME"
 ```
 
-Uses real quota: 72 runs cost $0.83 and took about 15 minutes. No new run starts
+Uses real quota: 72 Luna and Terra runs cost $0.83 and took about 15 minutes. No new run starts
 once `cap` (USD) is reached; a run with an unknown bill counts as $0.25. Run it
 again to resume; with every run finished it only scores again.
 Runs cut off by an interruption count as errors. To repeat a run, delete its file in `results/` and folder in `work/`.

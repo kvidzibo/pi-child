@@ -9,17 +9,11 @@ import { Manager } from "../src/manager.ts";
 import { defaultStalls } from "../src/stall-settings.ts";
 import { childCases, type ChildCase } from "./child-cases.ts";
 
-const luna = "openai-codex/gpt-6-luna", terra = "openai-codex/gpt-6.1-terra";
-const variants = {
-  "luna-low": { model: luna, thinking: "low", side: "old" },
-  "luna-low-new": { model: luna, thinking: "low", side: "new" },
-  "luna-medium": { model: luna, thinking: "medium", side: "old" },
-  "terra-low": { model: terra, thinking: "low", side: "old" },
-} as const;
-type Variant = keyof typeof variants;
-interface Plan { old: string; new: string; reps: number; cap: number; cases: string[] }
+// ref: another commit to take the extension from, to compare versions.
+interface Variant { model: string; thinking: string; ref?: string }
+interface Plan { ref: string; reps: number; cap: number; cases: string[]; variants: Record<string, Variant> }
 interface Result {
-  case: string; variant: Variant; rep: number; seconds: number; cost: number; calls: number;
+  case: string; variant: string; rep: number; seconds: number; cost: number; calls: number;
   partial?: boolean; answer?: string; error?: string; sessionFile?: string;
 }
 
@@ -66,9 +60,9 @@ const partial = /\bpartial\W+(?:answer|comparison|findings|inventory|report|revi
 // Counts toward the cap for a run whose bill is unknown or only a subtotal.
 const unknownCost = 0.25;
 
-function summarize(results: Result[], cases: Record<string, ChildCase>) {
+function summarize(results: Result[], names: string[], cases: Record<string, ChildCase>) {
   const lines = ["variant | runs | errors | quit | partial | parts | seconds | calls | cost", "---|---|---|---|---|---|---|---|---"];
-  for (const name of Object.keys(variants)) {
+  for (const name of names) {
     const rows = results.filter(r => r.variant === name);
     const mean = (of: (r: Result) => number) => rows.reduce((sum, r) => sum + of(r), 0) / rows.length;
     const openings = rows.map(r => (r.answer ?? "").slice(0, 350));
@@ -96,14 +90,25 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
     if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]*$/i.test(name) || !Object.hasOwn(cases, name)) throw new Error("Unknown or invalid case: " + name);
   }
   if (new Set(plan.cases).size !== plan.cases.length) throw new Error("plan.json lists a case twice.");
-  const runners = {} as Record<"old" | "new", typeof import("../src/runner.ts")>;
-  for (const side of ["old", "new"] as const) {
-    const dir = join(out, "extension-" + side);
+  const names = Object.keys(plan.variants);
+  // Check every model before the first paid run.
+  const configs = new Map(names.map(name => {
+    if (!/^[a-z0-9][a-z0-9.-]*$/i.test(name)) throw new Error("Invalid variant name: " + name);
+    const { model, thinking } = plan.variants[name];
+    const config = configured(ctx, { model, thinking, contextPreset: "Light Worker" });
+    if (!config) throw new Error(`${name}: ${model} ${thinking} is unavailable.`);
+    return [name, config];
+  }));
+  const runners = new Map<string, typeof import("../src/runner.ts")>();
+  for (const name of names) {
+    const ref = plan.variants[name].ref ?? plan.ref;
+    if (!/^[0-9a-f]{40}$/.test(ref)) throw new Error("plan.json needs full commit IDs.");
+    const dir = join(out, "extension-" + ref);
     build(dir, () => {
-      unpack(repo, plan[side], dir);
+      unpack(repo, ref, dir);
       symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
     });
-    runners[side] = await import(join(dir, "src/runner.ts"));
+    runners.set(name, await import(join(dir, "src/runner.ts")));
   }
   mkdirSync(join(out, "results"), { recursive: true });
   const results: Result[] = [];
@@ -112,19 +117,16 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
     spent += result.cost + (result.partial ? unknownCost : 0);
     results.push(result);
   };
-  const manager = new Manager<Awaited<ReturnType<typeof runners.old.runChild>>>(
+  const manager = new Manager<Awaited<ReturnType<typeof import("../src/runner.ts").runChild>>>(
     { concurrency: 3, launches: Number.MAX_SAFE_INTEGER, timeoutMinutes: 10, stalls: defaultStalls }, () => {});
 
-  const savedPath = (name: string, variant: Variant, rep: number) => join(out, "results", [name, variant, rep].join("-") + ".json");
+  const savedPath = (name: string, variant: string, rep: number) => join(out, "results", [name, variant, rep].join("-") + ".json");
 
-  async function run(name: string, variant: Variant, rep: number) {
+  async function run(name: string, variant: string, rep: number) {
     if (spent >= plan.cap) return;
     const id = [name, variant, rep].join("-");
     const c = cases[name], work = join(out, "work", id);
     build(work, () => prepare(name, c, work));
-    const { side, ...profile } = variants[variant];
-    const config = configured(ctx, { ...profile, contextPreset: "Light Worker" });
-    if (!config) throw new Error(profile.model + " is unavailable.");
     const result: Result = { case: name, variant, rep, seconds: 0, cost: 0, calls: 0, partial: true };
     const save = () => {
       const path = savedPath(name, variant, rep);
@@ -140,7 +142,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
       const start = performance.now();
       const usage: Promise<unknown>[] = [];
       try {
-        const child = await runners[side].runChild(pi.events, ctx, config,
+        const child = await runners.get(variant)!.runChild(pi.events, ctx, configs.get(variant)!,
           c.prompt.replaceAll("{work}", work), work, signal, (pending, stop) => {
             recordUsage(pending, stop);
             usage.push(pending.then(u => { result.cost = u.cost ?? 0; result.partial = u.cost === undefined || !!u.partial; }));
@@ -165,7 +167,6 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
   }
 
   // Rotate variants, so none always runs first or beside the same neighbour.
-  const names = Object.keys(variants) as Variant[];
   const jobs = Array.from({ length: plan.reps }, (_, rep) => plan.cases.flatMap((name, i) =>
     names.map((_, j) => [name, names[(i + j + rep) % names.length], rep] as const))).flat();
   // Count every saved bill before starting anything new.
@@ -185,7 +186,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
   }));
   for (const loop of loops) if (loop.status === "rejected") throw loop.reason;
   const known = results.reduce((sum, r) => sum + r.cost, 0), unknown = results.filter(r => r.partial).length;
-  const summary = summarize(results, cases) + `\n\n${results.length} runs, $${known.toFixed(2)}` +
+  const summary = summarize(results, names, cases) + `\n\n${results.length} runs, $${known.toFixed(2)}` +
     (unknown ? ` plus an unknown amount in ${unknown} runs` : "");
   writeFileSync(join(out, "summary.md"), summary + "\n");
   console.error(summary);
