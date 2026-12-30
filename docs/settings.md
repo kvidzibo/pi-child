@@ -56,6 +56,9 @@ including any messages you send meanwhile. It never lowers your limit or changes
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.
+**Save repaired settings**, the last setting in repair mode, first keeps the old
+file next to it as `pi-child.json.backup-<time>`. If the JSON can't be read,
+saving resets all settings you haven't changed in the menu to their defaults.
 Once you save a valid model and thinking level or default role, Pi Child starts immediately
 and automatically in every parent session, including after `/new`, `/resume`,
 forks and reloads. Child sessions get neither delegation interface nor the menu.

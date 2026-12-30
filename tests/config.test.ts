@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -239,6 +239,7 @@ test("a conflicting edit or new repair requirement stops an open menu from savin
     ["{}", "{"],
     [legacy, "{"],
   ]) {
+    const files = await readdir(agent);
     await writeFile(file, original);
     const messages: string[] = [];
     const ctx = { ui: {
@@ -254,6 +255,8 @@ test("a conflicting edit or new repair requirement stops an open menu from savin
     await menu(noContext, ctx, () => assert.fail("stale edit applied"), () => []);
     assert.match(messages.at(-1)!, /changed while editing/);
     assert.equal(await readFile(file, "utf8"), replacement);
+    assert.deepEqual((await readdir(agent)).filter(name => name.includes(".backup-")),
+      files.filter(name => name.includes(".backup-")));
   }
 });
 
@@ -852,12 +855,14 @@ test("Children list works without tasks and repair stays staged until explicitly
   t.after(() => rm(file, { force: true }));
   await writeFile(file, "{");
   const changes: unknown[] = [];
+  let backup = "";
   for (const confirm of [false, true]) {
     await menu(noContext, tuiMenu([
       (screen, key) => {
         assert.match(screen(), /Repair mode/);
         assert.doesNotMatch(screen(), /Tasks this request/);
-        for (let i = 0; i < 10; i++) key("j");
+        assert.doesNotMatch(screen(), /→ Save repaired settings/);
+        for (let i = 0; i < 9; i++) key("j");
         key("\r");
       },
       (screen, key) => {
@@ -865,8 +870,12 @@ test("Children list works without tasks and repair stays staged until explicitly
         key(" ", "\r");
       },
       (screen, key) => {
-        assert.match(screen(), /→ Save repaired settings/);
         assert.match(screen(), /Children list +Custom/);
+        for (let i = 0; i < 10; i++) key("j");
+        assert.match(screen(), /→ Save repaired settings/);
+        const text = screen().replace(/\s+/g, "");
+        assert.match(text, /resetseverythingtodefaults/);
+        backup = join(agent, text.match(/keptas.+\/(pi-child\.json\.backup-[\dTZ-]+)\./)![1]);
         key(confirm ? "\r" : "\x1b");
       },
       (_, key) => key("\x1b"),
@@ -875,6 +884,7 @@ test("Children list works without tasks and repair stays staged until explicitly
   }
   assert.deepEqual(changes, [{ ...defaultView, completed: false }]);
   assert.deepEqual((await loadSettings()).view, changes[0]);
+  assert.equal(await readFile(backup, "utf8"), "{");
 });
 
 test("view settings merge unrelated edits and reject conflicting, aborted and unsafe writes", async t => {
