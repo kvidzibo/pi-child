@@ -104,7 +104,9 @@ pi-context package --preset "Light Worker" --output /tmp/pin-NAME
 PI_CODING_AGENT_DIR=/tmp/pin-NAME/agent pi --print -e eval/child.ts "/child-eval /tmp/eval-NAME"
 ```
 
-Uses real quota: 72 Luna and Terra runs cost $0.83 and took about 15 minutes. No new run starts
+Uses real quota: 72 Luna and Terra runs cost $0.83 and took about 15 minutes.
+Sonnet costs about $0.24 per run. On the last four cases, Astra medium costs
+about $0.33 and Opus $0.41 to $0.57. No new run starts
 once `cap` (USD) is reached; a run with an unknown bill counts as $0.25. Run it
 again to resume; with every run finished it only scores again.
 Runs cut off by an interruption count as errors. To repeat a run, delete its file in `results/` and folder in `work/`.

@@ -89,8 +89,8 @@ export const childCases: Record<string, ChildCase> = {
     ref: "a450f0a",
     prompt: "Read only: find real bugs in the uncommitted changes under src/. They are meant to be a cleanup with no behavior change. " +
       "Check every changed file and its callers. For each bug give file:line, trigger and effect. Do not report style or issues that were there before. At most 500 words.",
-    parts: [/addPrice|price\.partial/.source, /rewrite|overlong|draft/.source,
-      /untilAborted|already[- ]aborted|signal\.aborted/.source, /launchPlan|unfiltered|Cannot load|missing preset|preset !== /.source],
+    parts: [/addPrice|price\.partial|partial(?:: true| flag)/.source, /rewrite|overlong|draft/.source,
+      /untilAborted|already[- ]aborted|signal\.aborted/.source, /launchPlan|unfiltered|Cannot load|missing preset|preset !== |without a plan/.source],
     change: plant("bugs"),
   },
 
