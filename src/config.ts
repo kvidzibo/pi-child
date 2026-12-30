@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants, copyFile, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -185,10 +185,11 @@ export async function saveView(base: View, view: View, signal: AbortSignal, sess
 
 type Edit = Partial<Settings> | { settingsScope: "session" | "global" };
 
-async function saveSettings(file: string, base: ReturnType<typeof parseSettings>, patch: Edit, signal: AbortSignal) {
+async function saveSettings(file: string, base: ReturnType<typeof parseSettings>, patch: Edit, signal: AbortSignal, backup?: string) {
   // Serialize Pi Child writers, but never hold the lock across a dialog.
   const release = await lockfile.lock(file, { realpath: false, retries: { retries: 5, minTimeout: 20 } });
   const temp = file + "." + randomUUID();
+  let unusedBackup: string | undefined;
   try {
     const current = parseSettings(await readSource(file));
     if (base.source !== current.source) {
@@ -205,13 +206,19 @@ async function saveSettings(file: string, base: ReturnType<typeof parseSettings>
       : { ...current.settings, ...current.raw, agentInterface: current.settings.agentInterface, ...patch, launchArgsCommand: undefined };
     const source = JSON.stringify(raw, null, 2) + "\n";
     await writeFile(temp, source, { mode: 0o600 });
+    if (backup) {
+      await copyFile(file, backup, constants.COPYFILE_EXCL);
+      unusedBackup = backup;
+    }
     // An external editor need not honor our lock.
     if (await readSource(file) !== current.source || signal.aborted) return;
     await rename(temp, file);
+    unusedBackup = undefined;
     return parseSettings(source);
   } finally {
     await release();
     await rm(temp, { force: true });
+    if (unusedBackup) await rm(unusedBackup, { force: true });
   }
 }
 
@@ -385,11 +392,14 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
   let base = parseSettings(await readSource(file));
   session.sessionOnly = base.raw?.settingsScope === "session";
   let settings = base.settings;
-  if (base.repair) {
-    ui.notify(base.repair + " Review the settings and choose Save repaired settings to replace pi-child.json.", "warning");
-  }
+  // Name the backup up front, so the menu can say where it will be.
+  const backup = file + ".backup-" + new Date().toISOString().replace(/[:.]/g, "-");
+  const repairHint = (base.raw ? "Save repaired settings replaces pi-child.json with the settings shown here."
+    : "Save repaired settings resets everything to defaults, except what you change here.")
+    + " The current file will be kept as " + backup + ".";
+  if (base.repair) ui.notify(base.repair + " " + repairHint, "warning");
   async function save(patch: Edit) {
-    const saved = await saveSettings(file, base, patch, signal);
+    const saved = await saveSettings(file, base, patch, signal, base.repair && backup);
     if (signal.aborted) return false;
     if (!saved) {
       ui.notify("pi-child.json changed while editing. Reopen /pi-child to review the new settings.", "warning");
@@ -429,9 +439,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       action: SettingRow["action"] = "open", gap = false) {
       rows.push({ field, label, value: String(value), hint, action, gap });
     }
-    if (base.repair) add("repair", "Save repaired settings", "",
-      "Replace pi-child.json with these settings. Esc leaves it unchanged.", "save");
-    else add("scope", "Apply changes to", session.sessionOnly ? "This session only" : "Saved settings",
+    if (!base.repair) add("scope", "Apply changes to", session.sessionOnly ? "This session only" : "Saved settings",
       session.sessionOnly ? "Changes apply only to this session. Saved settings stay unchanged."
         : "Changes are saved in pi-child.json. Press Enter to edit only this session.", "switch");
     const roles = Object.keys(settings.roles ?? {});
@@ -469,6 +477,8 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       add("view", "Children list", isDeepStrictEqual(settings.view ?? defaultView, defaultView) ? "Default" : "Custom",
         "Filter the list and choose how much detail to show for each child.");
     }
+    // Keep this off the first row, which is selected when the menu opens.
+    if (base.repair) add("repair", "Save repaired settings", "", repairHint, "save", true);
     return rows;
   }
   while (!signal.aborted) {
@@ -507,7 +517,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     if (field === "repair") {
       if (!await save(settings)) return;
       change(session.effective(base.settings));
-      ui.notify("Pi Child settings saved.", "info");
+      ui.notify("Pi Child settings saved. The old file is " + backup + ".", "info");
       continue;
     }
     if (field === "stalls") {
