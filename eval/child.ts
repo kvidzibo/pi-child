@@ -1,7 +1,7 @@
 // Child-quality eval: does a child finish its task, or give up early? See README.md.
 // A Pi extension, so children start through the real runner and preset. No parent model turn.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { configured } from "../src/config.ts";
@@ -37,9 +37,11 @@ function build(dir: string, make: () => void) {
 function prepare(name: string, c: ChildCase, work: string) {
   if (c.folder) {
     cpSync(c.folder, work, { recursive: true, verbatimSymlinks: true });
-    for (const file of globSync("**/*.{mjs,sh}", { cwd: work, exclude: ["**/node_modules"] })) {
-      const path = join(work, file), text = read(path);
-      if (text.includes("{work}")) writeFileSync(path, text.replaceAll("{work}", work));
+    // Links aren't files here, so scripts shared with the original stay unchanged.
+    for (const file of readdirSync(work, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile() || !/\.(mjs|sh)$/.test(file.name) || /[/\\]node_modules([/\\]|$)/.test(file.parentPath.slice(work.length))) continue;
+      const path = join(file.parentPath, file.name), text = read(path);
+      if (text.includes("{work}")) writeFileSync(path, text.replaceAll("{work}", () => work));
     }
     return;
   }
@@ -147,7 +149,7 @@ async function live(pi: ExtensionAPI, ctx: ExtensionCommandContext, out: string)
       const usage: Promise<unknown>[] = [];
       try {
         const child = await runners.get(variant)!.runChild(pi.events, ctx, configs.get(variant)!,
-          c.prompt.replaceAll("{work}", work), work, signal, (pending, stop) => {
+          c.prompt.replaceAll("{work}", () => work), work, signal, (pending, stop) => {
             recordUsage(pending, stop);
             usage.push(pending.then(u => { result.cost = u.cost ?? 0; result.partial = u.cost === undefined || !!u.partial; }));
           }, recordContext, monitor, controls);
