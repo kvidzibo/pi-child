@@ -5,10 +5,11 @@ import { defaultStalls } from "./stall-settings.ts";
 import { monotonicMs, StallMonitor, type Activity, type Retry } from "./stalls.ts";
 
 type Limits = Pick<Settings, "concurrency" | "launches" | "timeoutMinutes" | "stalls">;
-type State = "queued" | "running" | "completed" | "failed";
+type Ended = "completed" | "failed" | "cancelled";
+type State = "queued" | "running" | Ended;
 
 export type Outcome<T> = { taskId: number } & (
-  ({ value: T } | { error: string; cancelled: boolean }) & { retry?: Retry } | { notice: string });
+  ({ value: T } | { error: string; cancelled: false } | { error: string; cancelled: true; started: boolean }) & { retry?: Retry } | { notice: string });
 export interface ChildControls {
   deadline: number;
   commandTimeout: number;
@@ -73,12 +74,15 @@ function readSnapshot(data: unknown) {
   const saved = data as Awaited<ReturnType<Manager["snapshot"]>> | undefined;
   if (!saved || !Number.isSafeInteger(saved.completed) || saved.completed < 0 ||
       !Number.isSafeInteger(saved.failed) || saved.failed < 0 || !Array.isArray(saved.tasks)) return;
-  const next = saved.completed + saved.failed + 1;
+  // Snapshots from before the cancelled state counted those children as failed.
+  const cancelled = saved.cancelled ?? 0;
+  if (!Number.isSafeInteger(cancelled) || cancelled < 0) return;
+  const next = saved.completed + saved.failed + cancelled + 1;
   if (!Number.isSafeInteger(next) || !saved.tasks.every(t => t && Number.isSafeInteger(t.taskId) &&
       t.taskId > 0 && t.taskId < next && typeof t.name === "string" &&
-      (t.state === "completed" || t.state === "failed") &&
-      (t.elapsed === null ? t.state === "failed" : Number.isFinite(t.elapsed) && t.elapsed >= 0))) return;
-  return saved;
+      (t.state === "completed" || t.state === "failed" || t.state === "cancelled") &&
+      (t.elapsed === null ? t.state !== "completed" : Number.isFinite(t.elapsed) && t.elapsed >= 0))) return;
+  return { ...saved, cancelled };
 }
 
 export class Manager<T = unknown> {
@@ -88,6 +92,7 @@ export class Manager<T = unknown> {
   allTasks: Task<T>[] = [];
   completed = 0;
   failed = 0;
+  cancelled = 0;
   launches = 0;
   // A user message can raise the limit until the parent settles.
   private raised = 0;
@@ -104,17 +109,21 @@ export class Manager<T = unknown> {
     this.update = update;
   }
 
+  get finished() {
+    return this.completed + this.failed + this.cancelled;
+  }
+
   // At settlement every admitted task has contributed exactly one count.
   // Store durations, not process-relative timestamps or result promises.
   async snapshot(savedCount = 0) {
     // Persist each prompt once, including work collected before a steer.
-    const tasks = this.allTasks.filter(t => t.taskId > savedCount && (t.state === "completed" || t.state === "failed"));
+    const tasks = this.allTasks.filter(t => t.taskId > savedCount && t.state !== "queued" && t.state !== "running");
     const currentIds = new Set(this.tasks.map(t => t.taskId));
-    const { completed, failed, launches, lastFinished } = this;
+    const { completed, failed, cancelled, launches, lastFinished } = this;
     // Wait for usage only at persistence time, never on the result-delivery path.
     await Promise.all(tasks.map(task => task.accounting));
     return {
-      completed, failed, launches, lastId: lastFinished?.taskId,
+      completed, failed, cancelled, launches, lastId: lastFinished?.taskId,
       tasks: tasks.map(({ taskId, profile, name, state, output, startedAt, finishedAt, tokens, estimatedContextSaved,
         cost, partial, context, toolCalls, wrapRequested, killed }) => ({
         taskId, name, state, elapsed: startedAt === undefined ? null : finishedAt! - startedAt,
@@ -131,7 +140,8 @@ export class Manager<T = unknown> {
     const saved = readSnapshot(data);
     this.completed = saved?.completed ?? 0;
     this.failed = saved?.failed ?? 0;
-    this.nextId = this.completed + this.failed + 1;
+    this.cancelled = saved?.cancelled ?? 0;
+    this.nextId = this.finished + 1;
     // Older snapshots can repeat the last finished task. Keep one row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
@@ -226,7 +236,7 @@ export class Manager<T = unknown> {
     const results = await this.collect(true);
     this.lifetime = new AbortController();
     this.update(); // Cancelled tasks have no report to refresh their savings.
-    return results.filter(result => !("error" in result && result.cancelled));
+    return results;
   }
 
   get outstanding() {
@@ -237,8 +247,10 @@ export class Manager<T = unknown> {
     signal?.throwIfAborted();
     const task = this.tasks.find(t => t.taskId === taskId);
     if (!task?.controller) throw new Error("No active child #" + taskId);
-    task.controller.abort(new Error("Stopped by parent. Check for partial edits before retrying."));
+    const started = task.startedAt !== undefined;
+    task.controller.abort(new Error("Stopped by parent." + (started ? " Check for partial edits before retrying." : "")));
     await task.result;
+    return started;
   }
 
   // Synchronize without claiming reports until tool_result or turn_end.
@@ -338,6 +350,7 @@ export class Manager<T = unknown> {
     const { timeoutMinutes, stalls = defaultStalls } = this.limits;
     const { taskId } = task;
     let cleanup: Disposable | undefined;
+    let ended: Ended = "failed";
     try {
       const wrapUp = new AbortController();
       const timeoutMs = timeoutMinutes * 60_000;
@@ -397,7 +410,7 @@ export class Manager<T = unknown> {
       if (value && typeof value === "object" && "text" in value && typeof value.text === "string") {
         task.output = value.text;
       }
-      task.state = "completed";
+      ended = "completed";
       return { taskId, value, ...(task.monitor?.retry && { retry: task.monitor.retry }) };
     } catch (error) {
       let message = error instanceof Error ? error.message : String(error);
@@ -405,8 +418,11 @@ export class Manager<T = unknown> {
         message += ` (last activity: ${task.activity.label}; ${task.monitor?.completed} tools completed)`;
       }
       task.output = message;
-      return { taskId, error: message, cancelled: signal.aborted && !task.killed,
-        ...(task.monitor?.retry && { retry: task.monitor.retry }) };
+      const retry = task.monitor?.retry && { retry: task.monitor.retry };
+      // A child that had already failed or timed out keeps its own error, even if the parent then stops.
+      if (!signal.aborted || error !== signal.reason || task.killed) return { taskId, error: message, cancelled: false, ...retry };
+      ended = "cancelled";
+      return { taskId, error: message, cancelled: true, started: task.startedAt !== undefined, ...retry };
     } finally {
       cleanup?.[Symbol.dispose]();
       task.monitor?.stop();
@@ -421,12 +437,8 @@ export class Manager<T = unknown> {
         this.lastFinished = task;
         this.running--;
       }
-      if (task.state === "completed") {
-        this.completed++;
-      } else {
-        task.state = "failed";
-        this.failed++;
-      }
+      task.state = ended;
+      this[ended]++;
       this.drain();
       this.update();
     }

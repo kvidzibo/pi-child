@@ -129,16 +129,39 @@ test("cancelled queue entries never start, disabling stops running and pending t
   run("remaining");
   abort.abort(new Error("aborted"));
   await setImmediate();
-  assert.deepEqual(await manager.collect(false), [{ taskId: 2, error: "aborted", cancelled: true }]);
-  await manager.cancel("disabled");
+  assert.deepEqual(await manager.collect(false), [{ taskId: 2, error: "aborted", cancelled: true, started: false }]);
+  assert.deepEqual(await manager.cancel("disabled"), [
+    { taskId: 1, error: "disabled", cancelled: true, started: true },
+    { taskId: 3, error: "disabled", cancelled: true, started: false },
+  ]);
   assert.deepEqual(started, ["running"]);
-  assert.ok(manager.tasks.every(t => t.state === "failed"));
+  assert.ok(manager.tasks.every(t => t.state === "cancelled"));
+  assert.deepEqual([manager.failed, manager.cancelled], [0, 3]);
   assert.equal(manager.outstanding, false);
   assert.deepEqual(await manager.collect(true), []);
   manager.restore(await manager.snapshot());
   assert.deepEqual(manager.allTasks.map(t => t.name), ["running", "queued", "remaining"]);
   assert.deepEqual(manager.allTasks.map(t => t.startedAt), [0, undefined, undefined]);
+  assert.ok(manager.allTasks.every(t => t.state === "cancelled"));
+  assert.deepEqual([manager.failed, manager.cancelled], [0, 3]);
   assert.equal(manager.lastFinished?.taskId, 1);
+});
+
+test("a child that times out before the parent stops stays failed", async t => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal, { times: 1 });
+  const manager = new Manager({ concurrency: 1, launches: 1, timeoutMinutes: 1 }, () => {});
+  const cleanup = Promise.withResolvers<void>();
+  manager.submit("slow", undefined, async signal => {
+    await cleanup.promise;
+    signal.throwIfAborted();
+  });
+  await setImmediate();
+  deadline.abort(new Error("timed out"));
+  const stopped = manager.cancel("Parent run aborted.");
+  cleanup.resolve();
+  assert.deepEqual(await stopped, [{ taskId: 1, error: "timed out", cancelled: false }]);
+  assert.deepEqual([manager.failed, manager.cancelled], [1, 0]);
 });
 
 test("restoring incremental snapshots charges every reservation, not just the last delta", async () => {
@@ -160,7 +183,8 @@ test("restoring incremental snapshots charges every reservation, not just the la
   assert.throws(submit, /limit reached/);
 
   // Legacy snapshots have only the current request's task rows to go on.
-  restored.restore({ completed: 1, failed: 2, tasks: [...first.tasks, ...last.tasks] });
+  const legacy = last.tasks.map(task => ({ ...task, state: task.state === "cancelled" ? "failed" : task.state }));
+  restored.restore({ completed: 1, failed: 2, tasks: [...first.tasks, ...legacy] });
   assert.throws(submit, /limit reached/);
   restored.restore(first);
   assert.equal(submit(), 2);

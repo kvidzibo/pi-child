@@ -260,7 +260,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await prompt(fresh, ["running"], Promise.resolve(512));
   assert.deepEqual([clean.manager.completed, clean.manager.failed], [1, 0]);
   await fresh.navigateTree(origin);
-  assert.deepEqual([clean.manager.completed, clean.manager.failed], [3, 1]);
+  assert.deepEqual([clean.manager.completed, clean.manager.failed, clean.manager.cancelled], [3, 0, 1]);
   assert.equal(clean.manager.lastFinished?.tokens, 512);
   assert.deepEqual(clean.manager.allTasks.map(task => task.cost), [undefined, 0.8412, 0.0936, 0.0512]);
 
@@ -270,7 +270,7 @@ test("child session stats persist at settlement and survive reload, but not a fr
   await prompt(fresh, ["completed"], new Promise(() => {}));
   await fresh.reload();
   const afterStall = await prompt(fresh, []);
-  assert.deepEqual(afterStall.totals, [4, 1]);
+  assert.deepEqual(afterStall.totals, [4, 0]);
   assert.equal(afterStall.manager.lastFinished?.partial, true);
   assert.equal(afterStall.manager.lastFinished?.cost, undefined);
   fresh.dispose();

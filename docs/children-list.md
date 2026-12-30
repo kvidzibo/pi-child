@@ -7,8 +7,8 @@ Inspect, customise and stop children in the terminal.
 In Pi’s fullscreen mode, click anywhere on Pi Child’s status in the default
 footer to see all children on the current session branch, including earlier
 requests. Drag across the status to select text without toggling the list.
-Running and queued children appear first, followed by completed and
-failed children. Each heading shows the ID, status, model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra  ·  high`.
+Running and queued children appear first, followed by completed, failed and
+cancelled children. Each heading shows the ID, status, model and reasoning level. For example: `#2  ● running  ·  🤖 gpt-6.3-astra  ·  high`.
 The model and reasoning are recorded when the child is accepted, even if it
 queues or you change settings later. Older entries omit unavailable details.
 
@@ -17,6 +17,10 @@ extend past 140 columns when the terminal has room. Elapsed time starts when
 the child runs. Prompts wrap to the available width, up to 140 columns, and
 stay expanded as children finish. Scroll with the mouse wheel. Click anywhere
 outside the list (including the status) or press Esc to close it.
+
+Children stopped by the parent or by an abort show as **cancelled**, with
+**Stopped while running** or **Never started**. Sessions saved before 0.55.0
+list them as failed.
 
 Click **[ show output ]** after a finished child’s prompt to read its final
 report or failure message inline. This shows the same length-limited report
@@ -31,7 +35,7 @@ bottom bar, even before launching a child. **F3 → View** in the open list
 edits the same settings. The preview shows children on this branch and updates
 as you edit.
 
-- **List:** show or hide completed, failed and queued children. Running
+- **List:** show or hide completed, failed, cancelled and queued children. Running
   children and warnings always appear. A count such as `4/7` means four
   children are visible out of seven on this branch.
 - **Details:** choose **Full**, **2 lines** or **Lead** (the opening sentence)

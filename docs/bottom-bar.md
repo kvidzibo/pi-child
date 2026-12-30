@@ -9,8 +9,8 @@ before the first child starts. Click it in fullscreen to open the empty list.
 While children run, the first slot doubles as the indicator. For example,
 `🤖🤖🤖 🤖 8  ≈$1.284  -45.6k  #5 1:23  ◕ 1  ✔ 3  ✘ 1` means eight
 children on the current session branch. Three are running at a limit
-of three, one is queued, three completed and one failed or was cancelled.
-Zero counts are hidden.
+of three, one is queued, three completed and one failed.
+Zero counts are hidden. Cancelled children count only toward the total.
 
 ## Cost
 
@@ -49,7 +49,7 @@ Child #5 has been running the longest: 1 minute and 23 seconds, excluding queue
 time. With just one child, the timer omits the ID. Once all children stop, the
 footer keeps the last child’s runtime. The indicator, task ID and timer use the
 theme’s accent while running, then switch to the success or error colour for
-the last child to finish. The **Total** icon stays neutral.
+the last child to finish, or a muted colour if it was cancelled. The **Total** icon stays neutral.
 Completed and failed counts accumulate across messages.
 
 After a run with children settles, Pi Child saves the totals, finished prompts,
@@ -91,6 +91,7 @@ overhead outweighs the work, `+400` (**Long**: `≈400 parent tokens extra`)
 counts **against** the total. This
 is an estimate of doing the same work inline, not a reduction in billed tokens.
 Even a rejected launch or a cancellation in the queue uses parent context.
+Cancelled children share the cost of the note that lists them.
 
 ## Layout
 

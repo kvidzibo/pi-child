@@ -75,7 +75,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     }
   });
   function paint() {
-    const { completed, failed, lastFinished } = manager;
+    const { completed, failed, finished, lastFinished } = manager;
     let running = 0, queued = 0;
     let warnings = 0;
     let active: Manager["tasks"][number] | undefined;
@@ -107,9 +107,10 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     const limit = manager.concurrency;
     const now = performance.now();
     const timed = active ?? lastFinished;
-    const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" : "accent";
+    const taskColor = timed?.state === "completed" ? "success" : timed?.state === "failed" ? "error" :
+      timed?.state === "cancelled" ? "muted" : "accent";
     const values: Partial<Record<BarId, string>> = {};
-    const total = running + queued + completed + failed;
+    const total = running + queued + finished;
     const shown = layout.filter(item => item.format !== "off");
     const enabled = (id: BarId) => shown.find(item => item.id === id);
     // Leading warnings don't displace the pinned indicator or idle slots.
@@ -145,7 +146,7 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       let saved: number | undefined;
       let incomplete = missing > 0;
       for (const task of manager.allTasks) {
-        if (task.state === "completed" || task.state === "failed") {
+        if (task.state !== "queued" && task.state !== "running") {
           if (task.estimatedContextSaved === undefined) incomplete = true;
           else saved = (saved ?? 0) + task.estimatedContextSaved;
         }

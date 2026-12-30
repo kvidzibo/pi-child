@@ -198,11 +198,11 @@ test("a targeted stop joins only that task, and parent abort discards pending no
   await setImmediate();
   await manager.cancelTask(1);
   assert.match(JSON.stringify(await manager.collect(false)), /Stopped by parent/);
-  assert.deepEqual(manager.tasks.map(t => t.state), ["failed", "running", "running"]);
+  assert.deepEqual(manager.tasks.map(t => t.state), ["cancelled", "running", "running"]);
   await assert.rejects(manager.cancelTask(1), /No active child/);
   tick(180);
   assert.ok(manager.tasks[1].monitor?.hasNotice);
-  assert.deepEqual(await manager.cancel("aborted"), []);
+  assert.deepEqual((await manager.cancel("aborted")).map(result => "cancelled" in result && result.cancelled), [true, true]);
   assert.equal(manager.outstanding, false);
 });
 

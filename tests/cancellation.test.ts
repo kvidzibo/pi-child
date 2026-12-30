@@ -244,7 +244,7 @@ test("real Pi worker cancellation kills a TERM-ignoring descendant holding stdou
   assert.equal(manager.tasks[1]?.state, "queued");
   controller.abort(new Error("worker cancelled"));
   assert.deepEqual(await manager.collect(true), [
-    { taskId: first, error: "worker cancelled", cancelled: true },
+    { taskId: first, error: "worker cancelled", cancelled: true, started: true },
     { taskId: second, value: "slot reused" },
   ]);
   await until(() => !running(parent) && !running(descendant), t.signal, 1500);
