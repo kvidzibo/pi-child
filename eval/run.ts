@@ -16,7 +16,7 @@ const models: Record<string, { model: string; thinking: string }> = {
   opus: { model: "claude-bridge/claude-opus-5-6", thinking: "low" },
 };
 const childSettings = {
-  model: "openai-codex/gpt-6.1-terra", thinking: "low",
+  model: "claude-bridge/claude-sonnet-5-6", thinking: "low",
   concurrency: 5, launches: 90, timeoutMinutes: 10,
 };
 const system = "Work only in the current project. Do not commit, install, access the network or change settings. " +
@@ -207,17 +207,18 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
   mkdirSync(join(home, ".claude"));
   writeFileSync(join(config, "pi-child.json"), JSON.stringify(childSettings));
   writeFileSync(join(config, "claude-bridge.json"), JSON.stringify({ provider: { systemPromptPreset: false, userSettings: false } }));
-  const bridge = model === "opus";
-  const rule = bridge ? plan[`${variant}Rule`] + "\n" : "";
+  // Children load extensions from settings, and need the bridge to reach Claude.
+  writeFileSync(join(config, "settings.json"), JSON.stringify({ packages: ["/bridge/node_modules/pi-claude-bridge"] }));
+  const rule = model === "opus" ? plan[`${variant}Rule`] + "\n" : "";
   const args = box(work, [
     "--setenv", "PI_SKIP_VERSION_CHECK", "1", "--bind", home, "/home/eval",
     "--ro-bind", join(agent, "auth.json"), "/home/eval/.pi/agent/auth.json", "--ro-bind", join(agent, "bin/rg"), "/local/rg",
     "--ro-bind", join(agent, "install/releases", plan.pi), "/pi",
-    ...bridge ? ["--ro-bind", join(agent, "npm/node_modules"), "/bridge/node_modules",
-      "--ro-bind", join(homedir(), ".claude/.credentials.json"), "/home/eval/.claude/.credentials.json"] : [],
+    "--ro-bind", join(agent, "npm/node_modules"), "/bridge/node_modules",
+    "--ro-bind", join(homedir(), ".claude/.credentials.json"), "/home/eval/.claude/.credentials.json",
     "--ro-bind", join(out, "extensions", variant), "/extension", "--ro-bind", deps, "/extension/node_modules",
   ], ["node", "/pi/node_modules/.bin/pi", "--print", "--no-approve", "--no-context-files", "--no-extensions", "-e", "/extension/index.ts",
-    ...bridge ? ["-e", "/bridge/node_modules/pi-claude-bridge"] : [],
+    "-e", "/bridge/node_modules/pi-claude-bridge",
     "--model", models[model].model, "--thinking", models[model].thinking, "--append-system-prompt", rule + system, cases[name].prompt]);
   const start = Date.now();
   const child = spawn("bwrap", args, { stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000, killSignal: "SIGKILL" });

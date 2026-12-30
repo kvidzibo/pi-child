@@ -142,11 +142,8 @@ export default function piChild(pi: ExtensionAPI) {
   }
 
   const delegation = "Children have read/bash and only report; make source edits yourself. State the deliverable and report length. " +
-    "Children save your own context, so when a task needs searching, do not search first yourself: " +
-    "launch one child to locate the relevant code, tests and docs. Launch additional children for independent searches. " +
-    "Use their findings to make targeted reads rather than repeating broad searches. " +
-    "Skip this only when the request already names the exact place to change. Delegate broad searches, cross-repo lookups, " +
-    "audits, brainstorming and summarization of large outputs, even without parallel work. Batch related checks.";
+    "Children are for broad searches, cross-repo lookups, audits, brainstorming and summarization of large outputs. " +
+    "Use their findings to make targeted reads rather than repeating broad searches. Batch related checks.";
 
   function roleNames() {
     const names = Object.keys(settings.roles ?? {});

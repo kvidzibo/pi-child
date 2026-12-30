@@ -44,8 +44,9 @@ extension's guidance.
 Sessions run in a sandbox with a copy of the project and temporary home, but
 they can use the network and read the mounted sign-in files. Keep `--out`
 private: it holds full transcripts. The mounted extension includes later
-solutions, so a session with a command that names its path is scored as
-incorrect. Models and child settings are at the top of `run.ts`.
+solutions, so a session with a command that names its path, except to launch,
+wait for or cancel children, is scored as incorrect. Models and child settings
+are at the top of `run.ts`.
 
 ## Read the results
 

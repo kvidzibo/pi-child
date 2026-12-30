@@ -8,11 +8,10 @@ Children start with `--tools read,bash`. They search, audit, brainstorm, run
 checks and report; the parent makes source edits. This is guidance, not
 enforcement: `bash` can still write files.
 
-When a task needs searching, the parent is told not to search first itself. It
-starts with one child to locate the relevant code, tests and docs, and launches
-more for independent searches. It skips this only when the request already names
-the exact place to change. The parent also states the deliverable and report
-length. Once the launch budget runs out, it finishes the work directly.
+The parent is told that children are for broad searches, cross-repo lookups,
+audits, brainstorming and summarizing large outputs. It also states the
+deliverable and report length. Once the launch budget runs out, it finishes the
+work directly.
 
 **Upgrading to 0.49:** Light and Standard are now one child type. If a Light
 model was saved, its model, thinking level and Pi Context preset replace the
