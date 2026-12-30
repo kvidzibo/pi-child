@@ -589,8 +589,10 @@ export default function piChild(pi: ExtensionAPI) {
     }
     // One note for all of them. The parent reads it on its next turn.
     if (cancelled.length) {
-      pi.sendMessage({ customType: "pi-child", display: true, content: cancelNote(cancelled, aborted), details: { cancelled } },
-        { triggerTurn: false });
+      const content = cancelNote(cancelled, aborted);
+      const share = Math.ceil(textTokens(content) / cancelled.length);
+      for (const { taskId } of cancelled) current.accountParent(taskId, share);
+      pi.sendMessage({ customType: "pi-child", display: true, content, details: { cancelled } }, { triggerTurn: false });
     }
     if (statsChanged(current)) {
       const leaf = ctx.sessionManager.getLeafId();

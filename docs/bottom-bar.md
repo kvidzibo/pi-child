@@ -91,6 +91,7 @@ overhead outweighs the work, `+400` (**Long**: `≈400 parent tokens extra`)
 counts **against** the total. This
 is an estimate of doing the same work inline, not a reduction in billed tokens.
 Even a rejected launch or a cancellation in the queue uses parent context.
+Cancelled children share the cost of the note that lists them.
 
 ## Layout
 

@@ -580,6 +580,9 @@ test("automatic parent activation across sessions, background delegation, worker
   assert.deepEqual(cancelled.tasks.map(task => task.state), ["completed", "cancelled", "cancelled"]);
   assert.match(cancelled.delivered[0], /worker answer/);
   assert.ok(cancelled.delivered[0].includes(cancelled.launches[0]));
+  const queuedLaunch = textTokens("bash" + JSON.stringify({ command: launch.replace(/ run .*/s, " run 'never start'") })) +
+    textTokens(`Child ${queued} accepted.`);
+  assert.equal(cancelled.tasks[2].estimatedContextSaved, -queuedLaunch - Math.ceil(textTokens(note) / 2), "charge the note to both");
   assert.equal(requests.slice(beforeAbort).filter(r => r.model === "worker").length, 3);
   assert.equal(requests.slice(beforeAbort).filter(r => r.model === "parent").length, 2);
   const empty = await command("empty child");
