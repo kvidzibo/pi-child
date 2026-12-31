@@ -10,7 +10,7 @@ import { onExit } from "signal-exit";
 export type Command = { op: "run"; task: string; cwd?: string; role?: string } |
   { op: "wait" } | { op: "report"; id: number } | { op: "cancel"; id: number };
 
-export const usage = "run [--cwd DIR] [--role NAME] TASK | wait | cancel ID";
+export const usage = "run [--cwd DIR] [--role NAME] TASK | wait | cancel ID | report ID";
 
 function parse(argv: unknown): Command {
   const invalid = new Error("Usage: pi-child " + usage);

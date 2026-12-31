@@ -30,7 +30,7 @@ function assertLimits(request: { messages: any[]; tools: any[] }, concurrency: n
 
 function assertGuidance(request: { messages: any[] }) {
   const guide = parentGuidance(request);
-  assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] [--role NAME] TASK | wait | cancel ID")));
+  assert.ok(guide.includes(childCommand(request.messages, "run [--cwd DIR] [--role NAME] TASK | wait | cancel ID | report ID")));
   assert.match(guide, /Children have read\/bash and only report; make source edits yourself\./);
   assert.match(guide, /Children are for broad searches,/);
 }
