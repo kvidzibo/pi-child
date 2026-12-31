@@ -15,6 +15,10 @@ export function messageText(content: any): string {
   return typeof content === "string" ? content : (content ?? []).map((part: any) => part.text ?? "").join("\n");
 }
 
+export function autoResults(request: any) {
+  return request.messages.filter((m: any) => m.role === "user" && /Child #\d+ completed:/.test(messageText(m.content)));
+}
+
 export function parentGuidance(request: { messages: any[] }) {
   return messageText(request.messages.findLast(m => m.role === "system")?.content);
 }

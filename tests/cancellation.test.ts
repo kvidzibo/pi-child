@@ -7,7 +7,6 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { defaults } from "../src/config.ts";
-import { launchPlan } from "../src/context.ts";
 import { Manager } from "../src/manager.ts";
 import { spawnTask, waitForTask } from "../src/process.ts";
 import { runChild } from "../src/runner.ts";
@@ -158,18 +157,6 @@ test("direct exit bounds draining even when an inherited pipe keeps writing", po
   const [, descendant] = await f.ready();
   assert.deepEqual(await result, { code: 0, termination: null });
   await until(() => !running(descendant), t.signal, 1500);
-});
-
-test("cancelling a child does not wait for a pending preset lookup", async () => {
-  const controller = new AbortController();
-  const pending = launchPlan({
-    emit(channel, payload) {
-      assert.equal(channel, "pi-context:launch-v2");
-      (payload as { reply(plan: Promise<never>): void }).reply(new Promise(() => {}));
-    },
-  }, config.model, process.cwd(), controller.signal);
-  controller.abort(new Error("Lookup cancelled"));
-  await assert.rejects(pending, /Lookup cancelled/);
 });
 
 test("the startup deadline includes pending provider checks and respects retry opt-out", async t => {

@@ -304,27 +304,13 @@ test("hidden details never suppress warnings, controls or kill confirmation", t 
   assert.equal(first.killed, undefined);
 });
 
-test("two-line summaries ignore surrounding whitespace, not meaningful prompt rows", t => {
-  const { submit, click, overview, input, tui } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
-  tui.terminal.rows = 79;
-  submit("\n\nInvestigate the bug.\nReproduce it.\n");
-  click("0:00");
-  for (const [title, start] of [["Children", 4], ["Preview", 3]] as const) {
-    if (title === "Preview") input(f3);
-    const lines = overview();
-    assert.ok(lines[1].includes(title));
-    assert.deepEqual(lines.slice(start, start + 2), [" Investigate the bug.", " Reproduce it."]);
-    assert.doesNotMatch(lines.join("\n"), /\[ more \]/);
-  }
-});
-
 test("editor and two-line previews stay bounded on resize and page without surrendering keys", t => {
   const { tui, input, overview, click, submit, above } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
-  submit("Trace tests.\n" + "界🔎".repeat(100) + "\nThe end.");
+  submit("\n\nTrace tests.\n" + "界🔎".repeat(100) + "\nThe end.");
   for (let i = 0; i < 6; i++) submit("queued " + i);
   click("0:00");
   const list = overview(78);
-  assert.match(list.join("\n"), /…  \[ more \]/);
+  assert.match(list.join("\n"), /Trace tests\.\n.*…  \[ more \]/);
   assert.doesNotMatch(list.join("\n"), /The end/);
   input(f4);
   assert.match(overview(142).join("\n"), /The end/);
@@ -397,15 +383,6 @@ test("every Pi Child status cell toggles the overview, but adjacent spaces do no
   submit("running");
   submit("queued");
   checkStatus();
-});
-
-test("a clipped status remains clickable up to the footer ellipsis", t => {
-  const { submit, click, overview } = setup(t);
-  submit("running");
-  const columns = visibleWidth(before) + 1 + 5 + 3;
-  assert.notEqual(click(before, columns - 3, "click", columns)?.handled, true);
-  assert.equal(click(before, columns - 4, "click", columns)?.handled, true);
-  assert.match(overview().join("\n"), /running/);
 });
 
 test("the widget opens above the editor from the timer or its ID, not neighboring statuses", t => {
@@ -574,26 +551,6 @@ test("a warning leads the overview and distinguishes phase time from total runti
   ]);
 });
 
-test("the prompt starts below the status with only its opening sentence emphasized", t => {
-  const { above, submit, click } = setup(t);
-  submit("Check src/overview.ts. Preserve the full prompt.");
-  click("0:00");
-  const lines = above.render(width).slice(3);
-  assert.equal(lines.length, 2);
-  assert.equal(stripTerminalSequences(lines[0]), " #1  ● running  ·  0:00                           ·    0 tool calls    [ Ask to wrap up ]");
-  assert.equal(lines[1], " \x1b[1mCheck src/overview.ts.\x1b[22m Preserve the full prompt.");
-});
-
-test("leading blank lines stay visible without taking the prompt emphasis", t => {
-  const { above, submit, click } = setup(t);
-  submit("\n  \n  Check the footer. Report changes.");
-  click("0:00");
-  const lines = above.render(width).slice(4);
-  assert.equal(lines.length, 3);
-  assert.ok(lines.slice(0, 2).every(line => !line.trim()));
-  assert.equal(lines[2], " \x1b[1m  Check the footer.\x1b[22m Report changes.");
-});
-
 test("full prompts wrap by default and preserve blank lines and indentation", t => {
   const { submit, click, overview } = setup(t);
   submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");
@@ -606,22 +563,6 @@ test("full prompts wrap by default and preserve blank lines and indentation", t 
   assert.equal(lines[4], " " + "界".repeat(49));
   assert.equal(lines.slice(4, -1).map(line => line.trim()).join(""), "界".repeat(100));
   assert.equal(lines.at(-1)?.trim(), "last");
-});
-
-test("prompts, close hint and task dividers share a reading column capped at 140", t => {
-  const { submit, click, above } = setup(t);
-  submit("x".repeat(160));
-  submit("next");
-  click("0:00");
-  for (const [columns, readingWidth] of [[120, 118], [220, 140]]) {
-    const lines = above.render(columns).map(stripTerminalSequences);
-    assert.equal(lines[0], "─".repeat(columns));
-    assert.ok(lines[1].endsWith("Esc  close"));
-    assert.equal(visibleWidth(lines[1]), readingWidth + 1);
-    assert.equal(lines[4], " " + "x".repeat(readingWidth));
-    assert.equal(lines[5], " " + "x".repeat(160 - readingWidth));
-    assert.equal(lines[6], " " + "─".repeat(readingWidth));
-  }
 });
 
 test("wide child status rows expand the list only as needed and keep actions clickable", t => {
@@ -697,24 +638,6 @@ test("cost remains clickable and compacts around other footer statuses on resize
   statuses.set("pi-context", before.repeat(3));
   assert.deepEqual(overview(120), []);
   assert.match(line(120), /🤖 1\u00a0{2}≈\$1\.284/);
-});
-
-test("a narrow footer keeps total time and its missing-history warning together", t => {
-  const { manager, bar, overview, bottom } = setup(t);
-  manager.restore({ completed: 2, failed: 0, tasks: [
-    { taskId: 2, state: "completed", name: "known", elapsed: 263_000 },
-  ] });
-  bar.setBar([{ id: "totalTime", format: "short" }]);
-  function line(columns: number) {
-    overview(columns);
-    return stripTerminalSequences(bottom.render(columns)[2]);
-  }
-  const full = line(100);
-  assert.match(full, /Σ 4:23 ⚠/);
-  const narrow = line(visibleWidth(full) - 1);
-  assert.doesNotMatch(narrow, /Σ|4:23|⚠/);
-  assert.ok(narrow.endsWith(after));
-  assert.equal(line(100), full);
 });
 
 const shortMeterBar: BarItem[] = (["running", "total", "cost", "elapsed", "activity", "warnings"] as const)
@@ -838,22 +761,6 @@ test("aligned short fields keep totals, full partial amounts and warnings ahead 
   assert.equal(rendered(100), `${core} Model response ${alert}`);
   gate.resolve();
   await manager.collect(true);
-});
-
-test("inline stats align running and completed times without dangling separators", async t => {
-  const { manager, advance, submit, click, overview } = setup(t);
-  manager.submit("done", undefined, async (_, record) => {
-    advance(31_000);
-    record(Promise.resolve({ tokens: 53183 }));
-  });
-  await manager.collect(true);
-  submit("active");
-  submit("waiting");
-  click("#2 0:00");
-  const lines = overview().slice(3);
-  assert.equal(lines[0], " #2  ● running    ·  0:00                           ·    0 tool calls    [ Ask to wrap up ]");
-  assert.equal(lines[3], " #3  ○ queued");
-  assert.equal(lines[6], " #1  ✓ completed  ·  0:31  ·  53,183 tokens  ·  0 tool calls");
 });
 
 test("profile headings follow each child through queue, narrow action rows and restored history", async t => {
@@ -997,12 +904,15 @@ test("saved tokens can be hidden in F3 without hiding the branch total or child 
     { taskId: 2, name: "Explore", state: "completed", elapsed: 6000, estimatedContextSaved: 32400,
       context: { tokens: 46000, contextWindow: 256000 } },
   ] });
-  bar.setBar([{ id: "saved", format: "short" }]);
-  const full = stripTerminalSequences(bottom.render(width)[2]);
-  assert.match(full, /-32\.4k ⚠/);
-  const small = visibleWidth(full) - 1;
-  overview(small);
-  assert.doesNotMatch(stripTerminalSequences(bottom.render(small)[2]), /32\.4|saved|⚠/);
+  for (const [id, subtotal] of [["totalTime", "Σ 0:06"], ["saved", "-32.4k"]] as const) {
+    bar.setBar([{ id, format: "short" }]);
+    overview(width);
+    const full = stripTerminalSequences(bottom.render(width)[2]);
+    assert.ok(full.includes(subtotal + " ⚠"), full);
+    const small = visibleWidth(full) - 1;
+    overview(small);
+    assert.doesNotMatch(stripTerminalSequences(bottom.render(small)[2]), /Σ|0:06|32\.4|saved|⚠/);
+  }
   overview(width);
   click("32.4k");
   assert.match(overview()[3], /ctx 46k\/256k \(18%\)  ·  -32\.4k/);

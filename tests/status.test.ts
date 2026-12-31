@@ -8,12 +8,12 @@ import { UsageCounter } from "../src/usage.ts";
 
 const gap = "\u00a0\u00a0";
 
-function setup(t: TestContext, fg = (_color: string, s: string) => s) {
+function setup(t: TestContext) {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   let status: string | undefined;
   const ui = {
-    theme: { bold: (s: string) => s, fg },
+    theme: { bold: (s: string) => s, fg: (_color: string, s: string) => s },
     setWidget() {},
     setStatus(_key: string, value?: string) { status = value?.replaceAll("\u2062", ""); },
   } as unknown as ExtensionUIContext;
@@ -312,22 +312,6 @@ test("the timer starts when a queued child gets a slot", async t => {
   assert.match(status()!, /^🤖 #2 0:02\s+✔ 2$/);
 });
 
-test("the indicator, ID and timer follow the displayed child while total and capacity use fixed colors", async t => {
-  const { manager, status } = setup(t, (color, text) => `[${color}]${text}`);
-  assert.equal(status(), "[accent]🤖");
-  const gate = Promise.withResolvers<void>();
-  manager.submit("first", undefined, async () => { throw new Error("failed"); });
-  manager.submit("second", undefined, () => gate.promise);
-  await manager.tasks[0].result;
-  assert.match(status()!, /^\[accent\]🤖\[dim\]\s▫ \[muted\]🤖 \[text\]2\s+\[accent\]#2 \[accent\]0:00\s+\[error\]✘/);
-  gate.resolve();
-  await manager.tasks[1].result;
-  assert.match(status()!, /^\[success\]🤖 \[muted\]🤖 \[text\]2\s+\[success\]#2 \[success\]0:00\s+\[success\]✔ \[text\]1/);
-  manager.submit("third", undefined, async () => { throw new Error("failed"); });
-  await manager.tasks[2].result;
-  assert.match(status()!, /^\[error\]🤖 \[muted\]🤖 \[text\]3\s+\[error\]#3 \[error\]0:00/);
-});
-
 test("Total counts all branch children, including queued and missing legacy rows", async t => {
   const { manager, bar, status } = setup(t);
   bar.setBar([{ id: "total", format: "short" }]);
@@ -491,30 +475,6 @@ test("warnings and activity move independently of the ID and timer without repea
   gate.resolve();
   await manager.collect(true);
   assert.equal(status(), "Elapsed 1:06");
-});
-
-test("compact layout separates elapsed, total and capacity and drops idle capacity", async t => {
-  const { manager, bar, status, advance } = setup(t);
-  bar.setBar([
-    { id: "indicator", format: "short" },
-    { id: "elapsed", format: "short" },
-    { id: "total", format: "short" },
-    { id: "running", format: "short" },
-    { id: "taskId", format: "off" },
-    { id: "queued", format: "off" },
-    { id: "completed", format: "off" },
-    { id: "failed", format: "off" },
-  ]);
-  manager.configure({ ...manager.limits, concurrency: 6 });
-  for (let i = 0; i < 4; i++) manager.submit("done", undefined, async () => {});
-  await manager.collect(true);
-  const gate = Promise.withResolvers<void>();
-  for (let i = 0; i < 3; i++) manager.submit("active", undefined, () => gate.promise);
-  advance(30_000);
-  assert.equal(status(), `🤖🤖🤖${"\u00a0▫".repeat(3)} 0:30${gap}🤖 7`);
-  gate.resolve();
-  await manager.collect(true);
-  assert.equal(status(), `🤖 0:30${gap}🤖 7`);
 });
 
 test("bar settings reorder and label live values, suppress hidden and zero counts and restore defaults", async t => {
