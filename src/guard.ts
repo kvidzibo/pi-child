@@ -1,7 +1,7 @@
 import { hash } from "node:crypto";
-import { subscribe } from "node:diagnostics_channel";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { writeFileSync } from "node:fs";
-import type { Socket } from "node:net";
+import { Socket } from "node:net";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -64,14 +64,18 @@ function watchParent(pi: ExtensionAPI) {
 // Print mode exits once nothing keeps the event loop alive. The Codex server takes about 2 s to end a
 // WebSocket that Pi has closed, so stop waiting for it. Leave other sockets alone: they can still hold unsent data.
 function releaseCodexSockets(pi: ExtensionAPI) {
-  const sockets = new Set<Partial<Socket> | undefined>();
-  subscribe("undici:client:sendHeaders", message => {
-    const { request, socket } = (message ?? {}) as { request?: { upgrade?: unknown; path?: unknown }; socket?: Partial<Socket> };
-    if (request?.upgrade && String(request.path).endsWith("/codex/responses")) sockets.add(socket);
-  });
-  // Registered this late, it runs only after all shutdown handlers, not when another session in this process ends.
+  const sockets = new Set<Socket>();
+  function track(message: unknown) {
+    const { request, socket } = (message ?? {}) as { request?: { upgrade?: unknown; path?: unknown }; socket?: unknown };
+    if (!request?.upgrade || !String(request.path).endsWith("/codex/responses") || !(socket instanceof Socket)) return;
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  }
+  subscribe("undici:client:sendHeaders", track);
   pi.on("session_shutdown", ({ reason }) => {
-    if (reason === "quit") registerSessionResourceCleanup(() => { for (const socket of sockets) socket?.unref?.(); });
+    unsubscribe("undici:client:sendHeaders", track); // A session reload runs the guard again.
+    // Registered this late, it runs only after all shutdown handlers, not when another session in this process ends.
+    if (reason === "quit") registerSessionResourceCleanup(() => { for (const socket of sockets) socket.unref(); });
   });
 }
 
