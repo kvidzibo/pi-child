@@ -295,15 +295,18 @@ test("a restricted tool allowlist does not interrupt settings edits", async t =>
   assert.equal(saved.launches, 7);
 });
 
-test("task selector and notifications omit terminal controls", async () => {
-  const expected = "running  ·  red next";
+test("task selector and notifications show current activity without terminal controls", async t => {
+  t.mock.method(performance, "now", () => 70_000);
+  const activity = { label: "Tool: bash", since: 5000, warning: true, timeoutMinutes: 8 };
   let opened = false;
   const messages: string[] = [];
   const ctx = { ui: {
     select(title: string, items: string[]) {
       assert.ok(items.every(item => !/^(Pi Context|Launch command)/.test(item)));
       if (title === "Tasks this request") {
-        assert.deepEqual(items, [expected]);
+        assert.deepEqual(items, ["running  ·  ⚠ Tool: bash 1:05 (8m timeout)  ·  red next"]);
+        activity.label = "Retry";
+        activity.warning = false;
         return items[0];
       }
       if (!opened) {
@@ -314,9 +317,9 @@ test("task selector and notifications omit terminal controls", async () => {
     notify(text: string) { messages.push(text); },
   } } as unknown as ExtensionCommandContext;
   await menu(noContext, ctx, () => assert.fail(), () => [
-    { state: "running", name: "\x1b[31mred\x1b[0m\n\t\x07next\x7f" },
+    { state: "running", name: "\x1b[31mred\x1b[0m\n\t\x07next\x7f", activity },
   ]);
-  assert.deepEqual(messages, [expected]);
+  assert.deepEqual(messages, ["running  ·  Retry 1:05  ·  red next"]);
 });
 
 test("Pi Context saves explicit choices locally and prevents overlapping menus", async t => {

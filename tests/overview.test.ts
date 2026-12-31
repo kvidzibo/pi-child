@@ -306,11 +306,11 @@ test("hidden details never suppress warnings, controls or kill confirmation", t 
 
 test("editor and two-line previews stay bounded on resize and page without surrendering keys", t => {
   const { tui, input, overview, click, submit, above } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
-  submit("Trace tests.\n" + "界🔎".repeat(100) + "\nThe end.");
+  submit("\n\nTrace tests.\n" + "界🔎".repeat(100) + "\nThe end.");
   for (let i = 0; i < 6; i++) submit("queued " + i);
   click("0:00");
   const list = overview(78);
-  assert.match(list.join("\n"), /…  \[ more \]/);
+  assert.match(list.join("\n"), /Trace tests\.\n.*…  \[ more \]/);
   assert.doesNotMatch(list.join("\n"), /The end/);
   input(f4);
   assert.match(overview(142).join("\n"), /The end/);
@@ -904,12 +904,15 @@ test("saved tokens can be hidden in F3 without hiding the branch total or child 
     { taskId: 2, name: "Explore", state: "completed", elapsed: 6000, estimatedContextSaved: 32400,
       context: { tokens: 46000, contextWindow: 256000 } },
   ] });
-  bar.setBar([{ id: "saved", format: "short" }]);
-  const full = stripTerminalSequences(bottom.render(width)[2]);
-  assert.match(full, /-32\.4k ⚠/);
-  const small = visibleWidth(full) - 1;
-  overview(small);
-  assert.doesNotMatch(stripTerminalSequences(bottom.render(small)[2]), /32\.4|saved|⚠/);
+  for (const [id, subtotal] of [["totalTime", "Σ 0:06"], ["saved", "-32.4k"]] as const) {
+    bar.setBar([{ id, format: "short" }]);
+    overview(width);
+    const full = stripTerminalSequences(bottom.render(width)[2]);
+    assert.ok(full.includes(subtotal + " ⚠"), full);
+    const small = visibleWidth(full) - 1;
+    overview(small);
+    assert.doesNotMatch(stripTerminalSequences(bottom.render(small)[2]), /Σ|0:06|32\.4|saved|⚠/);
+  }
   overview(width);
   click("32.4k");
   assert.match(overview()[3], /ctx 46k\/256k \(18%\)  ·  -32\.4k/);

@@ -8,12 +8,12 @@ import { UsageCounter } from "../src/usage.ts";
 
 const gap = "\u00a0\u00a0";
 
-function setup(t: TestContext, fg = (_color: string, s: string) => s) {
+function setup(t: TestContext) {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   let status: string | undefined;
   const ui = {
-    theme: { bold: (s: string) => s, fg },
+    theme: { bold: (s: string) => s, fg: (_color: string, s: string) => s },
     setWidget() {},
     setStatus(_key: string, value?: string) { status = value?.replaceAll("\u2062", ""); },
   } as unknown as ExtensionUIContext;

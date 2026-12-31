@@ -27,7 +27,7 @@ const theme = {
   bold: (value: string) => `\x1b[1m${value}\x1b[22m`,
 } as ExtensionUIContext["theme"];
 
-function open(items = rows, repair = false, signal = new AbortController().signal) {
+function open(items = rows, signal = new AbortController().signal) {
   const terminal = { rows: 43 };
   let component: Component | undefined;
   const tui = { terminal, requestRender() {} } as unknown as TUI;
@@ -40,7 +40,7 @@ function open(items = rows, repair = false, signal = new AbortController().signa
       });
     },
   } as ExtensionUIContext;
-  const result = selectSetting(ui, items, repair, signal);
+  const result = selectSetting(ui, items, false, signal);
   return {
     result, terminal, component,
     press: (...keys: string[]) => keys.forEach(key => component?.handleInput?.(key)),
@@ -93,7 +93,7 @@ test("narrow and short terminals keep the selection visible and Unicode labels s
 test("cancel, abort and key releases cannot activate a setting or leave abort listeners", async () => {
   for (const method of ["\x1b", "\x03", "abort"]) {
     const controller = new AbortController();
-    const menu = open(rows, false, controller.signal);
+    const menu = open(rows, controller.signal);
     assert.equal(getEventListeners(controller.signal, "abort").length, 1);
     menu.press("\x1b[13;1:3u");
     if (method === "abort") controller.abort();
@@ -102,7 +102,7 @@ test("cancel, abort and key releases cannot activate a setting or leave abort li
     assert.equal(await menu.result, undefined);
     assert.equal(getEventListeners(controller.signal, "abort").length, 0);
   }
-  const menu = open(rows, false, AbortSignal.abort());
+  const menu = open(rows, AbortSignal.abort());
   assert.equal(menu.component, undefined);
   assert.equal(await menu.result, undefined);
 });
