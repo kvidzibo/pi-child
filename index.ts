@@ -125,6 +125,16 @@ export default function piChild(pi: ExtensionAPI) {
       await manager.wait(signal);
       return active.receipt ??= `Pi Child wait: ${randomUUID()}`;
     }
+    if (command.op === "report") {
+      const task = manager.allTasks.find(t => t.taskId === command.id);
+      if (!task) throw new Error(`No child #${command.id}.`);
+      if (task.state === "queued" || task.state === "running") throw new Error(`Child #${command.id} is still ${task.state}.`);
+      if (!task.output) throw new Error(`No saved report for child #${command.id}.`);
+      const content = `Child #${command.id} ${task.state}:\n${task.output}`;
+      manager.accountParent(command.id, textTokens(content));
+      manager.reread.add(command.id);
+      return content;
+    }
     if (command.op === "cancel") {
       const started = await manager.cancelTask(command.id, signal);
       return `Stopped child #${command.id}${started ? ". Check for partial edits." : " before it started."}`;
@@ -254,7 +264,7 @@ export default function piChild(pi: ExtensionAPI) {
   // User-role history doesn't distinguish automation from a real request.
   // Save a genuine reset even when that request launches no children.
   function statsChanged(current: Manager<Answer>) {
-    return current.finished !== savedCount || current.launches !== savedLaunches;
+    return current.finished !== savedCount || current.launches !== savedLaunches || current.reread.size > 0;
   }
   let settling: Promise<void> | undefined;
   function restoreStats(ctx: ExtensionContext) {
@@ -605,6 +615,7 @@ export default function piChild(pi: ExtensionAPI) {
       pi.appendEntry(statsKey, snapshot);
       savedCount = snapshot.completed + snapshot.failed + snapshot.cancelled;
       savedLaunches = snapshot.launches;
+      current.reread.clear();
     }
   }
   function finish(aborted: boolean, ctx: ExtensionContext) {
