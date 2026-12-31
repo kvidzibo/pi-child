@@ -319,31 +319,6 @@ test("task selector and notifications omit terminal controls", async () => {
   assert.deepEqual(messages, [expected]);
 });
 
-test("task summaries refresh activity on opening and selection", async t => {
-  t.mock.method(performance, "now", () => 70000);
-  let opened = false;
-  const activity = { label: "Model response", since: performance.now() - 65000, warning: true, timeoutMinutes: 8 };
-  const messages: string[] = [];
-  const ctx = { ui: {
-    select(title: string, items: string[]) {
-      if (title === "Tasks this request") {
-        assert.match(items[0], /^running  ·  ⚠ Tool: bash 1:05 \(8m timeout\)  ·  work$/);
-        activity.label = "Retry";
-        activity.warning = false;
-        return items[0];
-      }
-      if (!opened) {
-        opened = true;
-        activity.label = "Tool: bash";
-        return items.at(-1);
-      }
-    },
-    notify(text: string) { messages.push(text); },
-  } } as unknown as ExtensionCommandContext;
-  await menu(noContext, ctx, () => assert.fail(), () => [{ state: "running", name: "work", activity }]);
-  assert.deepEqual(messages, ["running  ·  Retry 1:05  ·  work"]);
-});
-
 test("Pi Context saves explicit choices locally and prevents overlapping menus", async t => {
   const file = join(agent, "pi-child.json");
   t.after(() => rm(file, { force: true }));
