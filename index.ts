@@ -125,6 +125,15 @@ export default function piChild(pi: ExtensionAPI) {
       await manager.wait(signal);
       return active.receipt ??= `Pi Child wait: ${randomUUID()}`;
     }
+    if (command.op === "report") {
+      const task = manager.allTasks.find(t => t.taskId === command.id);
+      if (!task) throw new Error(`No child #${command.id}.`);
+      if (task.state === "queued" || task.state === "running") throw new Error(`Child #${command.id} is still ${task.state}.`);
+      if (!task.output) throw new Error(`No saved report for child #${command.id}.`);
+      const content = `Child #${command.id} ${task.state}:\n${task.output}`;
+      manager.accountParent(command.id, textTokens(content));
+      return content;
+    }
     if (command.op === "cancel") {
       const started = await manager.cancelTask(command.id, signal);
       return `Stopped child #${command.id}${started ? ". Check for partial edits." : " before it started."}`;

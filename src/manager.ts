@@ -154,6 +154,8 @@ export class Manager<T = unknown> {
           output: typeof output === "string" ? output : undefined,
           cost: validCost(cost) ? cost : undefined, partial: partial === true,
           tokens: tokens !== undefined && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined,
+          // Rereading a restored report counts against its saved estimate.
+          workTokens: Number.isSafeInteger(estimatedContextSaved) ? estimatedContextSaved : undefined,
           estimatedContextSaved: Number.isSafeInteger(estimatedContextSaved) ? estimatedContextSaved : undefined,
           context: readContext(context),
           toolCalls: toolCalls !== undefined && Number.isSafeInteger(toolCalls) && toolCalls >= 0 ? toolCalls : undefined,

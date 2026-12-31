@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { sessionUsage } from "../src/runner.ts";
@@ -672,6 +673,36 @@ test("only a visible wait receipt claims reports, even for repeated or nested wa
       assert.doesNotMatch(content, /Pi Child wait:/);
     }
   }
+});
+
+test("a resumed parent can reread a finished child's report and save it to a file", { timeout: 20000 }, async t => {
+  let release = () => {};
+  const { agent, parent, requests, provider, print } = await delegationFixture(t, (res, model, messages) => {
+    const prompt = messageText(messages.at(-1).content);
+    if (model === "worker" && prompt.includes("slow check")) {
+      release = () => complete(res, model, "slow answer", []);
+      return true;
+    }
+    if (prompt !== "reread") return false;
+    complete(res, model, "", [bashCall(messages, "reread", "report 1", "report 1 > saved", "run 'slow check'",
+      "report 2 || echo exit $?", "report 9 || echo exit $?")]);
+    return true;
+  });
+  await writeFile(join(agent, "models.json"), JSON.stringify({ providers: { fixture: provider("models", "parent", "worker") } }));
+  await writeFile(join(agent, "pi-child.json"), JSON.stringify({ model: "fixture/worker", thinking: "off" }));
+  const sessions = join(parent, "sessions");
+  await print(["--session-dir", sessions, "--no-approve", "-p", "delegate"]);
+  requests.length = 0;
+  const resumed = print(["--session-dir", sessions, "--no-approve", "--continue", "-p", "reread"]);
+  const output = () => messageText(requests.flatMap(r => r.messages).find(m => m.tool_call_id === "reread")?.content);
+  while (!output() || !requests.some(r => r.model === "worker")) await setTimeout(20, undefined, { signal: t.signal });
+  release();
+  await resumed;
+  const report = "Child #1 completed:\nworker answer\n";
+  assert.ok(output().startsWith(report), output());
+  assert.equal(await readFile(join(parent, "saved"), "utf8"), report);
+  assert.match(output(), /Child #2 is still running\.\nexit 1\n/);
+  assert.match(output(), /No child #9\.\nexit 1/);
 });
 
 test("direct waits deliver each report once, whatever a nested script does with it", { timeout: 60000 }, async t => {

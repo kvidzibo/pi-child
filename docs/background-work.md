@@ -23,6 +23,7 @@ node '<pi-child>/src/pi-child.cjs' run --cwd ../fix 'Find out why the login test
 node '<pi-child>/src/pi-child.cjs' run --role opus 'Audit the lock handling'
 node '<pi-child>/src/pi-child.cjs' wait
 node '<pi-child>/src/pi-child.cjs' cancel 4
+node '<pi-child>/src/pi-child.cjs' report 3 > report.md
 ```
 
 - `run [--cwd DIR] [--role NAME] TASK` accepts one quoted task. Use `--` before a
@@ -40,7 +41,12 @@ node '<pi-child>/src/pi-child.cjs' cancel 4
   keep running and the parent can wait again.
 - `cancel ID` stops only that child, without waiting for siblings. It **does
   not undo edits**. Check partial work before spending another launch.
-- The CLI prints a receipt, not the reports themselves. Pi replaces it in
+- `report ID` prints a finished child's report or error again, for example after
+  the parent's context was compacted or the session was resumed. Unlike `wait`,
+  it prints the text itself, so the output can be saved to a file. An unknown or
+  unfinished ID fails with exit code 1. Each use counts as parent context in the
+  [saved-tokens estimate](bottom-bar.md), even when the output goes to a file.
+- For `wait`, the CLI prints a receipt, not the reports themselves. Pi replaces it in
   the top-level tool result, after shell output limits apply. If a wait is
   interrupted or its output is discarded, reports remain available for
   automatic delivery at turn boundaries. These `pi-child` messages wrap

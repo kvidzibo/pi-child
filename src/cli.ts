@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { onExit } from "signal-exit";
 
 export type Command = { op: "run"; task: string; cwd?: string; role?: string } |
-  { op: "wait" } | { op: "cancel"; id: number };
+  { op: "wait" } | { op: "report"; id: number } | { op: "cancel"; id: number };
 
 export const usage = "run [--cwd DIR] [--role NAME] TASK | wait | cancel ID";
 
@@ -17,7 +17,7 @@ function parse(argv: unknown): Command {
   if (!Array.isArray(argv) || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) throw invalid;
   const [op, ...args] = argv;
   if (op === "wait" && !args.length) return { op };
-  if (op === "cancel" && args.length === 1 && /^[1-9]\d*$/.test(args[0]) && Number.isSafeInteger(+args[0])) {
+  if ((op === "report" || op === "cancel") && args.length === 1 && /^[1-9]\d*$/.test(args[0]) && Number.isSafeInteger(+args[0])) {
     return { op, id: +args[0] };
   }
   if (op !== "run") throw invalid;
