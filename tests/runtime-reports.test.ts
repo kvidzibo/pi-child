@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs, { readFile, writeFile } from "node:fs/promises";
-import type { ServerResponse } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -45,6 +48,62 @@ for (const [tail, context] of [["native", ""], ["custom", bookkeeping]]) {
     assert.ok(result.sessionFile.endsWith(`_${result.sessionId}.jsonl`));
   });
 }
+
+test("a Codex report doesn't wait for the server to end the connection", { timeout: 15000 }, async t => {
+  const { agent, work, ctx, config } = await directWorker(t);
+  let answered = 0;
+  const closing = Promise.withResolvers<void>();
+  const server = createServer((_, res) => { res.writeHead(404).end(); });
+  server.on("upgrade", (req, socket) => {
+    t.after(() => socket.destroy());
+    socket.on("error", () => {});
+    const accept = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    const send = (event: object) => {
+      const data = Buffer.from(JSON.stringify(event));
+      const header = Buffer.from([0x81, 126, 0, 0]);
+      header.writeUInt16BE(data.length, 2);
+      socket.write(Buffer.concat([header, data]));
+    };
+    let input = Buffer.alloc(0);
+    socket.on("data", chunk => {
+      input = Buffer.concat([input, chunk]);
+      if (input[0] === 0x88) {
+        closing.resolve();
+        setTimeout(() => socket.end(Buffer.from([0x88, 0])), 2000);
+        return;
+      }
+      // The request is one masked text frame with an extended length.
+      if (input.length < 10) return;
+      const length = input[1] === 0xfe ? 8 + input.readUInt16BE(2) : 14 + Number(input.readBigUInt64BE(2));
+      if (input.length < length) return;
+      input = input.subarray(length);
+      const item = { type: "message", id: "msg", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "codex answer", annotations: [] }] };
+      send({ type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } });
+      send({ type: "response.output_item.done", output_index: 0, item });
+      send({ type: "response.completed", response: { id: "response", status: "completed", output: [item],
+        usage: { input_tokens: 5000, output_tokens: 206, total_tokens: 5206 } } });
+      answered = performance.now();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const route = { api: "openai-codex-responses", baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  const file = join(agent, "models.json");
+  const { providers } = JSON.parse(await readFile(file, "utf8"));
+  const account = JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } });
+  Object.assign(providers.fixture, route, { apiKey: `x.${Buffer.from(account).toString("base64")}.x` });
+  await writeFile(file, JSON.stringify({ providers }));
+  const result = await runChild({ emit() {} }, ctx, { ...config, ...route }, "check", work, t.signal, () => {}, () => {}, undefined,
+    { deadline: monotonicMs() + 60_000, commandTimeout: 60, wrapUp: t.signal, toolStarted() {} });
+  const elapsed = performance.now() - answered;
+  assert.equal(result.text, "codex answer");
+  await closing.promise; // Pi still closes the connection properly.
+  assert.ok(elapsed < 1000, `report took ${elapsed} ms`);
+});
 
 test("only oversized answers include a transcript path", { timeout: 60000 }, async t => {
   let answer = "";
