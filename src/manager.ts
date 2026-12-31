@@ -97,6 +97,8 @@ export class Manager<T = unknown> {
   // A user message can raise the limit until the parent settles.
   private raised = 0;
   lastFinished?: Task<T>;
+  // Children whose savings changed since they were last saved.
+  reread = new Set<number>();
   private nextId = 1;
   private running = 0;
   private pending = new Set<() => void>();
@@ -117,7 +119,7 @@ export class Manager<T = unknown> {
   // Store durations, not process-relative timestamps or result promises.
   async snapshot(savedCount = 0) {
     // Persist each prompt once, including work collected before a steer.
-    const tasks = this.allTasks.filter(t => t.taskId > savedCount && t.state !== "queued" && t.state !== "running");
+    const tasks = this.allTasks.filter(t => (t.taskId > savedCount || this.reread.has(t.taskId)) && t.state !== "queued" && t.state !== "running");
     const currentIds = new Set(this.tasks.map(t => t.taskId));
     const { completed, failed, cancelled, launches, lastFinished } = this;
     // Wait for usage only at persistence time, never on the result-delivery path.
@@ -142,7 +144,8 @@ export class Manager<T = unknown> {
     this.failed = saved?.failed ?? 0;
     this.cancelled = saved?.cancelled ?? 0;
     this.nextId = this.finished + 1;
-    // Older snapshots can repeat the last finished task. Keep one row per ID.
+    this.reread.clear();
+    // Rereading a report saves its row again. Keep the latest row per ID.
     const tasks = new Map<number, Task<T>>();
     for (const snapshot of saved ? [...earlier.map(readSnapshot), saved] : []) {
       for (const { taskId, profile, name, state, output, elapsed, tokens, estimatedContextSaved,

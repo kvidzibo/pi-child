@@ -132,6 +132,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (!task.output) throw new Error(`No saved report for child #${command.id}.`);
       const content = `Child #${command.id} ${task.state}:\n${task.output}`;
       manager.accountParent(command.id, textTokens(content));
+      manager.reread.add(command.id);
       return content;
     }
     if (command.op === "cancel") {
@@ -263,7 +264,7 @@ export default function piChild(pi: ExtensionAPI) {
   // User-role history doesn't distinguish automation from a real request.
   // Save a genuine reset even when that request launches no children.
   function statsChanged(current: Manager<Answer>) {
-    return current.finished !== savedCount || current.launches !== savedLaunches;
+    return current.finished !== savedCount || current.launches !== savedLaunches || current.reread.size > 0;
   }
   let settling: Promise<void> | undefined;
   function restoreStats(ctx: ExtensionContext) {
@@ -614,6 +615,7 @@ export default function piChild(pi: ExtensionAPI) {
       pi.appendEntry(statsKey, snapshot);
       savedCount = snapshot.completed + snapshot.failed + snapshot.cancelled;
       savedLaunches = snapshot.launches;
+      current.reread.clear();
     }
   }
   function finish(aborted: boolean, ctx: ExtensionContext) {

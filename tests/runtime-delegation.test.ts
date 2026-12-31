@@ -683,6 +683,10 @@ test("a resumed parent can reread a finished child's report and save it to a fil
       release = () => complete(res, model, "slow answer", []);
       return true;
     }
+    if (prompt === "again") {
+      complete(res, model, "", [bashCall(messages, "again", "report 1")]);
+      return true;
+    }
     if (prompt !== "reread") return false;
     complete(res, model, "", [bashCall(messages, "reread", "report 1", "report 1 > saved", "run 'slow check'",
       "report 2 || echo exit $?", "report 9 || echo exit $?")]);
@@ -703,6 +707,13 @@ test("a resumed parent can reread a finished child's report and save it to a fil
   assert.equal(await readFile(join(parent, "saved"), "utf8"), report);
   assert.match(output(), /Child #2 is still running\.\nexit 1\n/);
   assert.match(output(), /No child #9\.\nexit 1/);
+  await print(["--session-dir", sessions, "--no-approve", "--continue", "-p", "again"]);
+  const [file] = await readdir(sessions);
+  const saved = (await readFile(join(sessions, file), "utf8")).trim().split("\n").map(line => JSON.parse(line))
+    .filter(entry => entry.customType === "pi-child-stats")
+    .map(entry => entry.data.tasks.find((task: any) => task.taskId === 1).estimatedContextSaved);
+  const cost = textTokens(report.trim());
+  assert.deepEqual(saved, [saved[0], saved[0] - 2 * cost, saved[0] - 3 * cost], "each reread survives another resume");
 });
 
 test("direct waits deliver each report once, whatever a nested script does with it", { timeout: 60000 }, async t => {
