@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { cases, logAnswer } from "../eval/cases.ts";
+import { cases, logAnswer, suite } from "../eval/cases.ts";
 import { intact, measure, peeked, searches, summarize, type Row } from "../eval/measure.ts";
 
 const at = (second: number) => new Date(second * 1000).toISOString();
@@ -75,7 +75,7 @@ test("eval grades the log answer exactly", () => {
 });
 
 test("eval applies the pass rule to complete suites only", () => {
-  const rows = (["old", "new"] as const).flatMap(variant => Object.keys(cases).flatMap(name => [1, 2].map(rep => ({
+  const rows = (["old", "new"] as const).flatMap(variant => suite.flatMap(name => [1, 2].map(rep => ({
     model: "astra", variant, case: name, rep, correct: true, seconds: 1, launches: 0, missed: false, needless: false,
     whileRunning: 0, repeated: 0, cutOff: 0, cost: 0, partialCost: false, damaged: false, childCost: 0, contextGrowth: 0,
   } satisfies Row))));

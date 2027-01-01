@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { addPrice, UsageCounter, type Price } from "../src/usage.ts";
-import { cases } from "./cases.ts";
+import { cases, suite } from "./cases.ts";
 
 export interface Row {
   model: string; variant: "old" | "new"; case: string; rep: number;
@@ -74,6 +74,23 @@ export function intact(parent: SessionEntry[], children: SessionEntry[][]) {
     messages.some(message => message.role === "system" && /pi-child\.cjs' run/.test(JSON.stringify(message)));
 }
 
+// The last finished reply to each prompt that got one.
+export function replies(parent: SessionEntry[]) {
+  const answers: string[] = [];
+  let open = false;
+  for (const entry of parent) {
+    if (entry.type !== "message") continue;
+    const { message } = entry;
+    if (message.role === "user") open = true;
+    if (message.role !== "assistant" || message.stopReason !== "stop") continue;
+    const text = message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+    if (open) answers.push(text);
+    else if (answers.length) answers[answers.length - 1] = text;
+    open = false;
+  }
+  return answers;
+}
+
 // A killed parent has no stats, but the CLI had already accepted its tasks.
 function accepted(parent: SessionEntry[]) {
   const calls = new Set(commands(parent).filter(c => /(?:^|\n|;|&&)\s*node\s+\S*pi-child\.cjs['"]?\s+run\s/.test(c.text)).map(c => c.id));
@@ -135,7 +152,7 @@ export function summarize(rows: Row[]) {
     const [old, current] = stats;
     // The pass rule is defined for the full suite: six cases, twice each.
     const complete = !rows.some(row => row.model === model && row.damaged) && stats.every(s => s.sessions === 12) &&
-      Object.keys(cases).every(name => group("old").filter(r => r.case === name).length === 2 && group("new").filter(r => r.case === name).length === 2);
+      suite.every(name => group("old").filter(r => r.case === name).length === 2 && group("new").filter(r => r.case === name).length === 2);
     const failures = [
       current.correct < 11 && `only ${current.correct} of ${current.sessions} correct on the new guidance`,
       current.correct < old.correct && `correctness fell from ${old.correct} to ${current.correct}`,

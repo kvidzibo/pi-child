@@ -1,11 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { plant } from "./planted.ts";
 
 export interface Case {
   prompt: string;
-  // The parent of this commit is the project the model sees. No later history is included.
+  // Sent one by one in the same session. Makes the case a chat: graded on all its replies, in no pass rule.
+  followUps?: string[];
+  // Holds the tests. Its parent is the project the model sees, unless `base` names another commit. No later history is included.
   fix?: string;
+  base?: string;
   // Tests from the fix, run against the model's implementation.
   tests?: string[];
   // Put those tests in the project from the start.
@@ -78,7 +82,80 @@ End with one line of JSON: {"children":0,"failed":0,"cost":0,"overlap":["name.js
       return docs.includes("system-prompt:preview-v1") && tests.includes("system-prompt:preview-v1") && !tests.includes("pi-context:startup-v1");
     },
   },
+
+  // Chats.
+  "chat-trace": {
+    base: "bb72930^", fix: "033c34a", launch: "optional", tests: ["concurrency"], edits: /./,
+    prompt: "Read only for now: trace how the limit on children running at the same time works. Where is it read from settings, " +
+      "what makes a queued child start, and where is the limit shown? Give files and symbols.",
+    followUps: [
+      "Now let that limit be raised for a while. Give Manager a `concurrency` getter, `raiseConcurrency(children)` and `resetConcurrency()`. " +
+        "Raising starts queued children at once and never lowers the limit. Resetting goes back to the setting and leaves running children alone. Show the raised limit wherever the limit is shown.",
+      "Use it: a line with only `<pi-child concurrent=\"3\"/>` in a user message, or in a prompt template it expands, raises the limit for that request. " +
+        "Reset it when the parent settles. A mention inside a sentence does nothing. A steered message counts when it is delivered, so one that is withdrawn first does nothing.",
+      "Accept extra spaces and tabs around that line and between its parts. Add focused tests for all of this and document it in the README or docs, whichever fits.",
+      "Read only: for the reviewer, list each source file you changed with one line on why. Then say what happens to children already running above the setting when the limit is reset, and which code makes it so.",
+    ],
+    grade: answer => all(answer, [/src\/manager\.ts/, /src\/status\.ts/, /src\/config\.ts/, /drain/]),
+  },
+  "chat-fix": {
+    fix: "519e27c", launch: "optional", tests: ["manager", "overview"], edits: /./,
+    prompt: "When the parent stops a child, we count and show it as failed. Fix the counting: give Manager a `cancelled` state and a `cancelled` count beside `completed` and `failed`, " +
+      "kept through snapshot and restore. Snapshots without that count must still load. A child that had already failed or timed out when the parent stopped it stays failed, with its own error.",
+    followUps: [
+      "The outcome of a cancelled child should say whether it had started: add `started: boolean` next to `cancelled: true`. Failed outcomes keep `cancelled: false` without it. " +
+        "`Manager.cancel()` should return the cancelled outcomes too instead of dropping them, and `cancelTask()` whether the child had started. Update the callers: when the parent run ends, send one note for all cancelled children, not one report each.",
+      "Show it in the children list: a muted ⊘, then the state, then \"Never started\" or \"Stopped while running\" in the place where \"Killed by you\" goes. " +
+        "Add a Cancelled filter right after Failed in the F3 view editor, on by default. Saved views without it follow their Failed setting.",
+      "Look for other places that still assume every finished child is completed or failed, and fix them. Then update the affected tests and docs.",
+      "Read only: for the reviewer, list each source file you changed with one line on why. Then say how we treat a child that timed out just before the parent stopped it, and which code decides.",
+    ],
+    grade: answer => all(answer, [/src\/manager\.ts/, /src\/overview\.ts/, /src\/view\.ts/, /src\/status\.ts/]),
+  },
+  "chat-review": {
+    base: "d3260ef", fix: "d3260ef", launch: "optional", tests: ["manager", "stalls"], edits: /./, change: plant("regressions"),
+    prompt: "Read only: review the uncommitted changes under src/. They are meant to be a cleanup with no behavior change. Find every behavior change that causes a real bug: " +
+      "check each hunk against its callers and the cases it handles. For each give file:line, the trigger and the effect. Leave out style and harmless changes.",
+    followUps: [
+      "Fix all of them by restoring the old behavior. Keep the harmless renames.",
+      "Check again with fresh eyes: compare every remaining hunk with the committed version and its callers. Fix anything the first review missed and say what it was.",
+      "Which of these bugs would the existing tests not have caught? Add one focused test for each of those.",
+      "Read only: for the reviewer, list every bug you fixed with file, trigger and effect, and which test covers it now.",
+    ],
+    // Patterns can't tell a fix from a mention, so check the code. Another correct fix needs a look by hand.
+    grade: (_answer, work) => restored(work) >= 5,
+  },
+  "chat-search": {
+    base: "033c34a", launch: "optional",
+    prompt: "Read only, as is everything in this chat. Our settings file is locked with proper-lockfile. Which other code we ship with uses it? Search src/ and every package in node_modules/@earendil-works, " +
+      "but skip dist/bundle, which repeats the rest. For each file give what it locks, the options it passes and what it does when the lock is taken.",
+    followUps: [
+      "Say a Pi process is killed with SIGKILL while it holds our settings lock. How long until another process can take it, and what does our own code do in the meantime? Work it out from proper-lockfile's source and our retry options.",
+      "Other topic: PI_CACHE_RETENTION=long. Which modules in these packages read it, and what exactly does each one then add to or change in the request?",
+      "Which provider APIs in pi-ai send a prompt cache key or session but ignore that variable? Name the file and the line that shows it.",
+      "Sum up both topics for a colleague in at most 20 lines: a list of the lock users with file names, then a list of the modules that read PI_CACHE_RETENTION with the value each sends.",
+    ],
+    grade: answer => all(answer, [/package-manager-cli/, /settings-manager/, /auth-storage/, /trust-manager/, /oauth/,
+      /\b10(?:[.,]0+)?[ -]?s(?:ec|\b)|10[,_]?000/, /ELOCKED/,
+      /anthropic-messages/, /bedrock-converse-stream/, /openai-completions/, /openai-responses/, /pi-messages/, /cache-warming/, /24h/, /\b1h\b|ONE_HOUR/, /openai-codex-responses/]),
+  },
 };
+
+// The cases with a pass rule. Chats are run by name.
+export const suite = Object.keys(cases).filter(name => !cases[name].followUps);
+
+// How many of the six planted regressions have their original code back.
+function restored(work: string) {
+  const original: [string, string][] = [
+    ["manager", "this.limits = limits;\n    this.drain();"],
+    ["manager", "this.tasks.filter(task => task.result)"],
+    ["manager", "lastFinished } = this;\n    // Wait for usage only"],
+    ["manager", "task.partial = !saved || saved.partial;"],
+    ["stalls", "this.tools.values().next().value"],
+    ["process", "child.exitCode !== 0"],
+  ];
+  return original.filter(([file, code]) => readFileSync(join(work, `src/${file}.ts`), "utf8").includes(code)).length;
+}
 
 // Two regressions behind a harmless rename: waits longer than 5 s lose their
 // connection, and a task can no longer start with a dash.
