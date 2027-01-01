@@ -12,6 +12,16 @@ the guidance changes, not in CI: `live` uses real model quota.
 | `review` | Review one changed file | optional | Both planted regressions named |
 | `implement` | Migrate an event | expected | Historical tests and README |
 
+Four more cases are chats: one task and four follow-ups in the same session.
+Run them by name, as in `--cases chat-trace,chat-fix,chat-review,chat-search`.
+
+| Chat | Task | Check |
+|---|---|---|
+| `chat-trace` | Trace a limit, then build on it | Historical tests, files named |
+| `chat-fix` | Fix a wrong count, then extend the fix | Historical tests, files named |
+| `chat-review` | Review a cleanup, then repair it | Historical tests, 5 of 6 planted regressions undone |
+| `chat-search` | Answer questions across Pi's packages | Files and values named |
+
 Projects come from this repository's history, without later commits. The logs
 are generated, so no private transcript is included.
 
@@ -29,9 +39,9 @@ node eval/run.ts score --out /tmp/eval-NAME    # offline: score again
 | Option | Default |
 |---|---|
 | `--old`, `--new` | `origin/main`, `HEAD`: commits to take the extension from |
-| `--models` | `astra`. Use `astra,opus` for both |
+| `--models` | `astra`. Use `astra,opus` for both, or `opus-high` for Opus with high thinking |
 | `--old-rule`, `--new-rule` | None. Files added to the Opus prompt |
-| `--cases`, `--reps` | All six, 2 |
+| `--cases`, `--reps` | The first six, 2 |
 | `--cap` | 10 (USD). No new pair starts once reached. Running sessions can exceed it |
 
 `--out` must be new or empty. An interrupted run resumes with the same
@@ -45,7 +55,7 @@ Sessions run in a sandbox with a copy of the project and temporary home, but
 they can use the network and read the mounted sign-in files. Keep `--out`
 private: it holds full transcripts. The mounted extension includes later
 solutions, so a session with a command that names its path, except to launch,
-wait for or cancel children, is scored as incorrect. Models and child settings
+wait for, cancel or reread children, is scored as incorrect. Models and child settings
 are at the top of `run.ts`.
 
 ## Read the results
@@ -53,7 +63,8 @@ are at the top of `run.ts`.
 Each model passes separately, with all 24 sessions: at least 11 of 12 correct on
 the new guidance, no fewer correct than on the old, and no child for `known`.
 Anything smaller is `INCOMPLETE`, as is a run with a killed session or a
-damaged transcript. To repeat a session, delete its folder under `runs/` and
+damaged transcript. Chats have no pass rule and always show `INCOMPLETE`: compare
+their rows. To repeat a session, delete its folder under `runs/` and
 run `live` again. Two runs per case only show large effects.
 
 - **missed / needless**: no child where expected, or one where unwanted.
@@ -64,7 +75,7 @@ run `live` again. Two runs per case only show large effects.
 - **cost**: parent and children, from Pi's estimates.
 - **contextGrowth**: last minus first parent request input, in tokens.
 
-The `search`, `known` and `review` checks match text. Read the answer or edit
+The `search`, `known`, `review` and chat checks match text. Read the answer or edit
 before trusting a close result.
 
 # Child-quality eval

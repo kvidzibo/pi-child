@@ -8,12 +8,13 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import lockfile from "proper-lockfile";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { addPrice, type Price } from "../src/usage.ts";
-import { cases, logAnswer, type Case } from "./cases.ts";
-import { intact, measure, peeked, summarize, type Row } from "./measure.ts";
+import { cases, logAnswer, suite, type Case } from "./cases.ts";
+import { intact, measure, peeked, replies, summarize, type Row } from "./measure.ts";
 
 const models: Record<string, { model: string; thinking: string }> = {
   astra: { model: "openai-codex/gpt-6.3-astra", thinking: "medium" },
   opus: { model: "claude-bridge/claude-opus-5-6", thinking: "low" },
+  "opus-high": { model: "claude-bridge/claude-opus-5-6", thinking: "high" },
 };
 const childSettings = {
   model: "claude-bridge/claude-sonnet-5-6", thinking: "low",
@@ -21,6 +22,8 @@ const childSettings = {
 };
 const system = "Work only in the current project. Do not commit, install, access the network or change settings. " +
   "Dependencies are installed. Use targeted tests, not the full suite. Keep the final answer concise.";
+
+const prompts = (c: Case) => [c.prompt, ...c.followUps ?? []];
 
 const repo = resolve(import.meta.dirname, "..");
 const deps = realpathSync(join(repo, "node_modules"));
@@ -40,7 +43,8 @@ function addTests({ fix, tests = [] }: Case, work: string) {
 
 // What the model sees: one commit, plus an uncommitted change when reviewing.
 function prepare(c: Case, work: string) {
-  if (c.fix) unpack(c.fix + "^", work);
+  const base = c.base ?? (c.fix && c.fix + "^");
+  if (base) unpack(base, work);
   if (c.showTests) addTests(c, work);
   c.setup?.(work);
   git(work, "init", "-q", "-b", "trial");
@@ -183,11 +187,12 @@ function inspect(root: string, name: string) {
   try {
     const { parent, children, torn } = transcripts(root);
     const measured = measure(name, parent, children);
-    const damaged = torn || !intact(parent, children);
-    return { ...measured, partialCost: measured.partialCost || damaged, peeked: peeked([parent, ...children]), damaged };
+    const answers = replies(parent);
+    const damaged = torn || !intact(parent, children, prompts(cases[name]).length);
+    return { ...measured, partialCost: measured.partialCost || damaged, peeked: peeked([parent, ...children]), damaged, answers };
   } catch (error) {
     console.warn("Unreadable transcript in", root, (error as Error).message);
-    return { ...measure(name, [], []), partialCost: true, peeked: false, damaged: true };
+    return { ...measure(name, [], []), partialCost: true, peeked: false, damaged: true, answers: [] };
   }
 }
 
@@ -209,7 +214,7 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
   writeFileSync(join(config, "claude-bridge.json"), JSON.stringify({ provider: { systemPromptPreset: false, userSettings: false } }));
   // Children load extensions from settings, and need the bridge to reach Claude.
   writeFileSync(join(config, "settings.json"), JSON.stringify({ packages: ["/bridge/node_modules/pi-claude-bridge"] }));
-  const rule = model === "opus" ? plan[`${variant}Rule`] + "\n" : "";
+  const rule = model.startsWith("opus") ? plan[`${variant}Rule`] + "\n" : "";
   const args = box(work, [
     "--setenv", "PI_SKIP_VERSION_CHECK", "1", "--bind", home, "/home/eval",
     "--ro-bind", join(agent, "auth.json"), "/home/eval/.pi/agent/auth.json", "--ro-bind", join(agent, "bin/rg"), "/local/rg",
@@ -219,9 +224,9 @@ async function session(out: string, plan: Plan, model: string, name: string, rep
     "--ro-bind", join(out, "extensions", variant), "/extension", "--ro-bind", deps, "/extension/node_modules",
   ], ["node", "/pi/node_modules/.bin/pi", "--print", "--no-approve", "--no-context-files", "--no-extensions", "-e", "/extension/index.ts",
     "-e", "/bridge/node_modules/pi-claude-bridge",
-    "--model", models[model].model, "--thinking", models[model].thinking, "--append-system-prompt", rule + system, cases[name].prompt]);
+    "--model", models[model].model, "--thinking", models[model].thinking, "--append-system-prompt", rule + system, ...prompts(cases[name])]);
   const start = Date.now();
-  const child = spawn("bwrap", args, { stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60_000, killSignal: "SIGKILL" });
+  const child = spawn("bwrap", args, { stdio: ["ignore", "pipe", "pipe"], timeout: prompts(cases[name]).length * 15 * 60_000, killSignal: "SIGKILL" });
   let answer = "", errors = "";
   child.stdout.on("data", chunk => { answer += chunk; });
   child.stderr.on("data", chunk => { errors += chunk; });
@@ -258,14 +263,15 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   const names = [...new Set(options.models.split(","))], selected = [...new Set(options.cases.split(","))];
   const reps = Number(options.reps), cap = Number(options.cap);
   if (names.some(name => !models[name]) || selected.some(name => !cases[name]) || !Number.isSafeInteger(reps) || reps < 1 || !(cap > 0)) throw new Error("Unknown model or case, or invalid --reps or --cap.");
-  if (names.includes("opus") && !options["new-rule"]) console.warn("No Opus rule given. Results will not reflect sessions that load one.");
+  if (names.some(name => name.startsWith("opus")) && !options["new-rule"]) console.warn("No Opus rule given. Results will not reflect sessions that load one.");
   // Resuming with other guidance would mix two experiments.
   const file = join(out, "plan.json");
   if (existsSync(file)) {
     // Branches can move between runs. Keep the commits this one started with.
     const saved = JSON.parse(read(file)) as Plan;
-    Object.assign(plan, { old: saved.old, new: saved.new });
-    if (!isDeepStrictEqual(saved, plan)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
+    // Models added since the run started don't change it.
+    Object.assign(plan, { old: saved.old, new: saved.new, models: Object.fromEntries(Object.entries(models).filter(([name]) => name in saved.models)) });
+    if (!isDeepStrictEqual(saved, plan) || !names.every(name => name in saved.models)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
   } else {
     if (existsSync(out) && readdirSync(out).length) throw new Error(out + " is not empty and has no plan.json. Choose another --out.");
     save(file, plan);
@@ -308,9 +314,10 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
 function score(out: string) {
   const rows = runs(out).map(({ root, run }): Row => {
     const { status, initial, ...rest } = run;
-    const { peeked, ...measured } = inspect(root, run.case);
+    const { peeked, answers, ...measured } = inspect(root, run.case);
+    const answer = cases[run.case].followUps ? answers.join("\n\n") : read(join(root, "answer.txt"));
     return { ...rest, ...measured, correct: status === 0 && !peeked && !measured.damaged &&
-        correct(cases[run.case], join(root, "work"), initial, read(join(root, "answer.txt"))) };
+        correct(cases[run.case], join(root, "work"), initial, answer) };
   });
   save(join(out, "scores.json"), rows);
   console.table(rows.map(({ model, case: name, rep, variant, correct, launches, whileRunning, repeated, cutOff, cost, contextGrowth, seconds }) =>
@@ -328,7 +335,7 @@ function score(out: string) {
 const { positionals: [mode], values } = parseArgs({ allowPositionals: true, options: {
   out: { type: "string" }, old: { type: "string", default: "origin/main" }, new: { type: "string", default: "HEAD" },
   "old-rule": { type: "string" }, "new-rule": { type: "string" },
-  models: { type: "string", default: "astra" }, cases: { type: "string", default: Object.keys(cases).join() },
+  models: { type: "string", default: "astra" }, cases: { type: "string", default: suite.join() },
   reps: { type: "string", default: "2" }, cap: { type: "string", default: "10" },
 } });
 // Transcripts and copied work are private.

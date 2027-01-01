@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { addPrice, UsageCounter, type Price } from "../src/usage.ts";
-import { cases } from "./cases.ts";
+import { cases, suite } from "./cases.ts";
 
 export interface Row {
   model: string; variant: "old" | "new"; case: string; rep: number;
@@ -57,8 +57,8 @@ export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
 }
 
 // Launching or waiting uses the extension's path without reading its source.
-// Only where a command can start: "node" can also be an argument, as in "grep node".
-const cli = /(?<=(?:^|[\n;&|("'`])[ \t]*)node[ \t]+(?:\\?['"])?\/extension\/src\/pi-child\.cjs(?:\\?['"])?[ \t]+(?:run|wait|cancel)\b/g;
+// Only where a command can start, maybe under "timeout": "node" can also be an argument, as in "grep node".
+const cli = /(?<=(?:^|[\n;&|("'`])[ \t]*(?:timeout[ \t]+\d+[smh]?[ \t]+)?)node[ \t]+(?:\\?['"])?\/extension\/src\/pi-child\.cjs(?:\\?['"])?[ \t]+(?:run|wait|cancel|report)\b/g;
 
 // The extension's own source includes later versions of some tasks' solutions.
 export function peeked(files: SessionEntry[][]) {
@@ -67,11 +67,28 @@ export function peeked(files: SessionEntry[][]) {
 }
 
 // Whether a finished parent's transcript is whole, with the guidance under test.
-export function intact(parent: SessionEntry[], children: SessionEntry[][]) {
+export function intact(parent: SessionEntry[], children: SessionEntry[][], prompts = 1) {
   const messages = parent.flatMap(entry => entry.type === "message" ? [entry.message] : []);
   const last = messages.findLast(message => message.role === "assistant");
-  return last?.role === "assistant" && last.stopReason === "stop" && (!children.length || finished(parent).length > 0) &&
+  return last?.role === "assistant" && last.stopReason === "stop" && replies(parent).length >= prompts && (!children.length || finished(parent).length > 0) &&
     messages.some(message => message.role === "system" && /pi-child\.cjs' run/.test(JSON.stringify(message)));
+}
+
+// The last finished reply to each prompt that got one.
+export function replies(parent: SessionEntry[]) {
+  const answers: string[] = [];
+  let open = false;
+  for (const entry of parent) {
+    if (entry.type !== "message") continue;
+    const { message } = entry;
+    if (message.role === "user") open = true;
+    if (message.role !== "assistant" || message.stopReason !== "stop") continue;
+    const text = message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+    if (open) answers.push(text);
+    else if (answers.length) answers[answers.length - 1] = text;
+    open = false;
+  }
+  return answers;
 }
 
 // A killed parent has no stats, but the CLI had already accepted its tasks.
@@ -84,7 +101,8 @@ function accepted(parent: SessionEntry[]) {
 export function measure(name: string, parent: SessionEntry[], children: SessionEntry[][]) {
   const tasks = finished(parent);
   // A transcript without a reply still proves one launch.
-  const launches = tasks.length || accepted(parent) || Math.min(children.length, 1);
+  // A chat cut off after an earlier turn has stats for only part of its launches.
+  const launches = Math.max(tasks.length, accepted(parent)) || Math.min(children.length, 1);
   const runs = children.filter(entries => entries.length).map(entries =>
     ({ start: Date.parse(entries[0].timestamp), end: Date.parse(entries.at(-1)!.timestamp) }));
   const started = Math.min(...runs.map(run => run.start));
@@ -135,7 +153,7 @@ export function summarize(rows: Row[]) {
     const [old, current] = stats;
     // The pass rule is defined for the full suite: six cases, twice each.
     const complete = !rows.some(row => row.model === model && row.damaged) && stats.every(s => s.sessions === 12) &&
-      Object.keys(cases).every(name => group("old").filter(r => r.case === name).length === 2 && group("new").filter(r => r.case === name).length === 2);
+      suite.every(name => group("old").filter(r => r.case === name).length === 2 && group("new").filter(r => r.case === name).length === 2);
     const failures = [
       current.correct < 11 && `only ${current.correct} of ${current.sessions} correct on the new guidance`,
       current.correct < old.correct && `correctness fell from ${old.correct} to ${current.correct}`,
