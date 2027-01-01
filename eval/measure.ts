@@ -57,8 +57,8 @@ export function prices(parent: SessionEntry[], children: SessionEntry[][]) {
 }
 
 // Launching or waiting uses the extension's path without reading its source.
-// Only where a command can start: "node" can also be an argument, as in "grep node".
-const cli = /(?<=(?:^|[\n;&|("'`])[ \t]*)node[ \t]+(?:\\?['"])?\/extension\/src\/pi-child\.cjs(?:\\?['"])?[ \t]+(?:run|wait|cancel)\b/g;
+// Only where a command can start, maybe under "timeout": "node" can also be an argument, as in "grep node".
+const cli = /(?<=(?:^|[\n;&|("'`])[ \t]*(?:timeout[ \t]+\d+[smh]?[ \t]+)?)node[ \t]+(?:\\?['"])?\/extension\/src\/pi-child\.cjs(?:\\?['"])?[ \t]+(?:run|wait|cancel|report)\b/g;
 
 // The extension's own source includes later versions of some tasks' solutions.
 export function peeked(files: SessionEntry[][]) {
