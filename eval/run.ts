@@ -188,7 +188,7 @@ function inspect(root: string, name: string) {
     const { parent, children, torn } = transcripts(root);
     const measured = measure(name, parent, children);
     const answers = replies(parent);
-    const damaged = torn || !intact(parent, children) || answers.length < prompts(cases[name]).length;
+    const damaged = torn || !intact(parent, children, prompts(cases[name]).length);
     return { ...measured, partialCost: measured.partialCost || damaged, peeked: peeked([parent, ...children]), damaged, answers };
   } catch (error) {
     console.warn("Unreadable transcript in", root, (error as Error).message);
@@ -269,8 +269,9 @@ async function live(out: string, options: { old: string; new: string; "old-rule"
   if (existsSync(file)) {
     // Branches can move between runs. Keep the commits this one started with.
     const saved = JSON.parse(read(file)) as Plan;
-    Object.assign(plan, { old: saved.old, new: saved.new });
-    if (!isDeepStrictEqual(saved, plan)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
+    // Models added since the run started don't change it.
+    Object.assign(plan, { old: saved.old, new: saved.new, models: Object.fromEntries(Object.entries(models).filter(([name]) => name in saved.models)) });
+    if (!isDeepStrictEqual(saved, plan) || !names.every(name => name in saved.models)) throw new Error(out + " holds a run with a different setup. Choose another --out.");
   } else {
     if (existsSync(out) && readdirSync(out).length) throw new Error(out + " is not empty and has no plan.json. Choose another --out.");
     save(file, plan);

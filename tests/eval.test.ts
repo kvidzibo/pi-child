@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cases, logAnswer, suite } from "../eval/cases.ts";
-import { intact, measure, peeked, searches, summarize, type Row } from "../eval/measure.ts";
+import { intact, measure, peeked, replies, searches, summarize, type Row } from "../eval/measure.ts";
 
 const at = (second: number) => new Date(second * 1000).toISOString();
 const bash = (second: number, command: string, input: number) => ({
@@ -40,6 +40,8 @@ test("eval reads every stats entry and compares parent searches with its childre
     content: [{ type: "text", text: "Child #1 accepted.\nChild #2 accepted.\n" }], isError: false, timestamp: 0 } } as SessionEntry;
   const killed = measure("search", [parent[1], reply], children);
   assert.deepEqual([killed.launches, killed.childCost], [2, 1.5]);
+  // Cut off in a later turn: the first turn's stats don't cover the second launch.
+  assert.equal(measure("search", [parent[1], reply, stats([{ cost: 0.5 }])], children).launches, 2);
   assert.equal(measure("known", [parent[1]], children).needless, true);
   assert.equal(measure("log", [bash(1, "grep -hE \"pi-child.cjs' run |accepted\" sessions/*", 1), reply], []).launches, 0);
   assert.equal(peeked([parent, ...children]), false);
@@ -59,11 +61,18 @@ test("eval rejects cut-off transcripts and sessions without guidance", () => {
   const system = { type: "message", id: "s", parentId: null, timestamp: at(0), message: { role: "system", content: "node '/tmp/x/pi-child.cjs' run TASK" } } as unknown as SessionEntry;
   const end = bash(5, "ls", 1) as SessionEntry & { type: "message" };
   Object.assign(end.message, { content: [], stopReason: "stop" });
-  assert.equal(intact([system, end], []), true);
-  assert.equal(intact([end], []), false);
-  assert.equal(intact([system, bash(5, "ls", 1)], []), false);
-  assert.equal(intact([system, end], [[end]]), false);
-  assert.equal(intact([system, end, stats([{}])], [[end]]), true);
+  const ask = { type: "message", id: "u", parentId: null, timestamp: at(1), message: { role: "user", content: "Go" } } as unknown as SessionEntry;
+  assert.equal(intact([system, ask, end], []), true);
+  assert.equal(intact([ask, end], []), false);
+  assert.equal(intact([system, ask, bash(5, "ls", 1)], []), false);
+  assert.equal(intact([system, ask, end], [[end]]), false);
+  assert.equal(intact([system, ask, end, stats([{}])], [[end]]), true);
+  // A chat needs a reply to every prompt. A later stop for the same prompt replaces its reply.
+  const say = (text: string) => ({ ...end, message: { ...end.message, content: [{ type: "text", text }] } }) as SessionEntry;
+  const chat = [system, ask, say("first"), say("first, revised"), ask, say("second")];
+  assert.deepEqual(replies(chat), ["first, revised", "second"]);
+  assert.equal(intact(chat, [], 2), true);
+  assert.equal(intact(chat, [], 3), false);
 });
 
 test("eval grades the log answer exactly", () => {
