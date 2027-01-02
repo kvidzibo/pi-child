@@ -84,14 +84,18 @@ export async function showReport(ui: ExtensionUIContext, listed: () => Task[], f
         const inner = Math.min(140, width - 2 * inset.length);
         const fit = (line: string) => inset + truncateToWidth(line, inner, "…");
         const rule = theme.fg("dim", "─".repeat(width));
-        const head = heading(listed(), inner).map(fit);
+        let head = heading(listed(), inner).map(fit);
         const keys = ([["←→", "child"], ["↑↓ PgUp/PgDn", "scroll"], ["P", prompt ? "report" : "prompt"], ["Esc", "back"]] as const)
           .map(([key, label]) => theme.fg("text", theme.bold(key)) + muted(" " + label));
-        const help = visibleWidth(keys.join("   ")) <= inner ? [keys.join("   ")]
+        let help = visibleWidth(keys.join("   ")) <= inner ? [keys.join("   ")]
           : [[keys[0], keys[2], keys[3]].join("   "), keys[1]];
         const text = body(Math.max(2, inner));
         // Give up the frame before the text on a short terminal.
         const framed = height >= head.length + help.length + 7;
+        if (height < head.length + help.length + 3) {
+          head = head.slice(0, 1);
+          help = [keys[3]];
+        }
         size = Math.max(1, height - head.length - help.length - (framed ? 4 : 0));
         maxOffset = Math.max(0, text.length - size);
         offset = Math.min(offset, maxOffset);
@@ -104,8 +108,7 @@ export async function showReport(ui: ExtensionUIContext, listed: () => Task[], f
         const page = text.slice(offset, offset + size).map(line => inset + truncateToWidth(line, inner, ""));
         const lines = framed ? [rule, ...head, inset + theme.fg("dim", "─".repeat(inner)), ...page, "", ...help.map(fit), rule]
           : [...head, ...page, ...help.map(fit)];
-        // On a tiny terminal, the way back matters most.
-        return lines.length <= height ? lines : [...lines.slice(0, height - 1), fit(keys[3])];
+        return lines.slice(0, height);
       },
     };
   });

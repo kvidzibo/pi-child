@@ -278,11 +278,13 @@ test("a failed F3 save still reports the conflict if the footer vanishes while s
   bar.setBar([{ id: "queued", format: "short" }, { id: "running", format: "short" }]);
   const child = submit("Finishing");
   click("🤖");
-  for (const key of [f3, right, enter]) assert.equal(input(key), true);
-  await settle();
-  assert.match(overview()[2], /Saving/);
+  for (const key of [f3, right]) assert.equal(input(key), true);
   child.resolve();
   await child.result;
+  assert.equal(input(enter), true);
+  await settle();
+  assert.match(overview()[2], /Saving/);
+  assert.equal(input(enter), true, "never send the prompt while saving");
   pending.resolve(false);
   await settle();
   assert.deepEqual(overview(), []);
@@ -1042,6 +1044,9 @@ test("a report opens in place of the prompt and Esc returns to the same place in
     }
   }
   assert.match(overview(40)[1], /failed +2 of 2/);
+  input(left);
+  tui.terminal.rows = 10;
+  assert.match(overview(24).join("\n"), /^ #1 [^\n]*1 of 2\n Verdict[\s\S]*Esc back$/, "a tiny page still shows the report");
   tui.terminal.rows = 40;
   input(escape);
   await settle();

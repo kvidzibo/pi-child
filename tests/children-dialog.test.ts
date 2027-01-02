@@ -111,6 +111,13 @@ test("W and K act on the selected child only, with the same question as in the l
   assert.match(screen().join("\n"), /Killed by user\./);
   press(escape);
   await settle();
+
+  const third = Promise.withResolvers<void>();
+  manager.submit("Third.", undefined, () => third.promise);
+  click("[ Ask to wrap up ]");
+  click("[ Kill… ]");
+  third.resolve();
+  await settle();
   click("Esc close");
   await closed;
 });

@@ -44,8 +44,9 @@ function pickChild(ui: ExtensionUIContext, manager: Manager, view: View, signal:
     const asked = () => focus && actionable(focus.task) ? focus : undefined;
     function activate(target: Target) {
       if (target.op === "close") {
-        if (!focus) return close();
-        target = { task: focus.task, op: "cancel" };
+        const question = asked();
+        if (!question) return close();
+        target = { task: question.task, op: "cancel" };
       }
       if (!target.task) return;
       const { task } = target;

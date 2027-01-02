@@ -281,19 +281,21 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       close?.();
       if (level) ui.notify(message, level);
     }
-    async function dialog<T>(show: Promise<T>) {
+    // Keep the list, and its hold on Enter, until the result is dealt with.
+    async function dialog<T>(show: Promise<T>, finished?: (value: T) => Promise<void>) {
       clearFocus();
       busy = true;
       try {
-        return await show;
+        const value = await show;
+        busy = false;
+        await finished?.(value);
       } finally {
         busy = false;
         if (!footerVisible) close?.();
         if (!lifetime.signal.aborted) tui.requestRender();
       }
     }
-    async function editList() {
-      const next = await dialog(editView(ui, saved, () => manager.allTasks, lifetime.signal));
+    async function persist(next: View | undefined) {
       if (!next || lifetime.signal.aborted) return;
       saving = true;
       try {
@@ -318,7 +320,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     function activate(target: Target) {
       if (saving || busy) return;
       if (target.op === "view") {
-        void editList();
+        void dialog(editView(ui, saved, () => manager.allTasks, lifetime.signal), persist);
         return;
       }
       if (target.op === "output") {
