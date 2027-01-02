@@ -2,10 +2,12 @@
 
 Warnings, parent notices and automatic retries for slow children.
 
-Open **/pi-child → Stall detection** to change the defaults below. By default,
+Open **/pi-child → Stall detection** to change the defaults below. The selected
+row explains itself at the bottom. By default,
 **Activity** shows the longest-running child's current phase beside its timer.
-The **Warnings** row comes first and shows the stalled phase and its duration.
-A count such as `+1` indicates additional stalled children.
+The **Warnings** row comes first and shows the stalled child, its phase and the
+duration, such as `⚠ #1 Model response 2:08 +1`. Here `+1` means that one more
+child is stalled.
 If the warning already shows that child's phase, Activity doesn't repeat it.
 
 In **/pi-child → Bottom bar**, move or hide either row without changing
@@ -68,9 +70,10 @@ interrupt other parent tools. Overlapping warnings are combined; the parent
 only hears about recovery if it received the warning. Completion or failure
 supersedes pending notices.
 
+To change a number, type a new one; Enter on the empty field keeps the current one.
 Set an individual warning to **0** to disable it. Enabled thresholds must
 increase within each clock. Startup timeout and model retry must be positive.
-**Notify parent** controls notices. **Retry startup/model stalls** controls
+**Notify parent** controls notices. **Retry stalled children** controls
 automatic retry; turning it off makes a startup timeout fail immediately
 without retrying. **Enabled** turns the entire monitor off or on.
 **Restore defaults** resets this submenu only. Changes apply to new submissions

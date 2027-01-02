@@ -4,19 +4,21 @@ import { barLabels, defaultBar, example, type BarItem } from "./bar.ts";
 
 const formats = ["off", "short", "long"] as const;
 const names = { off: "Off", short: "Short", long: "Long" };
-const controls = "↑↓ item  ←→ format  Alt+↑↓ (-/+) move";
-const actions = "Enter save Esc cancel";
+const controls = "↑↓ item   ←→ format   Alt+↑↓ (-/+) move";
+const actions = ["R defaults   Enter save   Esc cancel", "R reset   ↵ save   Esc cancel", "↵ save Esc cancel", "Enter Esc"];
 const sampleWidth = Math.max(...defaultBar.map(item => visibleWidth(example(item.id, "long"))));
 
 export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undefined,
   preview: (items: BarItem[]) => void, signal: AbortSignal): Promise<BarItem[] | undefined> {
   if (signal.aborted) return;
   const copy = (items: BarItem[]) => items.map(item => ({ ...item }));
-  const items = copy(current ?? defaultBar);
+  let items = copy(current ?? defaultBar);
   return ui.custom<BarItem[] | undefined>((tui, theme, _keys, done) => {
     let selected = 0;
     let offset = 0;
     let finished = false;
+    let hits: { y: number; x: number; end: number; row: number; format?: BarItem["format"] }[] = [];
+    let pressed: string | undefined;
     function dispose() {
       finished = true;
       signal.removeEventListener("abort", cancel);
@@ -38,6 +40,12 @@ export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undef
         if (finished || isKeyRelease(data)) return;
         if (matchesKey(data, "enter")) return finish(copy(items));
         if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) return cancel();
+        if (matchesKey(data, "r") || matchesKey(data, "shift+r")) {
+          items = copy(defaultBar);
+          selected = 0;
+          preview(copy(items));
+          return tui.requestRender();
+        }
         const item = items[selected];
         if (!item) return;
 
@@ -62,7 +70,27 @@ export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undef
         if (move || formatStep) preview(copy(items));
         tui.requestRender();
       },
+      handleMouse(event) {
+        if (finished || event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
+        const hit = hits.find(h => h.y === event.y && event.x >= h.x && event.x < h.end);
+        // The list can scroll between press and click.
+        const id = hit && `${items[hit.row].id} ${hit.format}`;
+        if (event.type === "press") pressed = id;
+        else {
+          if (hit && id === pressed && (event.clickCount ?? 1) === 1) {
+            selected = hit.row;
+            if (hit.format && hit.format !== items[hit.row].format) {
+              items[hit.row] = { ...items[hit.row], format: hit.format };
+              preview(copy(items));
+            }
+            tui.requestRender();
+          }
+          pressed = undefined;
+        }
+        if (hit) return { handled: true };
+      },
       render(width) {
+        hits = [];
         if (width < 1) return [];
         // Leave room for Pi's footer and adjacent prompt chrome.
         const height = Math.max(1, tui.terminal.rows - 5);
@@ -81,9 +109,8 @@ export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undef
         const margin = " ".repeat(gutter);
 
         const title = height >= 3;
-        const exitHelp = contentWidth >= visibleWidth(actions) ? actions
-          : contentWidth >= 17 ? "↵ save Esc cancel" : "Enter Esc";
-        const help = `${controls}  ${exitHelp}`;
+        const exitHelp = actions.find(text => visibleWidth(text) <= contentWidth) ?? actions.at(-1)!;
+        const help = `${controls}   ${exitHelp}`;
         const fullHelp = visibleWidth(help) <= contentWidth ? [help] : [...wrapTextWithAnsi(controls, contentWidth), exitHelp];
         const hints = height < 2 ? [] : fullHelp.length <= height - Number(title) - Math.min(2, items.length)
           ? fullHelp : [exitHelp];
@@ -92,6 +119,9 @@ export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undef
         offset = Math.max(0, Math.min(offset, items.length - rowCount, selected));
         if (selected >= offset + rowCount && rowCount) offset = selected - rowCount + 1;
 
+        // The same frame as the settings menu, when nothing has to give way.
+        const framed = bodyHeight - rowCount >= 6;
+        const top = framed ? [theme.fg("border", "─".repeat(width)), ""] : [];
         const lines: string[] = [];
         if (title) {
           const position = rowCount < items.length ? `  ${selected + 1}/${items.length}` : "";
@@ -113,12 +143,22 @@ export async function editBar(ui: ExtensionUIContext, current: BarItem[] | undef
               return active ? chosen : theme.bg("selectedBg", chosen);
             }).join("");
           const sample = exampleWidth > 0 ? "  " + theme.fg("muted", fit(example(item.id, item.format), exampleWidth)) : "";
+          const y = top.length + lines.length;
+          const start = gutter + pointer + labelWidth;
+          hits.push({ y, x: gutter, end: start, row: index });
+          // A narrow row only shows the current format. Click it for the next one.
+          if (compact) hits.push({ y, x: start, end: start + choiceWidth, row: index,
+            format: formats[(formats.indexOf(item.format) + 1) % formats.length] });
+          else formats.forEach((format, i) => {
+            const x = start + cells.slice(0, i).reduce((sum, cell) => sum + cell, 0);
+            hits.push({ y, x, end: x + cells[i], row: index, format });
+          });
           const row = theme.fg(active ? "accent" : "text", prefix + label) + choices + sample;
           lines.push(margin + (active ? theme.bg("selectedBg", fit(row, contentWidth, true)) : row));
         }
         if (hints.length && bodyHeight > rowCount) lines.push("");
         lines.push(...hints.map(hint => margin + theme.fg("muted", fit(hint, contentWidth))));
-        return lines;
+        return framed ? [...top, ...lines, ...top.toReversed()] : lines;
       },
     };
   }, { blocked: { kind: "question", message: "Bottom bar" } });

@@ -40,7 +40,7 @@ function open(items = rows, signal = new AbortController().signal) {
       });
     },
   } as ExtensionUIContext;
-  const result = selectSetting(ui, items, false, signal);
+  const result = selectSetting(ui, items, signal);
   return {
     result, terminal, component,
     press: (...keys: string[]) => keys.forEach(key => component?.handleInput?.(key)),

@@ -225,7 +225,7 @@ test("wrap-up is one-shot, preserves live calls and can finish normally across a
   await manager.collect(true);
 });
 
-test("killing a requested child delivers one failure, preserves siblings and admits the queued task", async t => {
+test("killing a requested child cancels it, tells the parent it failed, preserves siblings and admits the queued task", async t => {
   const manager = new Manager({ concurrency: 2, launches: 3, timeoutMinutes: 1 }, () => {});
   const stop = Promise.withResolvers<void>();
   const sibling = Promise.withResolvers<string>();
@@ -255,7 +255,7 @@ test("killing a requested child delivers one failure, preserves siblings and adm
   sibling.resolve("unaffected");
   assert.deepEqual(await manager.collect(true), [{ taskId: 2, value: "unaffected" }]);
   manager.restore(await manager.snapshot());
-  assert.equal(manager.failed, 1);
+  assert.deepEqual([manager.failed, manager.cancelled, manager.tasks[0].state], [0, 1, "cancelled"]);
   assert.equal(manager.tasks[0].killed, true);
   assert.equal(manager.tasks[0].toolCalls, 2);
   assert.equal(manager.tasks[1].toolCalls, 0);

@@ -54,6 +54,8 @@ interface Task<T> extends ChildUsage {
   toolCalls?: number;
   wrapRequested?: boolean;
   killed?: boolean;
+  // The parent stopped this child itself.
+  stopped?: boolean;
   accounting?: Promise<void>;
   activity?: Activity;
   monitor?: StallMonitor;
@@ -163,7 +165,8 @@ export class Manager<T = unknown> {
           context: readContext(context),
           toolCalls: toolCalls !== undefined && Number.isSafeInteger(toolCalls) && toolCalls >= 0 ? toolCalls : undefined,
           wrapRequested: wrapRequested === true,
-          killed: state === "failed" && killed === true,
+          // Before 0.57.0, children killed by the user counted as failed.
+          killed: state !== "completed" && killed === true,
         });
       }
     }
@@ -253,6 +256,7 @@ export class Manager<T = unknown> {
     const task = this.tasks.find(t => t.taskId === taskId);
     if (!task?.controller) throw new Error("No active child #" + taskId);
     const started = task.startedAt !== undefined;
+    if (!task.execution?.aborted) task.stopped = true;
     task.controller.abort(new Error("Stopped by parent." + (started ? " Check for partial edits before retrying." : "")));
     await task.result;
     return started;
@@ -425,6 +429,7 @@ export class Manager<T = unknown> {
       task.output = message;
       const retry = task.monitor?.retry && { retry: task.monitor.retry };
       // A child that had already failed or timed out keeps its own error, even if the parent then stops.
+      if (task.killed) ended = "cancelled"; // The parent still learns that it failed.
       if (!signal.aborted || error !== signal.reason || task.killed) return { taskId, error: message, cancelled: false, ...retry };
       ended = "cancelled";
       return { taskId, error: message, cancelled: true, started: task.startedAt !== undefined, ...retry };

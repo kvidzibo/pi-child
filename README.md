@@ -26,14 +26,13 @@ Choosing a child model? [Compare benchmark scores, costs and estimated times by 
 on Terminal-Bench 4.1 and the Artificial Analysis Intelligence Index. These are benchmark results, not measured Pi runs.
 
 1. Open `/pi-child`. In the terminal, use ↑/↓ to see what each setting does and
-   Enter to open it. Choose **Model (Standard)** and a supported **Thinking** level.
-   To make a cheaper worker the default, set **Light model** and confirm its thinking level.
+   Enter to open it. Choose **Model** and a supported **Thinking** level.
+   To use other models for some children, add [**Roles**](docs/settings.md#roles).
 2. Optionally change **Max concurrent children** (3), **Max launches per request** (8)
    or **Child timeout (minutes)** (10).
-3. With [Pi Context](docs/pi-context.md), save a local copy of **Bundled · Worker** in
-   **/pi-context → Presets**. Select the copy under **/pi-child → Pi Context**.
-   For Light, save a separate copy of **Bundled · Light Worker** (Pi Context 0.39.0+)
-   and choose it under **Light Pi Context**.
+3. With [Pi Context](docs/pi-context.md) 0.39.0+, save a local copy of
+   **Bundled · Light Worker** in **/pi-context → Presets**. Select the copy under
+   **/pi-child → Pi Context**. A role can have its own preset.
 4. Close the menu and ask Pi to delegate a self-contained task:
 
 > Use a child to find the test command in this repository, run the tests and
@@ -41,7 +40,7 @@ on Terminal-Bench 4.1 and the Artificial Analysis Intelligence Index. These are 
 
 Children get `read` and `bash`. They search, audit, run checks and report; the parent makes source edits.
 
-If the parent answers early, Pi waits for outstanding children and gives it another turn with their results. Aborting the parent cancels them. In fullscreen, click the status in the footer to see every child, read reports, or ask one to wrap up.
+If the parent answers early, Pi waits for outstanding children and gives it another turn with their results. Aborting the parent cancels them. Open **/pi-child → Show children** to see every child, read reports, or ask one to wrap up. In fullscreen, you can also click the status in the footer.
 
 ## Boundaries
 

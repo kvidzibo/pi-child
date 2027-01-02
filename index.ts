@@ -9,8 +9,11 @@ import { registerSources } from "./src/context.ts";
 import { Manager, type Outcome } from "./src/manager.ts";
 import { runChild } from "./src/runner.ts";
 import { footer } from "./src/status.ts";
-import { renderReport } from "./src/report.ts";
+import { renderReport, type CardDetails } from "./src/report.ts";
+import { showChildren } from "./src/children-dialog.ts";
+import { sentences } from "./src/format.ts";
 import { textTokens } from "./src/usage.ts";
+import { defaultView } from "./src/view.ts";
 import { activeTools, InputState, observeSubmissions, type QueuedInput } from "./src/submissions.ts";
 
 function shell(tools: readonly string[]) {
@@ -46,7 +49,13 @@ function report(manager: Manager<Answer>, result: Outcome<Answer>, delivery: "au
   const details = "value" in result
     ? { taskId, sessionId: result.value.sessionId, sessionFile: result.value.sessionFile,
       ...(result.retry && { retry: result.retry }) } : result;
-  return { content, details: estimatedContextSaved === undefined ? details : { ...details, estimatedContextSaved } };
+  const task = manager.allTasks.findLast(t => t.taskId === taskId);
+  const card: CardDetails = {
+    ...(estimatedContextSaved !== undefined && { estimatedContextSaved }),
+    ...(task && { lead: sentences(task.name)[0] }),
+    ...(task?.startedAt !== undefined && task.finishedAt !== undefined && { elapsedMs: task.finishedAt - task.startedAt }),
+  };
+  return { content, details: { ...details, ...card } };
 }
 
 export default function piChild(pi: ExtensionAPI) {
@@ -130,7 +139,7 @@ export default function piChild(pi: ExtensionAPI) {
       if (!task) throw new Error(`No child #${command.id}.`);
       if (task.state === "queued" || task.state === "running") throw new Error(`Child #${command.id} is still ${task.state}.`);
       if (!task.output) throw new Error(`No saved report for child #${command.id}.`);
-      const content = `Child #${command.id} ${task.state}:\n${task.output}`;
+      const content = `Child #${command.id} ${task.killed ? "failed" : task.state}:\n${task.output}`;
       manager.accountParent(command.id, textTokens(content));
       manager.reread.add(command.id);
       return content;
@@ -634,7 +643,7 @@ export default function piChild(pi: ExtensionAPI) {
       editing = new AbortController();
       try {
         status?.close();
-        await menu(pi.events, ctx, next => {
+        const next = await menu(pi.events, ctx, next => {
           const previous = settings;
           settings = next;
           if (activeInterface && next.agentInterface !== previous.agentInterface) {
@@ -661,6 +670,7 @@ export default function piChild(pi: ExtensionAPI) {
           }
         }, () => manager?.tasks ?? [], editing.signal,
           items => status?.setBar(items ?? settings.bottomBar), () => manager?.allTasks ?? [], scope);
+        if (next && manager) await showChildren(ctx.ui, manager, settings.view ?? defaultView, editing.signal);
       } finally {
         editing = undefined;
       }

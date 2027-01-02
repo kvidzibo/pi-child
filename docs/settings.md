@@ -24,8 +24,13 @@ work. Child transcripts are saved separately, even when using `--no-session`.
 
 In the terminal, the model setting uses Pi's `/model` picker. Type to search and press
 Tab to switch between scoped and all models when a scope is configured.
-Enter or Ctrl+S opens **Thinking**. Confirm a level to set the child model
-without changing the parent or Pi's default. RPC uses a plain selection list.
+Enter or Ctrl+S opens **Thinking**, which starts on the saved level. If the new model
+lacks that level, the menu says so. Confirm a level to set the child model
+without changing the parent or Pi's default. RPC uses plain selection lists.
+
+Number settings show the current value in the title. Type a new number, or press
+Enter on the empty field to keep it. After each change the menu returns to the
+same row.
 
 In `/pi-child`, press Enter on **Apply changes to** to switch between:
 
@@ -55,7 +60,7 @@ including any messages you send meanwhile. It never lowers your limit or changes
 `/pi-child` reads the latest settings when you open it. If another session edits
 the file while the menu is open, unrelated changes are preserved. If an edit
 conflicts or the file needs repair, reopen `/pi-child` to review it.
-**Save repaired settings**, the last setting in repair mode, first keeps the old
+**Save repaired settings**, the last row in repair mode, first keeps the old
 file next to it as `pi-child.json.backup-<time>`. If the JSON can't be read,
 saving resets all settings you haven't changed in the menu to their defaults.
 Once you save a valid model and thinking level or default role, Pi Child starts immediately

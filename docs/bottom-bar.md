@@ -10,7 +10,8 @@ While children run, the first slot doubles as the indicator. For example,
 `🤖🤖🤖 🤖 8  ≈$1.284  -45.6k  #5 1:23  ◕ 1  ✔ 3  ✘ 1` means eight
 children on the current session branch. Three are running at a limit
 of three, one is queued, three completed and one failed.
-Zero counts are hidden. Cancelled children count only toward the total.
+Zero counts are hidden. Cancelled children, including those you killed, count
+only toward the total.
 
 ## Cost
 
@@ -66,6 +67,7 @@ each count. Select a row with
 ↑/↓ and use ←/→ to choose **Off**, **Short** or **Long**. For example,
 **Total** can appear as `🤖 8` or `🤖 8 total`. Use Alt+↑/↓ to move a row.
 The list runs from left to right in the footer; hidden rows keep their place.
+In fullscreen you can also click a format. Press R to preview the defaults.
 
 ## Total time and saved tokens
 
@@ -79,7 +81,8 @@ records. **Elapsed time** still shows just one child. All other rows start **Sho
 finished children on this branch. **Short** (the default) shows `-45.6k`.
 **Long** shows `≈45.6k parent tokens saved (17.8%)` for a 256k parent window.
 This compares the cumulative estimate with the current window size, not free
-space, so it can exceed 100%. A ⚠ marks missing estimates. Existing custom
+space, so it can exceed 100%. A ⚠ marks missing estimates, not those of children whose
+report is still on its way to the parent. Existing custom
 bar layouts keep this field **Off** until you enable it.
 
 Pi Child uses Pi’s token estimator on tool calls, tool results and intermediate
@@ -111,4 +114,4 @@ Press Enter to apply in the selected scope or Esc to discard changes.
 
 In Kitty with true color and graphics enabled, the footer draws icons in the
 theme’s colours. Other terminals, tmux and screen use text and emoji instead.
-Open `/pi-child` to see task summaries.
+Open **/pi-child → Show children** for the [list of children](children-list.md).

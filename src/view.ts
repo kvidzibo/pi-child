@@ -16,7 +16,7 @@ export interface View {
 }
 
 export const defaultView: View = {
-  completed: true, failed: true, cancelled: true, queued: true, prompt: "full",
+  completed: true, failed: true, cancelled: true, queued: true, prompt: "lead",
   model: true, thinking: true, elapsed: true, activity: true, toolCalls: true, context: true, tokens: true, cost: true, saved: true,
 };
 

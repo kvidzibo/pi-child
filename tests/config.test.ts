@@ -14,6 +14,11 @@ import type { Events } from "../src/context.ts";
 import { childProfile, configured, defaults, loadSettings, menu, migrate, saveView, SessionSettings, type Settings } from "../src/config.ts";
 import { defaultStalls, type StallSettings } from "../src/stall-settings.ts";
 
+const plainTheme = {
+  fg: (_color: string, value: string) => value,
+  bg: (_color: string, value: string) => value,
+  bold: (value: string) => value,
+} as ExtensionContext["ui"]["theme"];
 const noContext = { on() { return () => {}; }, emit() {} };
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agent: string;
@@ -106,11 +111,9 @@ test("stall submenu validates before saving, persists each edit and restores def
   await writeFile(file, JSON.stringify(original));
   const changes: (StallSettings | undefined)[] = [];
   const warnings: string[] = [];
-  const choices = ["Stall detection", "Enabled", "Notify parent", "Retry startup/model stalls",
-    "Startup timeout (seconds)", "Startup warning (seconds)", "Startup timeout (seconds)",
-    "Model retry (seconds)", "Retry notification (seconds)", "Tool warning (seconds)",
-    "Runtime notification (%)", "Runtime warning (%)", "Tool notification (seconds)", "Final runtime warning (%)",
-    "Default command timeout (seconds)"];
+  const choices = ["Stall detection", "Enabled", "Notify parent", "Retry stalled children",
+    "Startup timeout", "Startup warning", "Startup timeout", "Model retry", "Retry notification", "Tool warning",
+    "Runtime notification", "Runtime warning", "Tool notification", "Final runtime warning", "Default command timeout"];
   const inputs = ["30", "0", "15", "0", "120", "2e1", "50", "25", "0", "95", "0"];
   const ctx = { mode: "rpc", ui: {
     select(title: string, items: string[]) {
@@ -607,23 +610,23 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
     },
     ui: {
       setWidget(_key: string, lines: string[] | undefined) { hint = lines; },
-      async select(title: string, choices: string[]) {
-        assert.equal(hint, undefined);
-        if (title.startsWith("Thinking")) {
-          prompts.push(title);
-          assert.ok(choices.includes("high"));
-          assert.ok(configured(ctx, { ...defaults, model: "fixture/child", thinking: "high" }));
-          pending.resolve();
-          if (refreshCount === 1) await refresh(ctx.modelRegistry);
-          return undefined;
-        }
-        assert.fail("Unexpected selection: " + title);
-      },
+      select: (title: string) => assert.fail("Unexpected selection: " + title),
       async custom(factory: Parameters<ExtensionContext["ui"]["custom"]>[0],
         options: Parameters<ExtensionContext["ui"]["custom"]>[1]) {
         if (options?.blocked?.message === "Pi Child settings") {
           assert.equal(hint, undefined);
-          return ++menuVisits <= 2 ? 1 : undefined; // Model
+          if (++menuVisits > 4) return undefined;
+          if (menuVisits % 2) return 1; // Model
+          const menu = await factory({ terminal: { rows: 40 }, requestRender() {} } as Parameters<typeof factory>[0], plainTheme, undefined!, () => {});
+          const screen = menu.render(100).join("\n");
+          menu.dispose?.();
+          prompts.push(/Thinking · \S+/.exec(screen)![0]);
+          assert.match(screen, /→ low/, "never on off");
+          assert.match(screen, /high +Deep reasoning/);
+          assert.ok(configured(ctx, { ...defaults, model: "fixture/child", thinking: "high" }));
+          pending.resolve();
+          if (refreshCount === 1) await refresh(ctx.modelRegistry);
+          return undefined;
         }
         let selected: unknown;
         const tui = { requestRender() {} } as Parameters<typeof factory>[0];
@@ -646,15 +649,11 @@ test("child picker uses Pi's scope and accepts models during and after catalog r
   } as unknown as ExtensionCommandContext;
 
   await menu(noContext, ctx, () => assert.fail("cancelled"), () => []);
-  assert.deepEqual(prompts, ["Thinking  ·  fixture/child", "Thinking  ·  fixture/extra"]);
+  assert.deepEqual(prompts, ["Thinking · fixture/child", "Thinking · fixture/extra"]);
 });
 
 function tuiMenu(steps: ((screen: () => string, key: (...data: string[]) => void) => void)[]) {
-  const theme = {
-    fg: (_color: string, value: string) => value,
-    bg: (_color: string, value: string) => value,
-    bold: (value: string) => value,
-  } as ExtensionContext["ui"]["theme"];
+  const theme = plainTheme;
   const tui = { terminal: { rows: 70 }, requestRender() {} } as unknown as TUI;
   const ui = {
     theme, notify() {},
@@ -696,6 +695,8 @@ test("scope switches persist only the preference and keep saved edits separate f
   };
   await open([
     (screen, key) => {
+      assert.match(screen(), /→ Model/, "Enter must not switch the scope right away");
+      key("k");
       assert.match(screen(), /→ Apply changes to +Saved settings/);
       assert.match(screen(), /Enter switch/);
       key("\r");
@@ -707,7 +708,7 @@ test("scope switches persist only the preference and keep saved edits separate f
       key("\r");
     },
     (screen, key) => {
-      assert.match(screen(), /Max concurrent children +2 +\(saved: 3\)/);
+      assert.match(screen(), /→ Max concurrent children +2 +\(saved: 3\)/);
       key("\x1b");
     },
   ], "2");
@@ -724,7 +725,7 @@ test("scope switches persist only the preference and keep saved edits separate f
   await open([
     (screen, key) => {
       assert.match(screen(), /Children list +Custom +\(saved: Default\)/);
-      key("\r");
+      key("k", "\r");
     },
     (screen, key) => {
       assert.match(screen(), /Max concurrent children +3 +\(session: 2\)/);
@@ -739,7 +740,9 @@ test("scope switches persist only the preference and keep saved edits separate f
   assert.equal(saved.launches, 12);
   assert.equal(saved.view, undefined);
 
-  await open([(_, key) => key("j", "j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
+  await open([(_, key) => key("j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], " ");
+  assert.equal((await loadSettings(other)).concurrency, 3, "an empty answer keeps the number");
+  await open([(_, key) => key("j", "j", "j", "j", "\r"), (_, key) => key("\x1b")], "4");
   assert.equal(changes.at(-1)?.concurrency, 4);
   assert.deepEqual(session.overrides, { view: custom });
 });
@@ -796,10 +799,11 @@ test("guided Children list previews branch history and shares saved views with F
     menu(noContext, tuiMenu(steps), next => changes.push(next.view), () => tasks, undefined, undefined, () => history);
   const choose = (screen: () => string, key: (...keys: string[]) => void) => {
     assert.match(screen(), /Children list +Default/);
-    assert.match(screen(), /Tasks this request +1/);
+    assert.match(screen(), /→ Show children +2 · 1 running/);
+    assert.doesNotMatch(screen(), /Tasks this request/);
     assert.doesNotMatch(screen(), /Pi Context/);
     assert.match(screen(), /Agent interface +CLI/);
-    for (let i = 0; i < 10; i++) key("j");
+    for (let i = 0; i < 11; i++) key("j");
     assert.match(screen(), /→ Children list/);
     key("\r");
   };
@@ -808,15 +812,17 @@ test("guided Children list previews branch history and shares saved views with F
     key(" ");
     assert.match(screen(), /Preview  1\/2/);
     assert.doesNotMatch(screen(), /Earlier request/);
-    key("\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[C", "\x1b[C");
+    key("\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B");
     assert.match(screen(), /Check the UI\. +\[ more \]/);
     assert.doesNotMatch(screen(), /Then report/);
+    key("\x1b[D", "\x1b[D");
+    assert.match(screen(), /Then report/);
     key("\r");
   }, (screen, key) => {
-    assert.match(screen(), /Children list +Custom/);
+    assert.match(screen(), /→ Children list +Custom/);
     key("\x1b");
   });
-  const custom = { ...defaultView, completed: false, prompt: "lead" as const };
+  const custom = { ...defaultView, completed: false, prompt: "full" as const };
   assert.deepEqual(changes, [custom]);
   assert.equal(JSON.parse(await readFile(file, "utf8")).unrelated, true);
   assert.equal(await saveView(custom, defaultView, new AbortController().signal), true);
@@ -826,6 +832,63 @@ test("guided Children list previews branch history and shares saved views with F
   }, (_, key) => key("\x1b"));
   assert.deepEqual(changes, [custom]);
   assert.deepEqual((await loadSettings()).view, defaultView);
+  const opened = await menu(noContext, tuiMenu([(_, key) => key("\r")]), () => assert.fail(), () => tasks, undefined, undefined, () => history);
+  assert.equal(opened, "children");
+});
+
+test("Thinking starts on the saved level, and stall settings keep their place", async t => {
+  const file = join(agent, "pi-child.json");
+  t.after(() => rm(file, { force: true }));
+  await writeFile(file, JSON.stringify({ ...defaults, model: "fixture/large", thinking: "high" }));
+  const open = async (model: object, input: string, ...steps: Parameters<typeof tuiMenu>[0]) => {
+    const ctx = tuiMenu(steps);
+    const titles: string[] = [];
+    Object.assign(ctx.ui, { input: async (title: string) => { titles.push(title); return input; } });
+    Object.assign(ctx, { modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "large", ...model }] } });
+    await menu(noContext, ctx, () => {}, () => []);
+    return titles;
+  };
+  await open({ reasoning: true }, "", (_, key) => key("j", "\r"), (screen, key) => {
+    assert.match(screen(), /→ high +Deep reasoning +\(current\)/);
+    key("\r");
+  }, (screen, key) => {
+    assert.match(screen(), /→ Thinking +high/);
+    key("\x1b");
+  });
+  await open({ reasoning: true, thinkingLevelMap: { high: null } }, "", (_, key) => key("j", "\r"), (screen, key) => {
+    assert.doesNotMatch(screen(), /→ off|current/);
+    assert.match(screen(), /fixture\/large does not support high\. Choose another level\./);
+    key("\x1b");
+  }, (_, key) => key("\x1b"));
+  assert.equal((await loadSettings()).thinking, "high");
+  for (const [map, title, first] of [[{}, "Thinking  ·  fixture/large  ·  now high", "high"],
+    [{ high: null }, "Thinking  ·  fixture/large  ·  fixture/large does not support high.", "low"]] as const) {
+    let opened = false;
+    const ctx = { mode: "rpc", modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "large", reasoning: true, thinkingLevelMap: map }] },
+      ui: { select(name: string, rows: string[]) {
+        if (!name.startsWith("Thinking")) return opened ? undefined : rows.find(row => row.startsWith("Thinking"));
+        opened = true;
+        assert.deepEqual([name, rows[0]], [title, first]);
+      } } } as unknown as ExtensionCommandContext;
+    await menu(noContext, ctx, () => {}, () => []);
+    assert.ok(opened);
+  }
+
+  const titles = await open({}, "90", (_, key) => key("j", "j", "j", "j", "j", "j", "j", "\r"), (screen, key) => {
+    assert.match(screen(), /Pi Child · Stall detection/);
+    assert.equal(screen().match(/^ +(→ )?[A-Z][\w ]+?  +(On|\d+ s|\d+%) *$/gm)?.length, 15);
+    for (let i = 0; i < 9; i++) key("j");
+    assert.match(screen(), /→ Tool warning +60 s/);
+    assert.match(screen(), /when a tool call takes this long\. 0 turns it off\.[\s\S]*Ctrl\+C back/);
+    key("\r");
+  }, (screen, key) => {
+    assert.match(screen(), /→ Tool warning +90 s/);
+    key("\x1b");
+  }, (screen, key) => {
+    assert.match(screen(), /→ Stall detection/);
+    key("\x1b");
+  });
+  assert.deepEqual(titles, ["Tool warning (seconds)  ·  now 60  ·  0 turns it off"]);
 });
 
 test("Children list works without tasks and repair stays staged until explicitly saved", async t => {
@@ -841,6 +904,7 @@ test("Children list works without tasks and repair stays staged until explicitly
         assert.doesNotMatch(screen(), /Tasks this request/);
         assert.doesNotMatch(screen(), /→ Save repaired settings/);
         for (let i = 0; i < 9; i++) key("j");
+        assert.match(screen(), /→ Children list/);
         key("\r");
       },
       (screen, key) => {
@@ -849,7 +913,7 @@ test("Children list works without tasks and repair stays staged until explicitly
       },
       (screen, key) => {
         assert.match(screen(), /Children list +Custom/);
-        for (let i = 0; i < 10; i++) key("j");
+        key("j");
         assert.match(screen(), /→ Save repaired settings/);
         const text = screen().replace(/\s+/g, "");
         assert.match(text, /resetseverythingtodefaults/);
