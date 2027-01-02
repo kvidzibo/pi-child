@@ -5,12 +5,13 @@ import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, ModelSelectorComponent, type ExtensionCommandContext, type ExtensionContext, type ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { readBar, type BarItem } from "./bar.ts";
+import { defaultBar, readBar, type BarItem } from "./bar.ts";
 import { defaultView, readView, type View } from "./view.ts";
 import { editBar } from "./bar-editor.ts";
 import { available, refresh } from "./catalog.ts";
-import { cleanPrompt, duration, editView } from "./overview.ts";
-import { selectSetting, type SettingRow } from "./settings-menu.ts";
+import { cleanPrompt, duration } from "./format.ts";
+import { editView } from "./overview.ts";
+import { inputNumber, selectRow, type SettingRow } from "./settings-menu.ts";
 import type { Manager } from "./manager.ts";
 import { defaultStalls, editStalls, readStalls, type StallSettings } from "./stall-settings.ts";
 import type { Activity } from "./stalls.ts";
@@ -296,7 +297,13 @@ async function selectModel(ctx: ExtensionContext, saved: string | undefined) {
   }
 }
 
-async function selectProfile(ctx: ExtensionContext, current: string | undefined, pick: boolean) {
+// Pi's own descriptions of the thinking levels.
+const levelHints: Record<string, string> = {
+  off: "No reasoning", minimal: "Very brief reasoning", low: "Light reasoning", medium: "Moderate reasoning",
+  high: "Deep reasoning", xhigh: "Extra-high reasoning", max: "Maximum reasoning",
+};
+
+async function selectProfile(ctx: ExtensionContext, { model: current, thinking: level }: Partial<Profile>, pick: boolean, signal: AbortSignal) {
   const model = pick ? await selectModel(ctx, current) : current;
   if (pick && !model) return;
   const { levels } = childModel(ctx, model);
@@ -304,8 +311,19 @@ async function selectProfile(ctx: ExtensionContext, current: string | undefined,
     ctx.ui.notify("Select an available child model first.", "warning");
     return;
   }
-  const thinking = await ctx.ui.select("Thinking  ·  " + model, levels);
-  return thinking ? { model, thinking } : undefined;
+  const index = level === undefined ? -1 : levels.indexOf(level);
+  if (ctx.mode !== "tui") {
+    const choices = index > 0 ? [levels[index], ...levels.filter((_, i) => i !== index)] : levels;
+    const thinking = await ctx.ui.select("Thinking  ·  " + model, choices, { signal });
+    return thinking ? { model, thinking } : undefined;
+  }
+  const hint = level !== undefined && index < 0 ? `${model} does not support ${level}. Choose another level.` : "Applies to new children.";
+  const rows = levels.map((label, i): SettingRow =>
+    ({ label, value: levelHints[label] ?? "", hint, action: "select", ...(i === index && { note: "(current)" }) }));
+  // Never start on "off" by default: a second Enter would save it.
+  const choice = await selectRow(ctx, rows, signal,
+    { title: "Thinking · " + model, start: index < 0 ? Math.floor(levels.length / 2) : index, exit: "cancel" });
+  return choice === undefined ? undefined : { model, thinking: levels[choice] };
 }
 
 async function selectPreset(ui: ExtensionContext["ui"], names: string[] | undefined, current: string | undefined, signal: AbortSignal) {
@@ -349,7 +367,7 @@ async function editRoles(ctx: ExtensionContext, { roles: initial, defaultRole, c
       if (name === defaultRole) patch.defaultRole = defaultRole = undefined;
     } else {
       if (action !== "Change Pi Context") {
-        const profile = await selectProfile(ctx, roles[name]?.model, true);
+        const profile = await selectProfile(ctx, roles[name] ?? {}, true, signal);
         if (!profile) continue;
         next[name] = { ...roles[name], ...profile };
       }
@@ -386,7 +404,7 @@ function taskSummary({ state, name, activity }: TaskSummary) {
 export async function menu(events: Events, ctx: ExtensionCommandContext,
   change: (next: Settings) => void, activity: () => TaskSummary[],
   signal = new AbortController().signal, preview: (items?: BarItem[]) => void = () => {},
-  history: () => Manager["allTasks"] = () => [], session = new SessionSettings()) {
+  history: () => Manager["allTasks"] = () => [], session = new SessionSettings()): Promise<"children" | undefined> {
   const { ui } = ctx;
   const file = join(getAgentDir(), "pi-child.json");
   let base = parseSettings(await readSource(file));
@@ -424,7 +442,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     change(session.effective(base.settings));
     return true;
   }
-  type Field = keyof Settings | "scope" | "repair" | "tasks";
+  type Field = keyof Settings | "scope" | "repair" | "tasks" | "children";
   type Row = SettingRow & { field: Field };
   let names: string[] | undefined;
   try {
@@ -472,15 +490,15 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
     add("stalls", "Stall detection", (settings.stalls ?? defaultStalls).enabled ? "On" : "Off",
       "Configure warnings, timeouts and retries for stalled children.");
     if (ctx.mode === "tui") {
-      add("bottomBar", "Bottom bar", settings.bottomBar ? "Custom" : "Default",
+      add("bottomBar", "Bottom bar", isDeepStrictEqual(settings.bottomBar ?? defaultBar, defaultBar) ? "Default" : "Custom",
         "Choose which child statistics to show and in what order.", "open", true);
       add("view", "Children list", isDeepStrictEqual(settings.view ?? defaultView, defaultView) ? "Default" : "Custom",
         "Filter the list and choose how much detail to show for each child.");
     }
-    // Keep this off the first row, which is selected when the menu opens.
     if (base.repair) add("repair", "Save repaired settings", "", repairHint, "save", true);
     return rows;
   }
+  let last: Field | undefined;
   while (!signal.aborted) {
     const live = session.effective(base.settings);
     if (!base.repair) settings = session.sessionOnly ? live : base.settings;
@@ -497,18 +515,23 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       }
     }
     const tasks = activity();
-    if (tasks.length) rows.push({ field: "tasks", label: "Tasks this request", value: String(tasks.length),
+    const children = history();
+    if (ctx.mode === "tui") {
+      const running = children.filter(t => t.state === "running").length;
+      if (children.length) {
+        rows[0].gap = true;
+        rows.unshift({ field: "children", label: "Show children", value: children.length + (running ? ` · ${running} running` : ""),
+          hint: "See what each child is doing, read reports, ask one to wrap up or kill it.", action: "open" });
+      }
+    } else if (tasks.length) rows.push({ field: "tasks", label: "Tasks this request", value: String(tasks.length),
       hint: "Inspect a snapshot of the children submitted in this request.", action: "open", gap: true });
-    let index: number | undefined;
-    if (ctx.mode === "tui") index = await selectSetting(ui, rows, !!base.repair, signal);
-    else {
-      const choices = rows.map(row => row.field === "repair" ? row.label
-        : row.label.padEnd(27) + row.value + (row.note ? "   " + row.note : ""));
-      const choice = await ui.select("Pi Child", choices, { signal });
-      if (choice) index = choices.indexOf(choice);
-    }
-    if (signal.aborted || index === undefined || !rows[index]) return;
+    // Keep the place after a change. At first, skip the scope switch: Enter would flip it.
+    const start = [last, "children", "defaultRole", "model"].map(field => rows.findIndex(r => r.field === field)).find(i => i >= 0);
+    const index = await selectRow(ctx, rows, signal, { start, repair: !!base.repair });
+    if (signal.aborted || index === undefined) return;
     const { field, label } = rows[index];
+    last = field;
+    if (field === "children") return field;
     if (field === "scope") {
       if (!await save({ settingsScope: session.sessionOnly ? "global" : "session" })) return;
       session.sessionOnly = !session.sessionOnly;
@@ -521,7 +544,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       continue;
     }
     if (field === "stalls") {
-      if (!await editStalls(ui, settings.stalls, signal, stalls => apply({ stalls }))) return;
+      if (!await editStalls(ctx, settings.stalls, signal, stalls => apply({ stalls }))) return;
       continue;
     }
     if (field === "roles") {
@@ -557,7 +580,7 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       if (!selected || !choices.includes(selected)) continue;
       patch.defaultRole = selected === noRole ? undefined : selected;
     } else if (field === "model" || field === "thinking") {
-      const profile = await selectProfile(ctx, settings.model, field === "model");
+      const profile = await selectProfile(ctx, settings, field === "model", signal);
       if (!profile) continue;
       // Always check model and thinking together for concurrent edits.
       Object.assign(patch, profile);
@@ -575,9 +598,9 @@ export async function menu(events: Events, ctx: ExtensionCommandContext,
       }
     } else {
       const max = field === "timeoutMinutes" ? maxTimeoutMinutes : undefined;
-      const value = await ui.input(label, String(settings[field]));
+      const value = await inputNumber(ui, label, settings[field], signal);
       if (value === undefined) continue;
-      if (!/^\d+$/.test(value.trim()) || !validLimit(Number(value), max)) {
+      if (!/^\d+$/.test(value) || !validLimit(Number(value), max)) {
         ui.notify(max ? `Enter a whole number from 1 to ${max}.` : "Enter a positive whole number.", "warning");
         continue;
       }

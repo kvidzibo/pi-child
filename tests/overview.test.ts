@@ -21,7 +21,9 @@ const escape = "\x1b", f2 = "\x1bOQ", enter = "\r", down = "\x1b[B", up = "\x1b[
 type Widget = Component & { dispose?(): void };
 type WidgetFactory = (tui: TUI, theme: ExtensionUIContext["theme"]) => Widget;
 
-const f3 = "\x1bOR", f4 = "\x1bOS", f6 = "\x1b[17~";
+const f3 = "\x1bOR", f4 = "\x1bOS";
+// Dialogs close and save asynchronously.
+const settle = () => new Promise(resolve => setImmediate(resolve));
 function setup(t: TestContext, existingHandler?: Component["handleMouse"], view = defaultView,
   save: NonNullable<Parameters<typeof footer>[4]> = async () => true, screen?: TuiAltScreen) {
   let now = 0;
@@ -30,7 +32,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
   const originalStatuses = new Map(statuses);
   const above = new Container();
   const editor = new Container();
-  const prompt = Object.assign(new Container(), { getText: () => "", onSubmit() {}, isShowingAutocomplete: (): boolean => false });
+  const prompt = Object.assign(new Container(), { getText: (): string => "", onSubmit() {}, isShowingAutocomplete: (): boolean => false });
   editor.addChild(prompt);
   const below = new Container();
   const bottom = new Container();
@@ -63,6 +65,7 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
     fg: (_color: string, value: string) => `\x1b[35m${value}\x1b[39m`,
   } as ExtensionUIContext["theme"];
   const notifications: string[] = [];
+  let dialog: (Component & { dispose?(): void }) | undefined;
   const ui = {
     theme,
     notify(message: string) { notifications.push(message); },
@@ -85,11 +88,27 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
         widgets.set(key, { component, parent });
       }
     },
+    // Pi puts a dialog in the place of the prompt.
+    custom<T>(factory: (tui: TUI, theme: ExtensionUIContext["theme"], keys: never, done: (value: T) => void) => Component) {
+      return new Promise<T>(resolve => {
+        const opened = factory(screen ?? tui as unknown as TUI, theme, undefined as never, value => {
+          if (dialog !== opened) return;
+          dialog = undefined;
+          editor.clear();
+          editor.addChild(prompt);
+          opened.dispose?.();
+          resolve(value);
+        }) as NonNullable<typeof dialog>;
+        dialog = opened;
+        editor.clear();
+        editor.addChild(opened);
+      });
+    },
     onTerminalInput(listener: TerminalInputHandler) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-  } satisfies Pick<ExtensionUIContext, "theme" | "notify" | "setStatus" | "setWidget" | "onTerminalInput">;
+  } satisfies Pick<ExtensionUIContext, "theme" | "notify" | "setStatus" | "setWidget" | "onTerminalInput"> & { custom: unknown };
   const manager = new Manager<void | { text: string }>({ concurrency: 1, launches: 8, timeoutMinutes: 10 }, () => bar.paint());
   const bar = footer(ui as unknown as ExtensionUIContext, manager, undefined, view, save);
   let cleared = false;
@@ -109,25 +128,35 @@ function setup(t: TestContext, existingHandler?: Component["handleMouse"], view 
       width: columns, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
     });
   }
+  const shown = () => dialog ?? above;
   return {
-    tui, prompt, editor, above, below, bottom, builtin, originalMouse, manager, bar, click, clear,
+    tui, ui: ui as unknown as ExtensionUIContext, prompt, editor, above, below, bottom, builtin, originalMouse, manager, bar, click, clear,
     listeners, statuses, originalStatuses, notifications, writes: () => ui.setStatus.mock.callCount(),
     advance(ms: number) {
       now += ms;
       bar.paint();
     },
-    overview: (columns = width) => above.render(columns).map(stripTerminalSequences),
+    // The list, or the dialog that took its place.
+    overview: (columns = width) => shown().render(columns).map(stripTerminalSequences),
+    wheel: (wheelDelta: number, y = 3) => shown().handleMouse!({ type: "wheel", wheelDelta, button: "none", x: 1, y, screenX: 1, screenY: y,
+      width, height: 20, shift: false, alt: false, ctrl: false }),
     target(label: string, columns = width, occurrence = 0) {
-      const lines = above.render(columns).map(stripTerminalSequences);
+      const component = shown();
+      const lines = component.render(columns).map(stripTerminalSequences);
       const y = lines.findIndex(line => line.includes(label) && occurrence-- === 0);
       assert.notEqual(y, -1, `overview should display ${label}`);
       const start = visibleWidth(lines[y].slice(0, lines[y].indexOf(label)));
-      return (type: "press" | "click", offset = 0) => above.handleMouse({
+      return (type: "press" | "click", offset = 0) => component.handleMouse!({
         type, button: "left", x: start + offset, y, screenX: start + offset, screenY: y + 10,
         width: columns, height: lines.length, shift: false, alt: false, ctrl: false, clickCount: 1,
       })?.handled;
     },
-    input: (data: string) => [...listeners].some(listener => listener(data)?.consume),
+    input(data: string) {
+      if ([...listeners].some(listener => listener(data)?.consume)) return true;
+      const focused = dialog;
+      focused?.handleInput?.(data);
+      return !!focused;
+    },
     submit(name: string, signal?: AbortSignal) {
       const gate = Promise.withResolvers<void>();
       const id = manager.submit(name, signal, () => gate.promise);
@@ -155,6 +184,7 @@ test("F3 previews filters, saves on Enter, and leaves real counts and actions in
   assert.match(overview()[1], /Preview  2\/3/);
   assert.doesNotMatch(overview().join("\n"), /Earlier request/);
   input(escape);
+  await settle();
   assert.deepEqual(overview(), original);
   assert.deepEqual(writes, []);
   function press(label: string, occurrence = 0) {
@@ -162,15 +192,18 @@ test("F3 previews filters, saves on Enter, and leaves real counts and actions in
     assert.equal(hit("press"), true);
     assert.equal(hit("click"), true);
   }
+  press("[ more ]");
+  assert.match(overview(78).join("\n"), /Compare timing/);
   press("F3  view");
   press("Hide");
+  press("2 lines");
   press("Lead");
   assert.doesNotMatch(overview(78).join("\n"), /Compare timing/);
   input(f2);
   assert.equal(manager.tasks.find(task => task.taskId === active.id)?.wrapRequested, undefined);
   input(enter);
-  await Promise.resolve();
-  assert.deepEqual(writes, [{ ...defaultView, completed: false, prompt: "lead" }]);
+  await settle();
+  assert.deepEqual(writes, [{ ...defaultView, completed: false }]);
   assert.equal(statuses.get("pi-workers"), bar);
   assert.match(overview()[1], /Children  2\/3/);
   press("[ more ]");
@@ -180,8 +213,10 @@ test("F3 previews filters, saves on Enter, and leaves real counts and actions in
   input(f4);
   assert.match(overview(78).join("\n"), /Compare timing/);
   input(f4);
-  input(f6);
-  await Promise.resolve();
+  input(f3);
+  input("r");
+  input(enter);
+  await settle();
   assert.deepEqual(writes[1], defaultView);
   assert.match(overview().join("\n"), /Earlier request/);
 });
@@ -222,10 +257,8 @@ test("F3 keeps its draft and owns Enter and Esc after the footer disappears", as
     assert.equal(input(key), true, "the parent prompt must not receive the key");
     if (key === enter) {
       bar.paint();
-      assert.match(overview()[1], /Saving/);
-      assert.equal(input(enter), true);
-      await Promise.resolve();
     }
+    await settle();
     assert.deepEqual(writes, key === escape ? [] : [{ ...defaultView, completed: false }]);
     assert.deepEqual(overview(), []);
     assert.equal(input(enter), false);
@@ -246,11 +279,12 @@ test("a failed F3 save still reports the conflict if the footer vanishes while s
   const child = submit("Finishing");
   click("🤖");
   for (const key of [f3, right, enter]) assert.equal(input(key), true);
+  await settle();
+  assert.match(overview()[2], /Saving/);
   child.resolve();
   await child.result;
-  assert.match(overview()[1], /Saving/);
   pending.resolve(false);
-  await pending.promise;
+  await settle();
   assert.deepEqual(overview(), []);
   assert.match(notifications[0], /Settings changed/);
 });
@@ -264,7 +298,7 @@ test("a completed-only branch can be emptied and restored by keyboard without to
   const footer = statuses.get("pi-workers");
   click("0:00");
   for (const key of [f3, " ", enter]) assert.equal(input(key), true);
-  await Promise.resolve();
+  await settle();
   assert.match(overview()[1], /Children  0\/1/);
   assert.match(overview().join("\n"), /No matching children/);
   assert.equal(statuses.get("pi-workers"), footer);
@@ -274,6 +308,7 @@ test("a completed-only branch can be emptied and restored by keyboard without to
     assert.match(overview()[1], /Preview  1 /);
     assert.match(overview().join("\n"), /Already done/);
     input(escape);
+    await settle();
     assert.match(overview()[1], /Children  0\/1/);
   }
 });
@@ -304,8 +339,8 @@ test("hidden details never suppress warnings, controls or kill confirmation", t 
   assert.equal(first.killed, undefined);
 });
 
-test("editor and two-line previews stay bounded on resize and page without surrendering keys", t => {
-  const { tui, input, overview, click, submit, above } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
+test("editor and two-line previews stay bounded on resize and page without surrendering keys", async t => {
+  const { tui, input, overview, click, submit, editor } = setup(t, undefined, { ...defaultView, prompt: "twoLines" });
   submit("\n\nTrace tests.\n" + "界🔎".repeat(100) + "\nThe end.");
   for (let i = 0; i < 6; i++) submit("queued " + i);
   click("0:00");
@@ -318,8 +353,8 @@ test("editor and two-line previews stay bounded on resize and page without surre
   for (const rows of [12, 30, 79]) {
     tui.terminal.rows = rows;
     for (const cols of [1, 2, 4, 11, 25, 38, 53, 78, 142, 283]) {
-      const lines = above.render(cols);
-      assert.ok(lines.length <= rows / 2);
+      const lines = editor.render(cols);
+      assert.ok(lines.length <= rows / 2 + 1);
       assert.ok(lines.every(line => visibleWidth(line) <= cols), "overflow at " + cols);
     }
   }
@@ -330,6 +365,7 @@ test("editor and two-line previews stay bounded on resize and page without surre
   assert.equal(input("\x1b[5~"), true);
   assert.deepEqual(overview(), first);
   input(escape);
+  await settle();
   assert.match(overview(142).join("\n"), /The end/);
 });
 
@@ -341,9 +377,12 @@ test("conflicting saves revert, and a pending save is isolated and aborted on di
   submit("task");
   click("0:00");
   for (const key of [f3, right, enter]) input(key);
-  await Promise.resolve();
+  await settle();
   assert.match(overview()[2], /Settings changed/);
-  for (const key of [f3, right, enter, enter, escape]) input(key);
+  for (const key of [f3, right, enter]) input(key);
+  await settle();
+  for (const key of [f3, escape]) input(key);
+  assert.match(overview()[2], /Saving/);
   assert.equal(signals.length, 2);
   clear();
   assert.ok(signals[1].aborted);
@@ -504,10 +543,13 @@ test("fullscreen output clicks stay inside the list; outside clicks dismiss it w
   assert.equal(editorClick.mock.callCount(), 1);
   assert.equal(widgetClick.mock.callCount(), 1);
   hit("🤖");
-  hit("[ show output ]");
+  hit("[ read report ]");
   hit("Report body");
-  hit("[ hide output ]");
-  assert.doesNotMatch(overview().join("\n"), /Report body/);
+  hit("Transcript");
+  assert.match(overview().join("\n"), /1 of 1[\s\S]*Report body/, "clicks elsewhere keep the report open");
+  input(escape);
+  await settle();
+  assert.match(overview().join("\n"), /active child/);
   screen.renderNow();
   // Dragging a text selection back to its starting cell isn't a click.
   for (const point of ["0;1;1M", "32;3;1M", "32;1;1M", "0;1;1m"]) send("\x1b[<" + point);
@@ -516,6 +558,7 @@ test("fullscreen output clicks stay inside the list; outside clicks dismiss it w
   hit("Transcript");
   assert.match(overview().join("\n"), /Preview/);
   assert.equal(input(escape), true);
+  await settle();
   hit("🤖");
   assert.deepEqual(overview(), ["Other widget"]);
 });
@@ -530,7 +573,7 @@ test("a warning leads the overview and distinguishes phase time from total runti
   second.activity = { label: "Tool: 界", since: 15_000, warning: true, timeoutMinutes: 8 };
   advance(80_000);
   assert.deepEqual(overview(), []);
-  assert.equal(click("⚠ To", 0, "click", 18)?.handled, true, "warning stays clickable in a clipped footer");
+  assert.equal(click("⚠ #2", 0, "click", 18)?.handled, true, "warning stays clickable in a clipped footer");
   const controls = overview(142).filter(line => line.includes("[ Ask to wrap up ]"));
   assert.equal(controls.length, 2);
   assert.equal(visibleWidth(controls[0]), visibleWidth(controls[1]), "actions align across warning and normal phases");
@@ -551,8 +594,8 @@ test("a warning leads the overview and distinguishes phase time from total runti
   ]);
 });
 
-test("full prompts wrap by default and preserve blank lines and indentation", t => {
-  const { submit, click, overview } = setup(t);
+test("full prompts wrap and preserve blank lines and indentation", t => {
+  const { submit, click, overview } = setup(t, undefined, { ...defaultView, prompt: "full" });
   submit("first\r\n\n  indented\n" + "界".repeat(100) + "\nlast");
   click("0:00");
   const lines = overview().slice(3);
@@ -744,7 +787,7 @@ test("aligned short fields keep totals, full partial amounts and warnings ahead 
   advance(71_000);
   const lead = `🤖🤖🤖${(nbsp + "▫").repeat(2)} 🤖 11`;
   const core = `${lead} ≈$0.450 ⚠ ${nbsp}1:11`;
-  const alert = "⚠ Tool: bash 1:11";
+  const alert = "⚠ #10 Tool: bash 1:11";
   function rendered(columns: number) {
     overview(columns);
     const [, own, end] = stripTerminalSequences(bottom.render(columns)[2]).split(statusMark);
@@ -791,7 +834,7 @@ test("profile headings follow each child through queue, narrow action rows and r
   assert.doesNotMatch(restored, /fixture|Light|Standard/);
 });
 
-test("F3 independently previews and saves model and reasoning visibility", async t => {
+test("F3 independently previews and saves model and thinking visibility", async t => {
   const writes: View[] = [];
   const { manager, tui, click, overview, input } = setup(t, undefined, defaultView,
     async (_, view) => { writes.push(view); return true; });
@@ -804,14 +847,14 @@ test("F3 independently previews and saves model and reasoning visibility", async
   input(" ");
   assert.match(overview()[2], /🤖  ·  medium/);
   input(down);
-  assert.match(overview().join("\n"), /→ Reasoning/);
+  assert.match(overview().join("\n"), /→ Thinking/);
   input(" ");
   assert.match(overview()[2], /completed  ·  0:00/);
   input(up);
   input(" ");
   assert.match(overview()[2], /🤖 terra$/);
   input(enter);
-  await Promise.resolve();
+  await settle();
   assert.deepEqual(writes, [{ ...defaultView, thinking: false }]);
   assert.match(overview()[3], /🤖 terra$/);
 });
@@ -846,7 +889,7 @@ test("each child shows its own known cost live, after failure and on restore", a
 });
 
 test("Cost remains reachable by mouse in a short F3 editor", async t => {
-  const { tui, manager, click, input, overview, above, target } = setup(t);
+  const { tui, manager, click, input, overview, wheel, target } = setup(t);
   manager.submit("Short terminal", undefined, async (_, record) => record(Promise.resolve({ cost: 0.42 })));
   await manager.collect(true);
   click("0:00");
@@ -857,10 +900,7 @@ test("Cost remains reachable by mouse in a short F3 editor", async t => {
   const lines = overview();
   assert.doesNotMatch(lines.join("\n"), /Cost/);
   const y = lines.findIndex(line => line.includes("Prompt"));
-  for (let i = 0; i < 5; i++) {
-    above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 3, y, screenX: 3, screenY: y,
-      width, height: lines.length, shift: false, alt: false, ctrl: false });
-  }
+  for (let i = 0; i < 5; i++) wheel(1, y);
   assert.match(overview()[2], /≈\$0\.420/);
   const cost = target("Cost");
   assert.ok(cost("press"));
@@ -885,13 +925,13 @@ test("F3 previews and saves Cost independently of tokens and the bottom bar", as
   input(" ");
   assert.doesNotMatch(overview()[3], /≈/);
   input(enter);
-  await Promise.resolve();
+  await settle();
   assert.deepEqual(writes, [{ ...defaultView, cost: false }]);
   assert.match(overview()[4], /123 tokens/);
   assert.doesNotMatch(overview().join("\n"), /≈/);
   assert.match(stripTerminalSequences(statuses.get("pi-workers")!), /≈\$0\.420/);
-  input(f6);
-  await Promise.resolve();
+  for (const key of [f3, "r", enter]) input(key);
+  await settle();
   assert.match(overview()[4], /≈\$0\.420/);
 });
 
@@ -921,7 +961,7 @@ test("saved tokens can be hidden in F3 without hiding the branch total or child 
   assert.match(overview().join("\n"), /→ Saved tokens/);
   input(" ");
   input(enter);
-  await Promise.resolve();
+  await settle();
   assert.deepEqual(writes, [{ ...defaultView, saved: false }]);
   assert.match(overview()[3], /ctx 46k/);
   assert.doesNotMatch(overview()[3], /32\.4k/);
@@ -959,89 +999,155 @@ test("live context resets after compaction and survives completion and restore b
   assert.match(overview()[3], /53,183 tokens  ·  0 tool calls$/);
 });
 
-test("finished children independently reveal their reports and errors, separate from prompt expansion", async t => {
-  const { click, overview, input, target, manager, tui } = setup(t, undefined, { ...defaultView, prompt: "lead" });
-  tui.terminal.rows = 64;
-  manager.submit("Check tests.", undefined, async () => { throw new Error("Missing dependency"); });
-  manager.submit("Inspect 界. Full instructions.", undefined, async () => ({ text: "All checks passed." }));
+test("a report opens in place of the prompt and Esc returns to the same place in the list", async t => {
+  const { click, overview, above, input, target, wheel, manager, tui } = setup(t);
+  tui.terminal.rows = 40;
+  const report = "**Verdict:** fine\n\n" + Array.from({ length: 60 }, (_, i) => `- item ${i}`).join("\n");
+  manager.submit("Inspect 界. Full instructions.", undefined, async () => ({ text: report }), { model: "fixture/org/terra", thinking: "low" });
+  manager.submit("Check tests.", undefined, async () => { throw new Error("**Missing** dependency\nSecond line"); });
+  manager.submit("No report.", undefined, async () => {});
   await manager.collect(true);
-  manager.newRequest();
   click("0:00");
-
-  function press(label: string) {
-    const button = target(label);
-    assert.equal(button("press"), true);
-    assert.equal(button("click"), true);
-  }
   const closed = overview().join("\n");
-  assert.match(closed, /Inspect 界\.  \[ more \]  \[ show output \]/);
-  assert.doesNotMatch(closed, /Full instructions|All checks|Missing dependency/);
-  press("[ show output ]");
-  assert.match(overview().join("\n"), /more \]  \[ hide output \]\n │ All checks passed\./);
-  press("[ show output ]");
-  assert.match(overview().join("\n"), /All checks passed\.[\s\S]*Check tests\.  \[ hide output \]\n │ Missing dependency/);
-  press("[ more ]");
-  assert.match(overview().join("\n"), /Full instructions\.  \[ less \]  \[ hide output \]/);
-  input(f4);
-  assert.doesNotMatch(overview().join("\n"), /Full instructions/);
-  assert.match(overview().join("\n"), /All checks passed\.[\s\S]*Missing dependency/);
-  press("[ hide output ]");
-  assert.doesNotMatch(overview().join("\n"), /All checks/);
-  assert.match(overview().join("\n"), /Missing dependency/);
+  assert.match(closed, / {5}\*\*Missing\*\* dependency\n Check tests\.  \[ read report \]/);
+  assert.match(closed, /Inspect 界\.  \[ more \]  \[ read report \]/);
+  assert.doesNotMatch(closed, /Full instructions|Verdict|Second line/);
+  const open = target("[ read report ]", width, 1);
+  assert.ok(open("press") && open("click"));
+  const page = overview();
+  assert.deepEqual(above.render(width), [], "the list makes room");
+  assert.match(page[1], /^ #1  ✓ completed  ·  0:00  ·  0 tool calls  ·  org\/terra +1 of 2$/);
+  assert.equal(page[2].trim(), "Inspect 界.");
+  assert.equal(page[4].trim(), "Verdict: fine", "a finished report is formatted");
+  assert.match(page.at(-2)!, /←→ child   ↑↓ PgUp\/PgDn scroll   P prompt   Esc back +Lines 1–\d+ of 62/);
+  wheel(5);
+  assert.match(overview().join("\n"), /Lines 6–/);
+  input("\x1b[6~");
+  input("\x1b[6~");
+  input("\x1b[6~");
+  assert.match(overview().join("\n"), /item 59/);
+  assert.deepEqual(overview().slice(0, 4), page.slice(0, 4), "the heading stays in view");
+  input("p");
+  assert.match(overview().join("\n"), /Full instructions\.[\s\S]*P report/);
+  input("p");
+  input(left);
+  input(right);
+  assert.match(overview().join("\n"), /#2  × failed[\s\S]*2 of 2[\s\S]*\*\*Missing\*\* dependency\n Second line/, "a failure stays plain");
+  input(right);
+  for (const rows of [6, 10, 24]) {
+    tui.terminal.rows = rows;
+    for (const columns of [1, 2, 11, 40, 160]) {
+      const lines = overview(columns);
+      assert.ok(lines.length <= rows - 5 && lines.every(line => visibleWidth(line) <= columns), `${columns}×${rows}`);
+    }
+  }
+  assert.match(overview(40)[1], /failed +2 of 2/);
+  tui.terminal.rows = 40;
   input(escape);
-  click("0:00");
+  await settle();
   assert.equal(overview().join("\n"), closed);
 });
 
-test("full prompts expose safe, wrapped output after restore; legacy and malformed entries stay readable", async t => {
-  const { manager, overview, above, target, click, tui } = setup(t);
-  const text = "\x1b[2JFirst\r\n\n\t[ hide output ]\x07\n" + "界".repeat(36) + "\nLast";
-  manager.submit("Full prompt.", undefined, async () => ({ text }));
+test("reports are safe to show after restore; legacy and malformed entries have none", async t => {
+  const { manager, overview, target, click, input } = setup(t);
+  const text = "\x1b[2JFirst\r\n\n\t[ read report ]\x07\nLast";
+  manager.submit("Prompt.", undefined, async () => ({ text }));
   assert.deepEqual(await manager.collect(true), [{ taskId: 1, value: { text } }]);
   const saved = await manager.snapshot();
   manager.restore(JSON.parse(JSON.stringify(saved)));
-  tui.terminal.rows = 60;
   click("0:00");
-  const columns = 28;
-  assert.deepEqual(overview(columns).slice(-2), [" Full prompt.", " [ show output ]"]);
-  const open = target("[ show output ]", columns);
+  const open = target("[ read report ]", 28);
   open("press");
   open("click");
-  const lines = overview(columns);
-  assert.deepEqual(lines.slice(-7), [" │ First", " │ ", " │     [ hide output ]",
-    ...Array(3).fill(" │ " + "界".repeat(12)), " │ Last"]);
-  assert.doesNotMatch(above.render(columns).join(""), /\x1b\[2J|[\r\n\t\x07]/);
-  const fake = target("[ hide output ]", columns, 1);
-  assert.notEqual(fake("press"), true);
-  assert.notEqual(fake("click"), true);
-  for (const cols of [1, 3, 4, 9, 19, 32, 160]) {
-    assert.ok(above.render(cols).every(line => visibleWidth(line) <= cols));
-  }
+  const shown = overview(28).join("\n");
+  assert.match(shown, /First[\s\S]*Last/);
+  assert.doesNotMatch(shown, /[\r\t\x07]|\[2J/);
+  input(escape);
+  await settle();
   for (const output of [undefined, 123]) {
     manager.restore({ ...saved, tasks: [{ ...saved.tasks[0], output }] });
-    assert.equal(overview().at(-1), " Full prompt.");
+    assert.equal(overview().at(-1), " Prompt.");
   }
 });
 
-test("opening output at the viewport edge reveals the first row and allows scrolling to the end", async t => {
-  const { manager, click, overview, tui, above, target } = setup(t);
-  manager.submit("Task", undefined, async () => ({ text: "First\nMiddle\nLast" }));
+test("rows show what sets a child apart, and why it failed", async t => {
+  const { manager, overview, click, tui } = setup(t);
+  tui.terminal.rows = 80;
+  const rules = "Work read-only. Never edit files.\n";
+  const error = (message: string) => async () => { throw new Error(message); };
+  manager.submit(rules + "Audit the labels.", undefined, error('429: {"type":"error","error":{"message":"Rate \\"limit\\" reached.\\nWait."}}'));
+  manager.submit(rules + "Run the tests.", undefined, error("Plain {error}\nstack"));
+  manager.submit(rules, undefined, async () => {});
   await manager.collect(true);
-  tui.terminal.rows = 10;
   click("0:00");
-  const open = target("[ show output ]");
-  open("press");
-  open("click");
-  assert.deepEqual(overview().slice(3), [" Task  [ hide output ]", " │ First"]);
-  for (const line of ["Middle", "Last"]) {
-    above.handleMouse({ type: "wheel", wheelDelta: 1, button: "none", x: 1, y: 3, screenX: 1, screenY: 3,
-      width, height: 5, shift: false, alt: false, ctrl: false });
-    assert.equal(overview().at(-1), " │ " + line);
+  assert.deepEqual(childRows(overview()), [
+    "#3 ✓ completed · 0:00 · 0 tool calls Work read-only. [ more ]",
+    "#2 × failed · 0:00 · 0 tool calls Plain {error} … Run the tests. [ more ] [ read report ]",
+    '#1 × failed · 0:00 · 0 tool calls 429: Rate "limit" reached. … Audit the labels. [ more ] [ read report ]',
+  ]);
+});
+
+test("a child killed before 0.57.0 still loads, and its failure needs no explanation", async t => {
+  const { manager, overview, click } = setup(t);
+  manager.restore({ completed: 0, failed: 1, tasks: [
+    { taskId: 1, name: "Old", state: "failed", elapsed: 1000, output: "Killed by user.", wrapRequested: true, killed: true }] });
+  click("🤖");
+  assert.match(childRows(overview())[0], /^#1 × failed · 0:01 · Killed by you Old/);
+  assert.equal(manager.failed, 1);
+});
+
+test("the list keeps its place while children start and finish", async t => {
+  const { manager, tui, click, submit, overview, wheel, target } = setup(t, undefined, { ...defaultView, toolCalls: false, context: false });
+  tui.terminal.rows = 20;
+  manager.configure({ ...manager.limits, concurrency: 2, launches: 20 });
+  for (let i = 1; i <= 6; i++) manager.submit(`Done ${i}. More ${"text ".repeat(80)}${i}.`, undefined, async () => {});
+  await manager.collect(true);
+  const first = submit("Running A.");
+  const second = submit("Running B.");
+  submit("Waiting C.");
+  click("🤖");
+  const body = () => overview().slice(3).join("\n");
+  const top = body();
+  assert.match(top, /Running A/);
+  wheel(9);
+  const reading = body();
+  assert.match(reading, /^ #6  ✓/);
+  first.resolve();
+  await first.result;
+  assert.equal(body(), reading, "a finished child in view stays");
+  submit("Waiting D.");
+  assert.equal(body(), reading);
+  // An expanded prompt goes first, even below another finished child.
+  const more = target("[ more ]", width, 1);
+  more("press");
+  more("click");
+  const opened = body();
+  assert.match(opened, /Done 5[\s\S]*text/);
+  second.resolve();
+  await second.result;
+  assert.equal(body(), opened);
+  wheel(-100);
+  assert.match(body(), /^ #9  ●/);
+  submit("Waiting E.");
+  assert.match(body(), /^ #9  ●/, "the top stays the top");
+});
+
+test("the list says when the agent stopped a child, and when its run ended", async t => {
+  const { manager, click, overview } = setup(t);
+  for (const [stop, text] of [[() => manager.cancelTask(1), "#1 stopped by the agent"],
+    [() => manager.cancel("Parent run aborted."), "#2 cancelled"]] as const) {
+    manager.submit("task", undefined, signal => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }));
+    if (!overview().length) click("🤖");
+    assert.match(overview().join("\n"), /● running/);
+    await stop();
+    assert.ok(overview()[2].includes(text), overview()[2]);
   }
 });
 
 test("a short terminal scrolls by rendered line through all prompts", t => {
-  const { tui, above, manager, submit, click, overview } = setup(t);
+  const { tui, above, manager, submit, click, overview, wheel } = setup(t, undefined, { ...defaultView, prompt: "full" });
   manager.configure({ ...manager.limits, concurrency: 3 });
   submit("first\n\x1b[2J" + "界".repeat(100));
   submit("second");
@@ -1057,8 +1163,6 @@ test("a short terminal scrolls by rendered line through all prompts", t => {
   tui.terminal.rows = 10;
   const lines = overview();
   assert.equal(lines.length, 5);
-  const wheel = (wheelDelta: number) => above.handleMouse({ type: "wheel", wheelDelta, button: "none",
-    x: 1, y: 3, screenX: 1, screenY: 3, width, height: lines.length, shift: false, alt: false, ctrl: false });
   for (let i = 0; i < prompts.length - 1; i++) {
     assert.ok(above.render(width).every(line => !/[\r\n]|\x1b\[2J/.test(line) && visibleWidth(line) <= width));
     assert.deepEqual(overview().slice(3), prompts.slice(i, i + 2));
@@ -1066,6 +1170,13 @@ test("a short terminal scrolls by rendered line through all prompts", t => {
   }
   wheel(-1);
   assert.deepEqual(overview().slice(3), prompts.slice(-3, -1));
+  // Pi turns a fast spin into several lines.
+  wheel(-100);
+  assert.deepEqual(overview().slice(3), prompts.slice(0, 2));
+  wheel(3);
+  assert.deepEqual(overview().slice(3), prompts.slice(3, 5));
+  wheel(100);
+  assert.deepEqual(overview().slice(3), prompts.slice(-2));
 });
 
 test("an open overview groups running, queued and finished children through the last completion", async t => {
@@ -1081,7 +1192,7 @@ test("an open overview groups running, queued and finished children through the 
   const next = submit("waiting next");
   click(`#${running.id} 0:00`);
   assert.match(overview()[1], /^\s*Children  4\b/);
-  const finished = ["#1 ✓ completed · 0:00 · 0 tool calls already done", "#2 × failed · 0:00 · 0 tool calls already failed [ show output ]"];
+  const finished = ["#1 ✓ completed · 0:00 · 0 tool calls already done", "#2 × failed · 0:00 · 0 tool calls task failed already failed [ read report ]"];
   assert.deepEqual(childRows(overview()).slice(0, 2), ["#3 ● running · 0:00 · 0 tool calls [ Ask to wrap up ] working now", "#4 ○ queued waiting next"]);
   assert.deepEqual(childRows(overview()).slice(2).sort(), finished);
   advance(2_000);
@@ -1118,7 +1229,7 @@ test("a child cancelled in the queue shows that it never started", async t => {
   advance(3_000);
   controller.abort();
   await queued.result;
-  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 ⊘ cancelled · Never started never started [ show output ]"]);
+  assert.deepEqual(childRows(overview()), ["#1 ● running · 0:03 · 0 tool calls [ Ask to wrap up ] first", "#2 ⊘ cancelled · Never started never started [ read report ]"]);
 });
 
 test("finished totals align beside runtimes, wrap safely and survive a snapshot", async t => {
@@ -1138,14 +1249,15 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   const rows = (cols: number) => above.render(cols).map(stripTerminalSequences).slice(3);
   click("#2 10:01");
   const wide = rows(72);
-  assert.equal(wide.length, 5);
+  assert.equal(wide.length, 6);
   assert.match(wide[0], /^ #2  × failed +·  10:01  ·  18,760 tokens  ·  0 tool calls$/);
-  assert.equal(wide[1], " Trace a child runner timeout  [ show output ]");
-  assert.equal(wide[2], " " + "─".repeat(70));
-  assert.match(wide[3], /^ #1  ✓ completed  ·   1:23  ·   8,412 tokens  ·  0 tool calls$/);
-  assert.equal(wide[4], " Check the session restore logic");
-  assert.equal(wide[0].indexOf("tokens"), wide[3].indexOf("tokens"));
-  assert.equal(wide[0].indexOf(":"), wide[3].indexOf(":"));
+  assert.equal(wide[1], "     failed after a turn");
+  assert.equal(wide[2], " Trace a child runner timeout  [ read report ]");
+  assert.equal(wide[3], " " + "─".repeat(70));
+  assert.match(wide[4], /^ #1  ✓ completed  ·   1:23  ·   8,412 tokens  ·  0 tool calls$/);
+  assert.equal(wide[5], " Check the session restore logic");
+  assert.equal(wide[0].indexOf("tokens"), wide[4].indexOf("tokens"));
+  assert.equal(wide[0].indexOf(":"), wide[4].indexOf(":"));
   assert.match(rows(58)[0], /^ #2  × failed +0 tool calls$/);
   assert.equal(rows(58)[1], " 10:01  18,760 tok");
   for (const cols of [16, 24, 43, 58, 72]) {
@@ -1160,7 +1272,7 @@ test("finished totals align beside runtimes, wrap safely and survive a snapshot"
   manager.restore(JSON.parse(JSON.stringify(snapshot)));
   assert.deepEqual(rows(72), wide);
   manager.restore({ ...snapshot, tasks: snapshot.tasks.map(task => ({ ...task, tokens: "bad" })) });
-  assert.match(rows(72)[3], /completed  ·   1:23  ·  0 tool calls$/);
+  assert.match(rows(72)[4], /completed  ·   1:23  ·  0 tool calls$/);
 });
 
 test("the overview reopens after Escape and keeps prior children across requests", async t => {
@@ -1249,7 +1361,7 @@ test("narrow inline confirmation kills only the named child and preserves usage 
   await manager.tasks[0].result;
   const done = overview(57).join("\n");
   assert.match(done, /#1 killed  ·  27 tool calls  ·  #2 started/);
-  assert.match(done, /#1  × failed +Killed by you  27 tool calls\n 0:00  ctx 43\.6k\/128k \(34%\)/);
+  assert.match(done, /#1  ⊘ cancelled +Killed by you  27 tool calls\n 0:00  ctx 43\.6k\/128k \(34%\)/);
   assert.match(done, /#2  ● running/);
 });
 
@@ -1303,11 +1415,45 @@ test("completion during confirmation never redirects Enter to a replacement chil
   await first.result;
   assert.equal(input(enter), true, "consume stale confirmation before repaint");
   const lines = overview();
-  assert.match(lines[2], /#1 wrapped up  ·  1 tool call  ·  #2 started/);
+  assert.match(lines[2], /#1 had already ended\. *$/);
   assert.match(lines.join("\n"), /Wrapped up  1 tool call\b/);
   assert.doesNotMatch(lines.join("\n"), /Kill #/);
   assert.equal(manager.tasks[1].wrapRequested, undefined);
   assert.equal(input(enter), false);
+});
+
+test("an Enter meant for a child that just ended never sends the draft", async t => {
+  const { bar, prompt, click, input, submit, overview, notifications } = setup(t);
+  prompt.getText = () => "Half a mess";
+  const first = submit("first");
+  const next = submit("next");
+  click("0:00");
+  input(f2);
+  first.resolve();
+  await first.result;
+  assert.match(overview()[2], /#1 completed\./);
+  assert.equal(input("\x1b[?62c"), false, "a terminal reply is not a key");
+  assert.equal(input(enter), true);
+  assert.match(overview()[2], /#1 had already ended\. Your message was not sent\./);
+  assert.equal(input(enter), false, "the next Enter sends it");
+  assert.doesNotMatch(overview()[2], /not sent/);
+
+  // The list can close together with the last child.
+  bar.setBar([{ id: "running", format: "short" }, { id: "queued", format: "short" }].toReversed() as BarItem[]);
+  input(f2);
+  next.resolve();
+  await next.result;
+  assert.equal(input(enter), true);
+  assert.deepEqual(overview(), []);
+  assert.match(notifications[0], /#2 had already ended\. Your message was not sent\./);
+
+  const last = submit("last");
+  click("🤖");
+  input(f2);
+  last.resolve();
+  await last.result;
+  assert.equal(input("x"), false);
+  assert.equal(input(enter), false, "typing returns to the prompt");
 });
 
 test("dialog input and typing do not trigger actions; tiny widths stay within bounds", t => {

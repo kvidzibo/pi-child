@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { barLabels, defaultBar, example, type BarItem } from "../src/bar.ts";
 import { editBar } from "../src/bar-editor.ts";
 
@@ -34,6 +34,16 @@ function open(current?: BarItem[], signal = new AbortController().signal) {
     previews, terminal, result,
     get opened() { return !!component; },
     get renders() { return renders; },
+    click(label: string, width: number, nth = 0) {
+      const lines = component!.render(width).map(stripTerminalSequences);
+      const y = lines.findIndex(line => line.includes(label));
+      let at = lines[y].indexOf(label);
+      while (nth--) at = lines[y].indexOf(" ", at) + lines[y].slice(lines[y].indexOf(" ", at)).search(/\S/);
+      const x = visibleWidth(lines[y].slice(0, at));
+      for (const type of ["press", "click"] as const) {
+        component!.handleMouse!({ type, button: "left", x, y, clickCount: 1 } as TuiMouseEvent);
+      }
+    },
     press: (...input: string[]) => input.forEach(key => component?.handleInput?.(key)),
     render: (width: number) => component!.render(width),
     plain: (width: number) => component!.render(width).map(stripTerminalSequences),
@@ -76,6 +86,22 @@ test("moves the selected item with Alt+arrows and fallback keys without wrapping
   assert.notEqual(editor.previews[0][1].format, editor.previews.at(-1)?.[1].format);
 });
 
+test("clicks choose a format, R restores the defaults, and a tall terminal gets a frame", async () => {
+  const editor = open(current);
+  const lines = editor.plain(68);
+  assert.match(lines[0], /^─+$/);
+  assert.match(lines.at(-1)!, /^─+$/);
+  editor.click("Failed", 68, 1);
+  assert.deepEqual(editor.previews, [[current[0], current[1], { id: "failed", format: "off" }]]);
+  assert(editor.plain(68).some(line => line.includes("→ Failed")));
+  editor.click("Running", 68);
+  assert.equal(editor.previews.length, 1, "a name only selects its row");
+  editor.click("Short", 30); // A narrow row shows one format
+  assert.equal(editor.previews.at(-1)![0].format, "long");
+  editor.press("R", "\r");
+  assert.deepEqual(await editor.result, defaultBar);
+});
+
 test("cancel and abort do not save or restore the preview", async () => {
   for (const method of ["\x1b", "\x03", "abort"]) {
     const controller = new AbortController();
@@ -108,7 +134,7 @@ test("scrolls to selection in a short terminal and fits narrow terminals after r
   assert(short.length <= 4);
   assert(short.some(line => line.includes(`→ ${last}`) && line.includes("Short")));
   assert(!short.some(line => line.includes(first)));
-  assert(short.some(line => line.includes("Enter save")));
+  assert(short.some(line => line.includes("↵ save")));
   editor.terminal.rows = 30;
   assert(editor.plain(68).some(line => line.includes(first)));
   assert(editor.plain(68).some(line => line.includes(`→ ${last}`)));

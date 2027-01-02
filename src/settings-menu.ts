@@ -1,4 +1,4 @@
-import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, isKeyRelease, isKeyRepeat, replaceControlCharacters, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 export interface SettingRow {
@@ -23,13 +23,38 @@ function wrapValue(value: string, width: number) {
   return lines;
 }
 
-export async function selectSetting(ui: ExtensionUIContext, rows: SettingRow[], repair: boolean,
-  signal: AbortSignal): Promise<number | undefined> {
+// Pi's terminal UI ignores the placeholder of ui.input(), so name the current
+// number in the title. An empty answer keeps it.
+export async function inputNumber(ui: ExtensionUIContext, label: string, current: number, signal: AbortSignal, hint = "") {
+  const value = await ui.input(`${label}  ·  now ${current}${hint && "  ·  " + hint}`, String(current), { signal });
+  return value?.trim() || undefined;
+}
+
+interface MenuOptions {
+  title?: string;
+  // The row to start on.
+  start?: number;
+  // What Esc does.
+  exit?: string;
+  repair?: boolean;
+}
+
+// The same rows as a menu in the terminal, or as a plain list elsewhere.
+export async function selectRow(ctx: ExtensionContext, rows: SettingRow[], signal: AbortSignal, options: MenuOptions = {}) {
+  if (ctx.mode === "tui") return selectSetting(ctx.ui, rows, signal, options);
+  const choices = rows.map(row => (row.label.padEnd(27) + row.value + (row.note ? "   " + row.note : "")).trimEnd());
+  const choice = await ctx.ui.select(options.title ?? "Pi Child", choices, { signal });
+  const index = choice === undefined ? -1 : choices.indexOf(choice);
+  return index < 0 ? undefined : index;
+}
+
+export async function selectSetting(ui: ExtensionUIContext, rows: SettingRow[], signal: AbortSignal,
+  { title: section = "Settings", start = 0, exit: leave = "close", repair = false }: MenuOptions = {}): Promise<number | undefined> {
   if (signal.aborted || !rows.length) return;
   const values = rows.map(row => replaceControlCharacters(row.value + (row.note ? "   " + row.note : "")));
   const longest = Math.max(...values.map(visibleWidth));
   return ui.custom<number | undefined>((tui, theme, _keys, done) => {
-    let selected = 0;
+    let selected = Math.max(0, Math.min(start, rows.length - 1));
     let pressed: number | undefined;
     let finished = false;
     let targets = new Map<number, number>();
@@ -120,10 +145,10 @@ export async function selectSetting(ui: ExtensionUIContext, rows: SettingRow[], 
         });
 
         const current = rows[selected];
-        const title = theme.fg("accent", theme.bold("Pi Child")) + muted(" · Settings");
+        const title = theme.fg("accent", theme.bold("Pi Child")) + muted(" · " + section);
         const heading = !repair ? title : (available >= 33 ? title + "   " : "") + theme.fg("warning", "Repair mode");
         const action = key("Enter") + muted(" " + current.action);
-        const exit = key("Esc") + muted(" / ") + key("Ctrl+C") + muted(repair ? " cancel" : " close");
+        const exit = key("Esc") + muted(" / ") + key("Ctrl+C") + muted(" " + (repair ? "cancel" : leave));
         const help = key("↑↓") + muted(" navigate   ") + action + "   " + exit;
         const keys = visibleWidth(help) <= available ? help : action + "  " + key("Esc");
         const fit = (text: string) => margin + truncateToWidth(text, available);

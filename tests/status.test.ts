@@ -69,6 +69,21 @@ test("savings use signed totals across requests, the parent window and only fini
   }
 });
 
+test("an estimate that waits for delivery is not missing", async t => {
+  const { manager, bar, status } = setup(t);
+  bar.setBar([{ id: "saved", format: "short" }]);
+  const lookup = () => manager.submit("lookup", undefined, async (_, record) => record(Promise.resolve({ workTokens: 2000 })));
+  lookup();
+  await manager.collect(true);
+  lookup();
+  await manager.wait();
+  assert.equal(manager.tasks[1].state, "completed");
+  assert.equal(status(), "-2k");
+  await manager.collect(false);
+  manager.accountParent(2, 500);
+  assert.equal(status(), "-3.5k");
+});
+
 test("cancellation before execution counts only the parent overhead, including queued tasks", async t => {
   const { manager, bar, status } = setup(t);
   bar.setBar([{ id: "saved", format: "short" }]);
@@ -452,14 +467,14 @@ test("warnings and activity move independently of the ID and timer without repea
   first.activity = { label: "Model response", since: 5000, warning: false, timeoutMinutes: 10 };
   second.activity = { label: "Tool: bash", since: 10_000, warning: true, timeoutMinutes: 10 };
   advance(65_000);
-  assert.equal(status(), `⚠ Tool: bash 1:05${gap}🤖🤖 🤖 2${gap}#1 1:15 Model response`);
+  assert.equal(status(), `⚠ #2 Tool: bash 1:05${gap}🤖🤖 🤖 2${gap}#1 1:15 Model response`);
   bar.setBar([{ id: "activity", format: "long" }, { id: "warnings", format: "long" }]);
-  assert.equal(status(), `Model response 1:10${gap}⚠ Tool: bash 1:05 (10m timeout)`);
+  assert.equal(status(), `Model response 1:10${gap}⚠ #2 Tool: bash 1:05 (10m timeout)`);
   first.activity.warning = true;
   advance(1000);
-  assert.equal(status(), "⚠ +1 Model response 1:11 (10m timeout)");
+  assert.equal(status(), "⚠ #1 Model response 1:11 (10m timeout) +1");
   bar.setBar([{ id: "warnings", format: "short" }]);
-  assert.equal(status(), "⚠ +1 Model response 1:11");
+  assert.equal(status(), "⚠ #1 Model response 1:11 +1");
   bar.setBar(defaultBar.map(item => ({ ...item, format: "off" })));
   assert.equal(status(), undefined);
   bar.setBar([{ id: "warnings", format: "off" }, { id: "activity", format: "short" }]);

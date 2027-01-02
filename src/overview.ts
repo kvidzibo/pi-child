@@ -1,63 +1,78 @@
-import { isDeepStrictEqual } from "node:util";
 import { FooterComponent, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import {
-  Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, stripTerminalSequences, truncateToWidth,
-  visibleWidth, wrapTextWithAnsi, type Component, type TuiMouseEvent,
+  Container, isKeyRelease, isKeyRepeat, matchesKey, parseKey, truncateToWidth, visibleWidth,
+  wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import type { Manager } from "./manager.ts";
 import { childIcon } from "./bar.ts";
-import { validCost, type Price } from "./usage.ts";
+import {
+  calls, cleanPrompt, compactTokens, duration, failure, formatCost, formatSavings, leads, modelName, separator, states, type Task,
+} from "./format.ts";
+import { showReport } from "./report-page.ts";
 import { defaultView, type View } from "./view.ts";
 import { ViewEditor } from "./view-editor.ts";
 
 // Zero-width delimiters identify our status even beside identical status text.
 export const statusMark = "\u2062";
 const key = "pi-child-overview";
-const states = {
-  running: ["accent", "●"], queued: ["warning", "○"],
-  completed: ["success", "✓"], failed: ["error", "×"], cancelled: ["muted", "⊘"],
-} as const;
-
-type Task = Manager["tasks"][number];
-type Action = { task: Task; op: "wrap" | "kill" | "cancel" | "confirm" };
-type Target = Action | { op: "prompt" | "output"; task: Task }
-  | { op: "focus" | "close" | "view" | "expand" | "reset"; task?: undefined };
+const unsent = " Your message was not sent.";
+export type Action = { task: Task; op: "wrap" | "kill" | "cancel" | "confirm" };
+export type Target = Action | { op: "prompt"; task: Task } | { op: "output"; task: Task }
+  | { op: "focus" | "close" | "view" | "expand"; task?: undefined };
 type Hit = Target & { x: number; y: number; end: number };
 const same = (a: Target | undefined, b: Target) => a?.op === b.op && a.task === b.task;
-const actionable = (task: Task) => task.state === "running" && !task.killed;
+export const actionable = (task: Task) => task.state === "running" && !task.killed;
+export const deciding = (action: Target | undefined) => action?.op === "cancel" || action?.op === "confirm";
 const primary = (task: Task): Action => ({ task, op: task.wrapRequested ? "kill" : "wrap" });
-const calls = ({ toolCalls = 0 }: Task) => `${toolCalls} tool call${toolCalls === 1 ? "" : "s"}`;
-const outcome = (task: Task) => task.state === "completed" && task.wrapRequested ? "Wrapped up" :
-  task.state === "failed" && task.killed ? "Killed by you" :
+const outcome = (task: Task) => task.killed && task.state !== "running" ? "Killed by you" :
+  task.state === "completed" && task.wrapRequested ? "Wrapped up" :
   task.state === "cancelled" ? task.startedAt === undefined ? "Never started" : "Stopped while running" : "";
-const separator = "  ·  ";
 
-export function cleanPrompt(text: string) {
-  return stripTerminalSequences(text).replace(/\t/g, "    ").replace(/(?![\r\n])\p{Cc}/gu, "");
+// Say how a child ended that did not simply finish or fail by itself.
+export function ending(running: Task[], queued: Task[]) {
+  const task = running.find(outcome);
+  if (!task) return "";
+  const how = task.killed ? "killed" : task.state === "completed" ? "wrapped up" :
+    task.stopped ? "stopped by the agent" : "cancelled";
+  const next = queued.find(t => t.state === "running");
+  return [`#${task.taskId} ${how}`, calls(task), ...(next ? [`#${next.taskId} started`] : [])].join(separator);
 }
 
-export function duration(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+// One step towards a wrap-up or a kill, for the list and its dialog.
+export function perform(manager: Manager, { task, op }: Action): { focus?: Action; notice: string } | undefined {
+  if (!actionable(task) || !manager.tasks.includes(task)) return;
+  if (op === "wrap") {
+    if (!manager.requestWrapUp(task.taskId)) return;
+    return { focus: primary(task), notice: `Asked #${task.taskId} to wrap up. Still running.` };
+  }
+  if (!task.wrapRequested) return;
+  if (op === "kill") return { focus: { task, op: "cancel" }, notice: "" };
+  if (op === "cancel") return { focus: primary(task), notice: `Kill canceled. #${task.taskId} is still running.` };
+  if (manager.kill(task.taskId)) return { notice: "" };
 }
 
-export function formatCost(theme: ExtensionUIContext["theme"], { cost, partial }: Price, partialIcon?: () => string) {
-  if (!validCost(cost)) return "";
-  return theme.fg("muted", "≈") + theme.fg("text", "$" + cost.toFixed(3)) +
-    (partial ? " " + (partialIcon?.() ?? theme.fg("warning", "partial")) : "");
-}
+export class Buttons {
+  hits: Hit[] = [];
+  pressed?: Target;
 
-function compactTokens(tokens: number) {
-  return tokens < 1000 ? String(tokens) : Number((tokens / 1000).toFixed(1)) + "k";
-}
+  clear() {
+    this.hits = [];
+    this.pressed = undefined;
+  }
 
-export function formatSavings(theme: ExtensionUIContext["theme"], tokens: number, long = false, window?: number) {
-  const color = tokens < 0 ? "warning" : "success";
-  const count = Math.abs(tokens);
-  // The short sign shows the change in parent context, so savings are negative.
-  if (!long) return theme.fg(color, (tokens > 0 ? "-" : tokens < 0 ? "+" : "") + compactTokens(count));
-  const percent = window && window > 0 ? ` (${(100 * count / window).toFixed(1)}%)` : "";
-  return theme.fg(color, `≈${compactTokens(count)} parent tokens ${tokens < 0 ? "extra" : "saved"}${percent}`);
+  mouse(event: TuiMouseEvent, activate: (target: Target) => void) {
+    if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
+    const hit = this.hits.find(h => h.y === event.y && event.x >= h.x && event.x < h.end);
+    // Pi may redraw between press and click (including moving a different
+    // child under the pointer). Require the same task object AND operation.
+    if (event.type === "press") this.pressed = hit;
+    else {
+      const match = hit && same(this.pressed, hit) && (event.clickCount ?? 1) === 1;
+      this.pressed = undefined;
+      if (match) activate(hit);
+    }
+    if (hit) return { handled: true };
+  }
 }
 
 // Keep buttons as separate pieces until placement so hit boxes follow the
@@ -108,13 +123,12 @@ function liveRows(theme: ExtensionUIContext["theme"], task: Task, deciding: bool
   return rows;
 }
 
-function promptRows(text: string, mode: View["prompt"], expanded: boolean, width: number) {
-  const full = cleanPrompt(text);
+function promptRows(task: Task, mode: View["prompt"], expanded: boolean, width: number, lead: (task: Task) => string) {
+  const full = cleanPrompt(task.name);
   const wrap = (value: string) => wrapTextWithAnsi(value, Math.max(2, width));
   if (mode === "lead") {
-    const lead = full.trimStart().split(/(?<=[.!?])\s|[\r\n]/u, 1)[0];
-    const shortened = lead.length < full.trim().length;
-    return { lines: wrap(expanded ? full : lead), shortened };
+    const opening = lead(task);
+    return { lines: wrap(expanded ? full.trim() : opening), shortened: opening !== full.trim() };
   }
   // Template literals often include blank lines around the task. Keep those
   // in full prompts, but don't spend either preview row on them.
@@ -141,20 +155,20 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     const bottom = tui.children.at(-1);
     if (!(bottom instanceof Container)) return { render: () => [], invalidate() {} };
     let offset = 0, maxOffset = 0;
-    let hits: Hit[] = [];
-    let editor: ViewEditor | undefined;
+    let anchor: Anchor | undefined;
+    const buttons = new Buttons();
     let saving = false;
+    // A report or the view editor has the place of the prompt.
+    let busy = false;
     const lifetime = new AbortController();
     const expanded = new Set<Task>();
-    const outputs = new Set<Task>();
-    let revealOutput: Task | undefined;
-    let pressed: Target | undefined;
     let focus: Action | undefined;
+    // The child that had the focus ended by itself. An Enter meant for it must
+    // not send a half-written message.
+    let lost: Task | undefined;
     let running: Task[] = [], queued: Task[] = [];
     let notice = "";
     let timer: NodeJS.Timeout | undefined;
-    const custom = () => !isDeepStrictEqual(saved, defaultView);
-    const deciding = () => focus?.op === "cancel" || focus?.op === "confirm";
     function announce(text: string) {
       clearTimeout(timer);
       notice = text;
@@ -169,11 +183,12 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       function watch(region: Component, scroll = false) {
         const previous = region.handleMouse;
         const handle: Component["handleMouse"] = event => {
+          if (event.type === "press") lost = undefined;
           // Pi opens hyperlinks on release instead of sending a click.
           const released = event.type === "release" && down?.screenX === event.screenX && down.screenY === event.screenY;
           down = undefined;
           const check = (event.type === "click" || event.type === "press" || released) && event.button === "left"
-            && open && !editor && !saving && available();
+            && open && !busy && !saving && available();
           inside = false;
           // Pi skips the default container handler on layout nodes.
           const result = scroll && previous === Container.prototype.handleMouse ? undefined : previous?.call(region, event);
@@ -205,57 +220,81 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       if (open) watchOutsideClicks();
       else stopWatching();
       offset = maxOffset = 0;
-      focus = pressed = undefined;
-      hits = [];
+      anchor = undefined;
+      focus = lost = undefined;
+      buttons.clear();
       expanded.clear();
-      outputs.clear();
-      revealOutput = undefined;
-      editor = undefined;
       running = queued = [];
       announce("");
     }
     close = () => { if (open) toggle(); };
-    // A Running-only footer can disappear mid-edit. Defer its automatic
-    // close until the draft is saved or cancelled, unless it reappears.
+    // A Running-only footer can disappear while the user reads a report or
+    // edits the view. Defer its automatic close, unless it reappears.
     let footerVisible = false;
     setFooterVisible = visible => {
       footerVisible = visible;
-      if (!visible && open && !editor && !saving) toggle();
+      if (visible || !open) return;
+      sync();
+      if (!busy && !saving && !lost) toggle();
     };
     // Pi replaces the prompt for inline dialogs. Never take input away from a
     // dialog, overlay, or the editor's autocomplete menu.
     function available() {
-      if (tui.hasOverlay()) return false;
+      if (tui.hasOverlay()) return;
       const slot = tui.children.at(-3);
       const prompt = slot instanceof Container && slot.children[0];
-      if (!prompt || !("getText" in prompt) || !("onSubmit" in prompt) || typeof prompt.onSubmit !== "function") return false;
-      if ("focused" in prompt && prompt.focused === false) return false;
-      return !("isShowingAutocomplete" in prompt && typeof prompt.isShowingAutocomplete === "function"
-        && prompt.isShowingAutocomplete());
+      if (!prompt || !("getText" in prompt) || !("onSubmit" in prompt) || typeof prompt.onSubmit !== "function") return;
+      if ("focused" in prompt && prompt.focused === false) return;
+      if ("isShowingAutocomplete" in prompt && typeof prompt.isShowingAutocomplete === "function"
+        && prompt.isShowingAutocomplete()) return;
+      return prompt;
     }
     function choose(step = 0) {
-      const list = runningTasks(manager.tasks).filter(actionable);
+      const list = active(manager.tasks).running.filter(actionable);
       if (!list.length) return;
-      const visible = hits.find(hit => hit.task && list.includes(hit.task));
+      const visible = buttons.hits.find(hit => hit.task && list.includes(hit.task));
       const index = focus ? list.indexOf(focus.task) : -1;
       const task = step && index >= 0 ? list[(index + step + list.length) % list.length] : visible?.task ?? list[0];
       focus = primary(task);
       announce("");
     }
     function clearFocus(message = "") {
-      focus = pressed = undefined;
-      hits = [];
+      focus = undefined;
+      buttons.clear();
       announce(message);
     }
-    function finishEdit(message = "", problem?: "warning" | "error") {
-      editor = undefined;
-      if (open && footerVisible) clearFocus(message);
-      else {
-        close?.();
-        if (problem) ui.notify(message, problem);
+    // Follow the children since the last redraw or key.
+    function sync() {
+      const message = ending(running, queued);
+      if (message) announce(message);
+      ({ running, queued } = active(manager.tasks));
+      if (!focus || (actionable(focus.task) && running.includes(focus.task) && available())) return;
+      if (!running.includes(focus.task) && available()) {
+        lost = focus.task;
+        if (!message) announce(`#${lost.taskId} ${lost.state}.`);
+      }
+      focus = undefined;
+    }
+    // Report in the list, or as a notification once it has closed with the footer.
+    function finish(message: string, level?: "info" | "warning" | "error") {
+      if (open && footerVisible) return clearFocus(message);
+      close?.();
+      if (level) ui.notify(message, level);
+    }
+    async function dialog<T>(show: Promise<T>) {
+      clearFocus();
+      busy = true;
+      try {
+        return await show;
+      } finally {
+        busy = false;
+        if (!footerVisible) close?.();
+        if (!lifetime.signal.aborted) tui.requestRender();
       }
     }
-    async function persist(next: View) {
+    async function editList() {
+      const next = await dialog(editView(ui, saved, () => manager.allTasks, lifetime.signal));
+      if (!next || lifetime.signal.aborted) return;
       saving = true;
       try {
         const ok = await save(saved, next, lifetime.signal);
@@ -264,43 +303,33 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
           saved = next;
           expanded.clear();
           offset = 0;
-          finishEdit("Children view saved.");
-        } else finishEdit("Settings changed. Use /reload before editing the view again.", "warning");
+          anchor = undefined;
+          finish("Children view saved.");
+        } else finish("Settings changed. Use /reload before editing the view again.", "warning");
       } catch (error) {
         if (!lifetime.signal.aborted) {
-          finishEdit("Could not save view: " + cleanPrompt((error as Error).message).replace(/[\r\n]/g, " "), "error");
+          finish("Could not save view: " + cleanPrompt((error as Error).message).replace(/[\r\n]/g, " "), "error");
         }
       } finally {
         saving = false;
         if (!lifetime.signal.aborted) tui.requestRender();
       }
     }
-    function edit(result: ReturnType<ViewEditor["input"]>) {
-      if (result === "save" && editor) void persist(editor.view);
-      if (result === "cancel") finishEdit();
-    }
     function activate(target: Target) {
-      if (saving || editor) return;
+      if (saving || busy) return;
       if (target.op === "view") {
-        clearFocus();
-        editor = new ViewEditor(saved);
-        return;
-      }
-      if (target.op === "reset") {
-        clearFocus();
-        void persist(defaultView);
+        void editList();
         return;
       }
       if (target.op === "output") {
-        clearFocus();
-        if (!outputs.delete(target.task)) {
-          outputs.add(target.task);
-          revealOutput = target.task;
-        }
+        void dialog(showReport(ui, () => listed({ ...active(manager.tasks), history: manager.allTasks, view: saved }),
+          target.task, lifetime.signal));
         return;
       }
       if (target.op === "expand" || target.op === "prompt") {
         clearFocus();
+        // The rows above stay as they are, so the row number keeps the place.
+        anchor = undefined;
         if (target.task) {
           if (!expanded.delete(target.task)) expanded.add(target.task);
         } else {
@@ -311,30 +340,18 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
         return;
       }
       if (target.op === "close") {
-        if (!focus || !deciding()) return toggle();
+        if (!focus || !deciding(focus)) return toggle();
         target = { task: focus.task, op: "cancel" };
       }
-      if (target.op === "focus") {
-        if (!deciding()) choose();
+      if (!target.task) {
+        if (!deciding(focus)) choose();
         return;
       }
-      const { task, op } = target;
-      if (!task || !actionable(task) || !manager.tasks.includes(task)) return;
-      if (deciding()) {
-        if (task !== focus?.task || !task.wrapRequested) return;
-        if (op === "cancel") {
-          focus = primary(task);
-          announce(`Kill canceled. #${task.taskId} is still running.`);
-        } else if (op === "confirm" && manager.kill(task.taskId)) {
-          focus = undefined;
-        }
-      } else if (op === "wrap" && !task.wrapRequested && manager.requestWrapUp(task.taskId)) {
-        focus = primary(task);
-        announce(`Asked #${task.taskId} to wrap up. Still running.`);
-      } else if (op === "kill" && task.wrapRequested) {
-        focus = { task, op: "cancel" };
-        announce("");
-      }
+      if (deciding(focus) && (!deciding(target) || target.task !== focus?.task)) return;
+      const step = perform(manager, target);
+      if (!step) return;
+      focus = step.focus;
+      announce(step.notice);
     }
     const dock: Component = bottom;
     const previous = dock.handleMouse;
@@ -354,7 +371,7 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
             if (event.type === "press") return;
             // A rapid second toggle shouldn't start a word selection.
             if ("resetTextSelection" in tui && typeof tui.resetTextSelection === "function") tui.resetTextSelection();
-            if (!editor && !saving) toggle();
+            if (!busy && !saving) toggle();
             return { handled: true };
           }
         }
@@ -363,32 +380,49 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
     };
     dock.handleMouse = click;
     const unsubscribe = ui.onTerminalInput(data => {
-      if (!open || isKeyRelease(data)) return;
-      if (!available()) {
-        focus = pressed = undefined;
+      if (!open || busy || isKeyRelease(data)) return;
+      const prompt = available();
+      if (!prompt) {
+        focus = lost = buttons.pressed = undefined;
         return;
       }
-      if (saving || editor) {
-        // Mouse reports and terminal replies must still reach Pi's input decoder.
-        if (data.startsWith("\x1b") && !parseKey(data) && !data.startsWith("\x1b[200~")) return;
-        if (!saving && editor) edit(editor.input(data));
-      } else if (matchesKey(data, "escape")) {
+      // Mouse reports and terminal replies are not keys.
+      if (data.startsWith("\x1b") && !parseKey(data) && !data.startsWith("\x1b[200~")) return;
+      sync();
+      if (lost) {
+        const enter = matchesKey(data, "enter");
+        if (enter && isKeyRepeat(data)) return { consume: true };
+        const { taskId } = lost;
+        lost = undefined;
+        if (enter) {
+          const draft = typeof prompt.getText === "function" && prompt.getText().trim();
+          finish(`#${taskId} had already ended.${draft ? unsent : ""}`, "info");
+          tui.requestRender();
+          return { consume: true };
+        }
+        if (!footerVisible && !matchesKey(data, "escape")) {
+          close?.();
+          tui.requestRender();
+          return;
+        }
+      }
+      if (notice.endsWith(unsent)) announce(""); // This key may send it.
+      if (matchesKey(data, "escape")) {
         if (!isKeyRepeat(data)) activate({ op: "close" });
-      } else if (matchesKey(data, "f3") || matchesKey(data, "f4") || matchesKey(data, "f6")) {
-        if (!deciding() && !isKeyRepeat(data)) {
+      } else if (matchesKey(data, "f3") || matchesKey(data, "f4")) {
+        if (!deciding(focus) && !isKeyRepeat(data)) {
           if (matchesKey(data, "f3")) activate({ op: "view" });
-          else if (matchesKey(data, "f4") && saved.prompt !== "full") activate({ op: "expand" });
-          else if (matchesKey(data, "f6") && custom()) activate({ op: "reset" });
+          else if (saved.prompt !== "full") activate({ op: "expand" });
           else return;
         }
       } else if (matchesKey(data, "f2")) {
-        if (!deciding()) choose();
+        if (!deciding(focus)) choose();
       } else if (!focus) return;
       else if (matchesKey(data, "enter")) {
         if (!isKeyRepeat(data)) activate(focus);
       } else if (matchesKey(data, "up") || matchesKey(data, "down")) {
-        if (!deciding()) choose(matchesKey(data, "up") ? -1 : 1);
-      } else if (deciding() && (matchesKey(data, "left") || matchesKey(data, "right"))) {
+        if (!deciding(focus)) choose(matchesKey(data, "up") ? -1 : 1);
+      } else if (deciding(focus) && (matchesKey(data, "left") || matchesKey(data, "right"))) {
         focus.op = matchesKey(data, "left") ? "cancel" : "confirm";
       } else {
         // Typing returns control (including the next Enter) to the editor.
@@ -410,45 +444,26 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
       },
       handleMouse(event) {
         inside = true;
-        if (!open || !available() || saving) return;
-        if (editor) return editor.mouse(event, edit);
+        if (!open || busy || !available() || saving) return;
         if (event.type === "wheel" && event.wheelDelta && maxOffset) {
-          if (!deciding()) {
+          if (!deciding(focus)) {
             focus = undefined;
-            offset = Math.max(0, Math.min(maxOffset, offset + Math.sign(event.wheelDelta)));
+            offset = Math.max(0, Math.min(maxOffset, offset + event.wheelDelta));
+            anchor = undefined;
           }
           return { handled: true };
         }
-        if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
-        const hit = hits.find(h => h.y === event.y && event.x >= h.x && event.x < h.end);
-        // Pi may redraw between press and click (including moving a different
-        // child under the pointer). Require the same task object AND operation.
-        if (event.type === "press") pressed = hit;
-        else {
-          if (hit && same(pressed, hit) && (event.clickCount ?? 1) === 1) activate(hit);
-          pressed = undefined;
-        }
-        if (hit) return { handled: true };
+        return buttons.mouse(event, activate);
       },
       render(width) {
         if (width > 0 && bottom.children[0] instanceof FooterComponent) fitStatus(width, bottom.children[0]);
-        if (!open || width < 1) return [];
-        const { theme } = ui;
-        const finished = running.find(outcome);
-        if (finished) {
-          const started = queued.find(t => t.state === "running");
-          announce([`#${finished.taskId} ${finished.killed ? "killed" : "wrapped up"}`, calls(finished),
-            ...(started ? [`#${started.taskId} started`] : [])].join(separator));
-        }
-        running = runningTasks(manager.tasks);
-        queued = manager.tasks.filter(t => t.state === "queued");
-        if (focus && (!running.includes(focus.task) || !actionable(focus.task) || !available())) focus = undefined;
-        const result = renderList(theme, width, Math.max(4, Math.floor(tui.terminal.rows / 2)), {
-          running, queued, history: manager.allTasks, view: editor?.view ?? saved,
-          offset, editor, focus, expanded, outputs, revealOutput, saving, notice,
+        if (!open || busy || width < 1) return [];
+        sync();
+        const result = renderList(ui.theme, width, listHeight(tui), {
+          running, queued, history: manager.allTasks, view: saved, offset, anchor: focus ? undefined : anchor,
+          focus, expanded, saving, notice,
         });
-        revealOutput = undefined;
-        if (!editor) ({ hits, offset, maxOffset } = result);
+        ({ hits: buttons.hits, offset, maxOffset, anchor } = result);
         return result.lines;
       },
     };
@@ -461,9 +476,20 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
   };
 }
 
-function runningTasks(tasks: Task[]) {
-  return tasks.filter(t => t.state === "running")
-    .sort((a, b) => Number(!!b.activity?.warning) - Number(!!a.activity?.warning));
+export const listHeight = (tui: TUI) => Math.max(4, Math.floor(tui.terminal.rows / 2));
+
+// Children that need attention come first.
+export function active(tasks: Task[]) {
+  return {
+    running: tasks.filter(t => t.state === "running")
+      .sort((a, b) => Number(!!b.activity?.warning) - Number(!!a.activity?.warning)),
+    queued: tasks.filter(t => t.state === "queued"),
+  };
+}
+
+export function listed({ running, queued, history, view }: Pick<ListOptions, "running" | "queued" | "history" | "view">) {
+  const finished = history.filter(t => t.state !== "running" && t.state !== "queued" && view[t.state]);
+  return [...running, ...(view.queued ? queued : []), ...finished.reverse()];
 }
 
 export async function editView(ui: ExtensionUIContext, current: View, history: () => Task[], signal: AbortSignal) {
@@ -491,14 +517,18 @@ export async function editView(ui: ExtensionUIContext, current: View, history: (
       render(width) {
         if (width < 1) return [];
         const tasks = history();
-        return renderList(theme, width, Math.max(4, Math.floor(tui.terminal.rows / 2)), {
-          running: runningTasks(tasks), queued: tasks.filter(t => t.state === "queued"),
-          history: tasks, view: editor.view, editor, offset: 0,
-        }).lines;
+        const { lines } = renderList(theme, width, listHeight(tui), {
+          ...active(tasks), history: tasks, view: editor.view, editor, offset: 0,
+        });
+        return [...lines, theme.fg("dim", "─".repeat(width))];
       },
     };
   }, { blocked: { kind: "question", message: "Children list" } });
 }
+
+// The child to hold on to while others start and finish. `line` is the distance
+// from its first row to the top of the view. A `state` releases it once that changes.
+export type Anchor = { task: Task; line: number; state?: Task["state"] };
 
 interface ListOptions {
   running: Task[];
@@ -507,32 +537,32 @@ interface ListOptions {
   view: View;
   editor?: ViewEditor;
   offset: number;
+  anchor?: Anchor;
   focus?: Action;
   expanded?: Set<Task>;
-  outputs?: Set<Task>;
-  revealOutput?: Task;
   saving?: boolean;
   notice?: string;
+  // The dialog has a selected child, and keys instead of the F2-F4 controls.
+  keyboard?: boolean;
+  cursor?: Task;
+  reveal?: boolean;
 }
 
-// The inline settings dialog and the footer's F3 editor preview the same branch.
-function renderList(theme: ExtensionUIContext["theme"], width: number, height: number, options: ListOptions) {
-  const { running, queued, history, view, editor, focus, expanded, saving, notice } = options;
+// The list above the prompt, its dialog and the view editor draw the same branch.
+export function renderList(theme: ExtensionUIContext["theme"], width: number, height: number, options: ListOptions) {
+  const { running, queued, history, view, editor, focus, expanded, saving, notice, keyboard, cursor } = options;
   let offset = editor?.offset ?? options.offset;
-  const deciding = focus?.op === "cancel" || focus?.op === "confirm";
+  const asking = deciding(focus);
+  const tasks = listed(options);
   const counts = { completed: 0, failed: 0, cancelled: 0, queued: queued.length };
-  const tasks = [...running, ...(view.queued ? queued : [])];
-  for (let i = history.length - 1; i >= 0; i--) {
-    const task = history[i];
-    if (task.state === "queued" || task.state === "running") continue;
-    counts[task.state]++;
-    if (view[task.state]) tasks.push(task);
-  }
+  for (const { state } of history) if (state !== "queued" && state !== "running") counts[state]++;
   const total = running.length + counts.queued + counts.completed + counts.failed + counts.cancelled;
   const now = performance.now();
   const inset = width >= 4 ? " " : "";
   const available = width - 2 * inset.length;
   const readingWidth = Math.min(140, available);
+  const pointer = keyboard && available >= 12 ? 2 : 0;
+  const rowWidth = available - pointer;
   // Reserve the preview header and, where possible, three lines of data.
   const panelHeight = editor?.height(Math.max(1, height - 5)) ?? 0;
   const size = height - (editor ? 2 : 3) - panelHeight;
@@ -540,19 +570,20 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
   const lines: (string | undefined)[] = []; // Size dividers once the visible rows are known.
   let hits: Hit[] = [];
   function row(text: string) {
-    for (const line of wrapTextWithAnsi(text, Math.max(2, available))) {
+    for (const line of wrapTextWithAnsi(text, Math.max(2, rowWidth))) {
       lines.push(truncateToWidth(inset + line, width, ""));
     }
   }
   function button(target: Target, label: string, x: number, y = lines.length) {
     const danger = target.op === "kill" || target.op === "confirm";
     const disabled = !!editor || saving ||
-      deciding && target.op !== "cancel" && target.op !== "confirm" && target.op !== "close";
+      asking && !deciding(target) && target.op !== "close";
     const start = inset.length + x;
     if (!disabled) hits.push({ ...target, x: start, end: start + visibleWidth(label), y });
-    if (same(focus, target)) return theme.bg(danger ? "toolErrorBg" : "selectedBg", theme.bold(label));
+    const enter = keyboard && !asking && target.task === cursor && target.op === (cursor?.output ? "output" : "prompt");
+    if (enter || same(focus, target)) return theme.bg(danger ? "toolErrorBg" : "selectedBg", theme.bold(label));
     return theme.fg(disabled ? "dim" : danger ? "error" :
-      target.task || target.op === "view" || target.op === "reset" ? "accent" : "muted", label);
+      target.task || target.op === "view" ? "accent" : "muted", label);
   }
 
   // Keep a compact inline layout when profiles are hidden or absent on older branches.
@@ -566,7 +597,6 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     longest = Math.max(longest, elapsedMs(task) ?? 0);
     mostTokens = Math.max(mostTokens, task.tokens ?? 0);
   }
-  let focusedStart: number | undefined;
   const timeWidth = duration(longest).length;
   const tokenWidth = mostTokens.toLocaleString("en-US").length;
   function metadata(task: Task) {
@@ -597,38 +627,43 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     }
     if (profiles) {
       const { profile } = task;
-      // Configured IDs are provider/model. Keep slashes within the model ID.
       let detail = childIcon;
-      if (profile && view.model) detail += " " + muted(profile.model.slice(profile.model.indexOf("/") + 1));
+      if (profile && view.model) detail += " " + muted(modelName(profile.model));
       if (profile && view.thinking) detail += muted(separator) + theme.fg("accent", profile.thinking);
       const heading = truncateToWidth(id, statusWidth, "", true) + muted(separator) + detail;
       const top = stats.length ? "    " + stats.join(muted(separator)) : "";
-      return { id: visibleWidth(heading) <= available ? heading : id + "\n" + detail, color, stats, top, stacked: top };
+      return { id: visibleWidth(heading) <= rowWidth ? heading : id + "\n" + detail, color, stats, top, stacked: top };
     }
     const usage = stats.length ? muted(separator) + stats.join(muted(separator)) : "";
     const top = usage ? truncateToWidth(id, statusWidth, "", true) + usage : id;
-    const stacked = visibleWidth(top) <= available || !usage ? top : id + "\n" + stats.join("  ");
+    const stacked = visibleWidth(top) <= rowWidth || !usage ? top : id + "\n" + stats.join("  ");
     return { id, color, stats, top, stacked };
   }
   // Keep counts and actions aligned even when phases and context lengths differ.
   const live = running.map(metadata);
   const usageWidth = live.reduce((max, row) => Math.max(max, visibleWidth(row.top)),
     !profiles && view.context ? statusWidth + (view.elapsed ? timeWidth + separator.length : 0) + separator.length + 20 : 0);
+  const lead = leads(tasks);
+  const held = options.anchor;
+  const anchor = held && tasks.includes(held.task) && (!held.state || held.state === held.task.state) ? held : undefined;
+  const reveal = options.reveal ? cursor : undefined;
+  const needed = new Set([anchor?.task, focus?.task, reveal].filter(task => task && tasks.includes(task)));
+  const blocks: { task: Task; start: number; end: number }[] = [];
   let moreRows = false;
   for (const [i, task] of tasks.entries()) {
     // The editor pages through the preview, so look one page ahead. In the
     // list, one extra row is enough. Never wrap the entire history just to count it.
     if (lines.length) lines.push(undefined);
-    if (lines.length > offset + (editor ? size * 2 : size) && (!focus || focusedStart !== undefined)) {
+    if (lines.length > offset + (editor ? size * 2 : size) && !needed.size) {
       moreRows = true;
       break;
     }
-    if (focus?.task === task) focusedStart = lines.length;
+    const start = lines.length;
     const { id, color, stats, top, stacked } = live[i] ?? metadata(task);
     if (profiles) row(id);
     if (task.state === "running") {
-      const decision = deciding && focus?.task === task;
-      for (const pieces of liveRows(theme, task, decision, available, top, stacked, usageWidth, view.toolCalls)) {
+      const decision = asking && focus?.task === task;
+      for (const pieces of liveRows(theme, task, decision, rowWidth, top, stacked, usageWidth, view.toolCalls)) {
         let line = "";
         for (const p of pieces) {
           line += typeof p === "string" ? p : button({ task, op: p.op }, p.label, visibleWidth(line));
@@ -641,22 +676,39 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       if (profiles) {
         if (top || end) row([top, end].filter(Boolean).join(muted(separator)));
       } else if (!end || task.state === "queued") row(stacked);
-      else if (visibleWidth(top + separator + end) <= available) row(top + muted(separator) + end);
+      else if (visibleWidth(top + separator + end) <= rowWidth) row(top + muted(separator) + end);
       else {
-        const space = available - visibleWidth(id + end);
+        const space = rowWidth - visibleWidth(id + end);
         if (space > 0) row(id + gap(space) + end);
         else { row(id); row(end); }
         if (stats.length) row(stats.join("  "));
       }
     }
 
+    if (pointer) {
+      const heading = lines[start]!.slice(inset.length);
+      const selected = theme.bold("→ " + heading);
+      lines[start] = inset + (task !== cursor ? "  " + heading :
+        theme.bg("selectedBg", truncateToWidth(selected, Math.max(readingWidth, visibleWidth(selected)), "", true)));
+      for (const hit of hits) {
+        if (hit.y !== start) continue;
+        hit.x += pointer;
+        hit.end += pointer;
+      }
+    }
+    const error = task.state === "failed" && !task.killed && failure(task.output ?? "");
+    if (error) {
+      const indent = readingWidth >= 24 ? 4 : 0;
+      lines.push(inset + gap(indent) + theme.fg("error", truncateToWidth(error, readingWidth - indent, "…")));
+    }
+
     // Emphasize the opening thought without turning a whole paragraph bold.
     const isExpanded = !editor && expanded?.has(task) === true;
-    const { lines: prompt, shortened } = promptRows(task.name, view.prompt, isExpanded, readingWidth);
+    const { lines: prompt, shortened } = promptRows(task, view.prompt, isExpanded, readingWidth, lead);
     const first = prompt.findIndex(line => line.trim());
     if (first >= 0) {
-      const lead = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
-      prompt[first] = theme.bold(lead) + prompt[first].slice(lead.length);
+      const opening = prompt[first].split(/(?<=[.!?])\s/u, 1)[0];
+      prompt[first] = theme.bold(opening) + prompt[first].slice(opening.length);
     }
     function appendControl(op: "prompt" | "output", text: string) {
       const label = truncateToWidth(text, readingWidth, "");
@@ -666,28 +718,26 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
       } else prompt.push(button({ op, task }, label, 0, lines.length + prompt.length));
     }
     if (shortened) appendControl("prompt", isExpanded ? "[ less ]" : "[ more ]");
-    const showOutput = !editor && options.outputs?.has(task);
-    if (task.output) appendControl("output", showOutput ? "[ hide output ]" : "[ show output ]");
+    if (task.output) appendControl("output", "[ read report ]");
     for (const line of prompt) lines.push(truncateToWidth(inset + line, width, ""));
-    if (showOutput && task.output) {
-      const mark = readingWidth >= 4 ? theme.fg(task.state === "failed" ? "error" : "accent", "│ ") : "";
-      const output = wrapTextWithAnsi(cleanPrompt(task.output), Math.max(2, readingWidth - visibleWidth(mark)));
-      // Reveal the first lines on expansion, then leave scrolling to the user.
-      if (options.revealOutput === task) {
-        offset = Math.max(offset, lines.length + Math.min(output.length, 3, Math.max(1, size - 1)) - size);
-      }
-      for (const line of output) lines.push(truncateToWidth(inset + mark + line, width, ""));
-    }
+    blocks.push({ task, start, end: lines.length });
+    // A prompt can have become shorter in the meantime.
+    if (anchor?.task === task) offset = Math.max(0, start + Math.min(anchor.line, lines.length - start - 1));
+    needed.delete(task);
   }
   if (!tasks.length) row(muted(!total ? "No children yet." :
-    "No matching children. " + (editor ? "R to restore defaults." : "F3 to change the view.")));
+    "No matching children. " + (editor ? "R to restore defaults." :
+      keyboard ? "Change the view in /pi-child → Children list." : "F3 to change the view.")));
   const maxOffset = Math.max(0, lines.length - size);
+  const revealed = blocks.find(b => b.task === reveal);
+  if (revealed) offset = Math.min(revealed.start, Math.max(offset, revealed.end - size));
   const selected = hits.find(h => same(focus, h));
   // Reveal the child ID as well as its control whenever both can fit.
-  if (selected && focusedStart !== undefined) {
-    offset = Math.max(selected.y + 1 - size, Math.min(offset, focusedStart));
-  }
+  const focused = selected && blocks.find(b => b.task === focus?.task);
+  if (selected && focused) offset = Math.max(selected.y + 1 - size, Math.min(offset, focused.start));
   offset = Math.min(offset, maxOffset);
+  const visible = blocks.map(b => ({ ...b, rows: Math.min(b.end, offset + size) - Math.max(b.start, offset) }))
+    .filter(b => b.rows > 0);
   hits = hits.filter(h => h.y >= offset && h.y < offset + size);
   for (const hit of hits) hit.y += 3 - offset;
   const count = (tasks.length === total ? tasks.length : tasks.length + "/" + total) + (maxOffset ? "  ↕" : "");
@@ -707,33 +757,52 @@ function renderList(theme: ExtensionUIContext["theme"], width: number, height: n
     const panel = editor.render(theme, contentWidth, panelHeight, counts, {
       x: inset.length, y: 2 + body.length, pageSize: size, maxOffset, offset,
     });
-    const rows = saving ? "Saving…" : maxOffset ?
+    const rows = maxOffset ?
       `Rows ${offset + 1}–${offset + size}` + (moreRows ? "" : ` of ${lines.length}`) : "";
     const header = title + gap(contentWidth - visibleWidth(title) - rows.length) + muted(rows);
-    return { lines: [top, truncateToWidth(inset + header, width), ...body, ...panel.map(line => inset + line)], hits, offset, maxOffset };
+    return { lines: [top, truncateToWidth(inset + header, width), ...body, ...panel.map(line => inset + line)],
+      hits, offset, maxOffset, size, visible: [] };
   }
-  const close = deciding ? "Esc cancel" : "Esc  close";
+  const close = asking ? "Esc cancel" : keyboard ? "Esc close" : "Esc  close";
   let x = Math.max(0, contentWidth - close.length);
   let header = button({ op: "close" }, close, x, 1);
+  const left: string[] = []; // Keys without room in the header
   function prepend(label: string, target?: Target) {
     const start = x - label.length - 3;
-    if (start < visibleWidth(title)) return;
+    if (start < visibleWidth(title)) {
+      left.unshift(label);
+      return;
+    }
     x = start;
     header = (target ? button(target, label, x, 1) : muted(label)) + "   " + header;
   }
-  if (deciding) prepend("← → choose");
-  else {
+  if (asking) prepend("← → choose");
+  else if (keyboard) {
+    if (cursor && actionable(cursor)) prepend(cursor.wrapRequested ? "K kill" : "W wrap up");
+    if (maxOffset) prepend("PgUp/PgDn scroll");
+    if (cursor) prepend(cursor.output ? "Enter report" : "Enter prompt");
+    if (tasks.length > 1) prepend("↑↓ child");
+  } else {
     if (running.some(actionable)) prepend("F2  actions", { op: "focus" });
     prepend("F3  view", { op: "view" });
     if (view.prompt !== "full") prepend(expanded?.size ? "F4  collapse" : "F4  expand", { op: "expand" });
   }
   header = truncateToWidth(title, x, "…", true) + header;
-  let info = saving ? "Saving…" : notice;
-  if (!info && !focus && !isDeepStrictEqual(view, defaultView)) {
-    const reset = "F6  defaults";
-    const start = contentWidth - reset.length;
-    info = "Custom view";
-    if (start > info.length) info += gap(start - info.length) + button({ op: "reset" }, reset, start, 2);
+  const info = saving ? "Saving…" : notice || (keyboard ? left.join("   ") : "");
+  return {
+    lines: [top, truncateToWidth(inset + header, width), info ? truncateToWidth(inset + muted(info), width) : "", ...body],
+    hits, offset, maxOffset: moreRows ? Infinity : maxOffset, size, anchor: hold(), visible,
+  };
+
+  // Hold on to the selected child, else to an expanded prompt in view, else to
+  // the first finished child, whose place is stable. At the top, stay at the top.
+  function hold(): Anchor | undefined {
+    const place = (b: typeof visible[number] | undefined, state?: Task["state"]) =>
+      b && { task: b.task, line: offset - b.start, ...(state && { state }) };
+    const chosen = visible.find(b => b.task === cursor) ??
+      visible.filter(b => expanded?.has(b.task)).sort((a, b) => b.rows - a.rows)[0];
+    if (chosen || !offset) return place(chosen);
+    const finished = visible.find(({ task }) => task.state !== "running" && task.state !== "queued");
+    return place(finished) ?? place(visible[0], visible[0]?.task.state);
   }
-  return { lines: [top, truncateToWidth(inset + header, width), info ? truncateToWidth(inset + muted(info), width) : "", ...body], hits, offset, maxOffset };
 }

@@ -1,6 +1,7 @@
 import type { ExtensionUIContext, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { duration, formatCost, formatSavings, overview, statusMark } from "./overview.ts";
+import { duration, formatCost, formatSavings } from "./format.ts";
+import { overview, statusMark } from "./overview.ts";
 import { defaultBar, formatItem, childIcon, type BarId, type BarItem } from "./bar.ts";
 import { footerIcons } from "./footer-icon.ts";
 import { saveView } from "./config.ts";
@@ -147,7 +148,8 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
       let incomplete = missing > 0;
       for (const task of manager.allTasks) {
         if (task.state !== "queued" && task.state !== "running") {
-          if (task.estimatedContextSaved === undefined) incomplete = true;
+          // Until the parent has the report, the estimate is pending, not missing.
+          if (task.estimatedContextSaved === undefined) incomplete ||= !task.result;
           else saved = (saved ?? 0) + task.estimatedContextSaved;
         }
         if (task.startedAt === undefined) continue;
@@ -176,12 +178,13 @@ export function footer(ui: ExtensionUIContext, manager: Manager, layout: BarItem
     let warningWidth = 0;
     if (warning && warned?.activity) {
       const { label, since, timeoutMinutes } = warned.activity;
-      const more = warnings > 1 ? `+${warnings - 1} ` : "";
+      const child = `#${warned.taskId} `;
+      const more = warnings > 1 ? ` +${warnings - 1}` : "";
       const timeout = warning.format === "long" ? ` (${timeoutMinutes}m timeout)` : "";
       const icon = warningIcon();
       const prefix = icon + (visibleWidth(icon) === 1 ? " " : "");
-      warningWidth = visibleWidth(prefix + more + "…");
-      values.warnings = prefix + theme.fg("warning", `${more}${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}`);
+      warningWidth = visibleWidth(prefix + child + "…");
+      values.warnings = prefix + theme.fg("warning", `${child}${truncateToWidth(label, 20, "…")} ${duration(now - since)}${timeout}${more}`);
     }
     // Avoid repeating the same phase, but keep it visible if warnings are off.
     const activity = enabled("activity");

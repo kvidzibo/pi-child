@@ -4,7 +4,7 @@ import { defaultView, type View } from "./view.ts";
 
 const fields = [
   ["completed", "Completed"], ["failed", "Failed"], ["cancelled", "Cancelled"], ["queued", "Queued"],
-  ["prompt", "Prompt"], ["model", "Model", "gpt-6.3-astra"], ["thinking", "Reasoning", "high"],
+  ["prompt", "Prompt"], ["model", "Model", "gpt-6.3-astra"], ["thinking", "Thinking", "high"],
   ["elapsed", "Elapsed time", "1:23"], ["activity", "Activity", "Thinking 0:11"],
   ["toolCalls", "Tool calls", "6 tool calls"], ["context", "Context", "ctx 18.5k/128k (14%)"],
   ["tokens", "Tokens", "131,920 tokens"], ["cost", "Cost", "≈$1.284"],
@@ -73,7 +73,7 @@ export class ViewEditor {
         const last = Math.max(this.visibleFields - 1, this.selected);
         if (step > 0) this.selected = Math.min(fields.length - 1, last + 1);
         else if (this.selected >= this.visibleFields) this.selected--;
-      } else if (this.maxOffset) this.scroll(step);
+      } else if (this.maxOffset) this.scroll(event.wheelDelta);
       else return;
       return { handled: true };
     }
@@ -124,7 +124,7 @@ export class ViewEditor {
     };
     if (full) lines.push(theme.fg("dim", "─".repeat(width)));
     if (height >= 2) {
-      const title = theme.bold("Children") + theme.fg("accent", "  ·  View");
+      const title = theme.fg("accent", theme.bold("Pi Child")) + muted(" · ") + theme.fg("accent", theme.bold("Children list"));
       const actions = width >= 63 ? ["R  defaults", "Enter  save", "Esc  cancel"] : ["R reset", "↵ save", "Esc cancel"];
       const start = width - actions.join("   ").length;
       const buttons = start > visibleWidth(title) ? actions.map((label, i) => {
