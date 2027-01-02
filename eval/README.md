@@ -96,6 +96,8 @@ The last four are for stronger models, such as those used for `deep`.
 Put private cases in the ignored `eval/cases.local.json`, in the same format as `child-cases.ts` with
 `repo` set to a local repository. Set `history` if the task needs Git
 history, with a full commit ID as `ref`.
+Use `folder` instead of `repo` and `ref` for work outside Git, such as a UI draft
+with its render scripts. Each run gets a copy; write its own path as `{work}`.
 
 Package the Pi setup first. Then write `plan.json` in a new folder. `ref` is the
 full commit ID to take the extension from. To compare two versions, give a
