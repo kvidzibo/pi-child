@@ -312,17 +312,19 @@ async function selectProfile(ctx: ExtensionContext, { model: current, thinking: 
     return;
   }
   const index = level === undefined ? -1 : levels.indexOf(level);
+  // Never start on "off" by default: a second Enter would save it.
+  const start = index < 0 ? Math.floor(levels.length / 2) : index;
+  const missing = level !== undefined && index < 0 && `${model} does not support ${level}.`;
   if (ctx.mode !== "tui") {
-    const choices = index > 0 ? [levels[index], ...levels.filter((_, i) => i !== index)] : levels;
-    const thinking = await ctx.ui.select("Thinking  ·  " + model, choices, { signal });
+    const choices = [levels[start], ...levels.filter((_, i) => i !== start)];
+    const note = missing ? "  ·  " + missing : level ? "  ·  now " + level : "";
+    const thinking = await ctx.ui.select("Thinking  ·  " + model + note, choices, { signal });
     return thinking ? { model, thinking } : undefined;
   }
-  const hint = level !== undefined && index < 0 ? `${model} does not support ${level}. Choose another level.` : "Applies to new children.";
+  const hint = missing ? missing + " Choose another level." : "Applies to new children.";
   const rows = levels.map((label, i): SettingRow =>
     ({ label, value: levelHints[label] ?? "", hint, action: "select", ...(i === index && { note: "(current)" }) }));
-  // Never start on "off" by default: a second Enter would save it.
-  const choice = await selectRow(ctx, rows, signal,
-    { title: "Thinking · " + model, start: index < 0 ? Math.floor(levels.length / 2) : index, exit: "cancel" });
+  const choice = await selectRow(ctx, rows, signal, { title: "Thinking · " + model, start, exit: "cancel" });
   return choice === undefined ? undefined : { model, thinking: levels[choice] };
 }
 

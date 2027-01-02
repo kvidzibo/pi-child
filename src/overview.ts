@@ -406,6 +406,8 @@ export function overview(ui: ExtensionUIContext, manager: Manager, saved: View,
           return;
         }
       }
+      // A second Enter after saving the view must not send the prompt either.
+      if (saving && matchesKey(data, "enter")) return { consume: true };
       if (notice.endsWith(unsent)) announce(""); // This key may send it.
       if (matchesKey(data, "escape")) {
         if (!isKeyRepeat(data)) activate({ op: "close" });

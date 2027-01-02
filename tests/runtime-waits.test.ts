@@ -112,11 +112,20 @@ test("a resumed parent can reread a finished child's report and save it to a fil
   assert.match(output(), /No child #9\.\nexit 1/);
   await print(["--session-dir", sessions, "--no-approve", "--continue", "-p", "again"]);
   const [file] = await readdir(sessions);
-  const saved = (await readFile(join(sessions, file), "utf8")).trim().split("\n").map(line => JSON.parse(line))
+  const source = await readFile(join(sessions, file), "utf8");
+  const saved = source.trim().split("\n").map(line => JSON.parse(line))
     .filter(entry => entry.customType === "pi-child-stats")
     .map(entry => entry.data.tasks.find((task: any) => task.taskId === 1).estimatedContextSaved);
   const cost = textTokens(report.trim());
   assert.deepEqual(saved, [saved[0], saved[0] - 2 * cost, saved[0] - 3 * cost], "each reread survives another resume");
+
+  // The user sees a killed child as cancelled, but its parent was told that it failed.
+  await writeFile(join(sessions, file),
+    source.replace(/("taskId":1,"name":"(?:[^"\\]|\\.)*","state":)"completed"/g, '$1"cancelled","killed":true'));
+  requests.length = 0;
+  await print(["--session-dir", sessions, "--no-approve", "--continue", "-p", "again"]);
+  const again = requests.flatMap(r => r.messages).filter(m => m.tool_call_id === "again").at(-1);
+  assert.equal(messageText(again?.content).trim(), "Child #1 failed:\nworker answer");
 });
 
 test("direct waits deliver each report once, whatever a nested script does with it", { timeout: 60000 }, async t => {

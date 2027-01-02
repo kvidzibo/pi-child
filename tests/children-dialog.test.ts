@@ -48,7 +48,7 @@ function setup(t: TestContext, view: View = defaultView) {
   };
 }
 
-test("the keyboard list opens reports and prompts, and comes back to the same child", async t => {
+test("the keyboard list opens reports and prompts, and comes back to the same place", async t => {
   const { manager, open, press, screen, selected } = setup(t);
   for (const id of [1, 2, 3]) manager.submit(`Finished ${id}. More.`, undefined, async () => ({ text: `Report ${id}` }));
   await manager.collect(true);
@@ -68,7 +68,7 @@ test("the keyboard list opens reports and prompts, and comes back to the same ch
   assert.match(screen().join("\n"), /#3  ✓ completed[\s\S]*3 of 3[\s\S]*Report 3/);
   press("\x1b[D", escape);
   await settle();
-  assert.equal(selected(), "#2", "the child last read");
+  assert.equal(selected(), "#3", "the same place in the list");
   press(escape);
   await closed;
 });
@@ -94,6 +94,7 @@ test("W and K act on the selected child only, with the same question as in the l
   await settle();
   press(enter);
   assert.equal(manager.tasks[1].state, "completed");
+  assert.match(screen()[2], /#2 had already ended/);
   assert.equal(selected(), "#2", "the selection follows its child");
   assert.doesNotMatch(screen().join("\n"), /now\?/);
 

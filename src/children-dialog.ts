@@ -24,10 +24,7 @@ export async function showChildren(ui: ExtensionUIContext, manager: Manager, vie
   while (!signal.aborted) {
     const task = await pickChild(ui, manager, view, signal, place);
     if (!task) return;
-    const last = await showReport(ui, () => listed({ ...active(manager.tasks), history: manager.allTasks, view }), task, signal);
-    if (last === task) continue;
-    place.cursor = last;
-    place.reveal = true;
+    await showReport(ui, () => listed({ ...active(manager.tasks), history: manager.allTasks, view }), task, signal);
   }
 }
 
@@ -43,6 +40,8 @@ function pickChild(ui: ExtensionUIContext, manager: Manager, view: View, signal:
     signal.addEventListener("abort", close, { once: true });
     if (signal.aborted) close();
 
+    // A child can end while the question is open. Its Enter is still pending then.
+    const asked = () => focus && actionable(focus.task) ? focus : undefined;
     function activate(target: Target) {
       if (target.op === "close") {
         if (!focus) return close();
@@ -77,8 +76,7 @@ function pickChild(ui: ExtensionUIContext, manager: Manager, view: View, signal:
     function input(data: string) {
       const is = (...keys: Parameters<typeof matchesKey>[1][]) => keys.some(key => matchesKey(data, key));
       notice = "";
-      if (focus && !actionable(focus.task)) {
-        // Its Enter must not act on anything else.
+      if (focus && !asked()) {
         notice = `#${focus.task.taskId} had already ended.`;
         focus = undefined;
         if (is("enter", "left", "right")) return;
@@ -115,7 +113,7 @@ function pickChild(ui: ExtensionUIContext, manager: Manager, view: View, signal:
       },
       handleMouse(event) {
         if (event.type !== "wheel" || !event.wheelDelta) return buttons.mouse(event, activate);
-        if (!focus) scroll(event.wheelDelta);
+        if (!asked()) scroll(event.wheelDelta);
         return { handled: true };
       },
       render(width) {
@@ -126,13 +124,13 @@ function pickChild(ui: ExtensionUIContext, manager: Manager, view: View, signal:
         if (!place.cursor || !list.includes(place.cursor)) place.cursor = list[Math.min(place.index, list.length - 1)];
         const draw = () => renderList(theme, width, listHeight(tui), {
           running, queued, history: manager.allTasks, view, notice, keyboard: true,
-          ...place, focus: focus && actionable(focus.task) ? focus : undefined,
+          ...place, focus: asked(),
         });
         let result = draw();
         // Keys act on the selected child, so never let it scroll out of view.
         const { offset, visible } = result;
         const headed = visible.filter(b => b.start >= offset);
-        if (!focus && visible.length && !(headed.length ? headed : visible).some(b => b.task === place.cursor)) {
+        if (!asked() && visible.length && !(headed.length ? headed : visible).some(b => b.task === place.cursor)) {
           place.cursor = (headed[0] ?? visible[0]).task;
           Object.assign(place, { offset, anchor: undefined });
           result = draw();

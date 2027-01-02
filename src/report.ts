@@ -67,7 +67,7 @@ export const renderReport: MessageRenderer<CardDetails> = (message, { expanded, 
       const all = markdown ? markdown.render(width) : plain(text, width);
       if (expanded) return all;
       const short = markdown ? all : plain(failure(text), width);
-      const rows = short.length > collapsedRows + 1 ? short.slice(0, collapsedRows) : short;
+      const rows = short.slice(0, collapsedRows);
       // Without its JSON wrapper, a short failure says everything.
       const hidden = markdown || text.includes("\n") ? all.length - rows.length : short.length - rows.length;
       if (hidden <= 0) return rows;

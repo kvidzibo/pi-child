@@ -861,6 +861,18 @@ test("Thinking starts on the saved level, and stall settings keep their place", 
     key("\x1b");
   }, (_, key) => key("\x1b"));
   assert.equal((await loadSettings()).thinking, "high");
+  for (const [map, title, first] of [[{}, "Thinking  ·  fixture/large  ·  now high", "high"],
+    [{ high: null }, "Thinking  ·  fixture/large  ·  fixture/large does not support high.", "low"]] as const) {
+    let opened = false;
+    const ctx = { mode: "rpc", modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "large", reasoning: true, thinkingLevelMap: map }] },
+      ui: { select(name: string, rows: string[]) {
+        if (!name.startsWith("Thinking")) return opened ? undefined : rows.find(row => row.startsWith("Thinking"));
+        opened = true;
+        assert.deepEqual([name, rows[0]], [title, first]);
+      } } } as unknown as ExtensionCommandContext;
+    await menu(noContext, ctx, () => {}, () => []);
+    assert.ok(opened);
+  }
 
   const titles = await open({}, "90", (_, key) => key("j", "j", "j", "j", "j", "j", "j", "\r"), (screen, key) => {
     assert.match(screen(), /Pi Child · Stall detection/);

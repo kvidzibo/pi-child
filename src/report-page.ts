@@ -2,17 +2,17 @@ import { getMarkdownTheme, type ExtensionUIContext } from "@earendil-works/pi-co
 import { isKeyRelease, Markdown, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { calls, cleanPrompt, duration, formatCost, leads, modelName, separator, states, type Task } from "./format.ts";
 
-// One report at a time, in place of the prompt. Returns the child last shown.
-export async function showReport(ui: ExtensionUIContext, listed: () => Task[], first: Task, signal: AbortSignal): Promise<Task> {
-  if (signal.aborted) return first;
-  return ui.custom<Task>((tui, theme, _keys, done) => {
+// One report at a time, in place of the prompt.
+export async function showReport(ui: ExtensionUIContext, listed: () => Task[], first: Task, signal: AbortSignal) {
+  if (signal.aborted) return;
+  return ui.custom<void>((tui, theme, _keys, done) => {
     let task = first;
     let offset = 0, maxOffset = 0, size = 1;
     let prompt = false;
     let markdown: { task: Task; view: Markdown } | undefined;
     const muted = (text: string) => theme.fg("muted", text);
     const reports = (tasks = listed()) => tasks.filter(t => t.output).sort((a, b) => a.taskId - b.taskId);
-    function close() { done(task); }
+    function close() { done(); }
     signal.addEventListener("abort", close, { once: true });
     if (signal.aborted) close();
 

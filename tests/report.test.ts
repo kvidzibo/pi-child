@@ -48,6 +48,9 @@ test("a long report is cut to ten lines and a failure to its first, until expand
   assert.match(plain(report).join("\n"), /item 25/);
   assert.doesNotMatch(plain(report).join("\n"), /more lines/);
 
+  assert.match(plain(card("Child #1 completed:\n" + "- item\n".repeat(11))).join("\n"), /\(1 more line, /);
+  assert.doesNotMatch(plain(card("Child #1 completed:\n" + "- item\n".repeat(10))).join("\n"), /more line/);
+
   const limit = card(wrap('Child #1 failed: 429: {"message":"Rate limit reached."}'));
   assert.deepEqual(plain(limit).filter(Boolean).slice(1), [" 429: Rate limit reached."]);
   const crash = card(wrap("Child #1 failed: **Crashed**\n  at run\n  at main"));

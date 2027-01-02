@@ -381,7 +381,7 @@ test("conflicting saves revert, and a pending save is isolated and aborted on di
   assert.match(overview()[2], /Settings changed/);
   for (const key of [f3, right, enter]) input(key);
   await settle();
-  for (const key of [f3, escape]) input(key);
+  for (const key of [enter, f3, escape]) assert.equal(input(key), true);
   assert.match(overview()[2], /Saving/);
   assert.equal(signals.length, 2);
   clear();
